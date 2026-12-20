@@ -449,7 +449,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
     result.contentId = FixedAscii(header.data() + 0x40, 0x30);
     result.titleId = TitleIdFromContentId(result.contentId);
     if (result.contentId.empty() || result.titleId.empty()) throw std::runtime_error("metadata content ID is missing or malformed");
-    result.publicMetadataReadable = true;
+    result.publicHeaderMetadataReadable = true;
     result.contentClass = ClassFor(result.contentType, result.contentFlags);
     std::uint64_t containerEnd = 0;
     if (!Add(cntOffset, CntHeaderBytes, containerEnd)) throw std::runtime_error("metadata container header range overflows");
@@ -570,7 +570,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
             throw std::runtime_error(fail("entry name offset exceeds the configured metadata limit"));
         result.entries.push_back(std::move(entry));
         result.parsedEntryCount = static_cast<std::uint32_t>(result.entries.size());
-        if (result.entries.back().encrypted && !result.entries.back().structural) ++result.protectedEntryCount;
+        if (result.entries.back().encrypted && !result.entries.back().structural) ++result.parsedProtectedEntryCount;
     }
     std::sort(ranges.begin(), ranges.end(), [](const EntryRange& left, const EntryRange& right) {
         return left.start < right.start;
@@ -642,13 +642,13 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
             break;
         }
     }
-    const bool protectedEntries = result.protectedEntryCount != 0;
+    const bool protectedEntries = result.parsedProtectedEntryCount != 0;
     result.metadata = protectedEntries ? AccessState::Protected : AccessState::Accessible;
     if (result.format == PackageFormat::Ps5MetadataContainer) {
         result.payload = AccessState::NotPresent;
         result.state = result.metadata;
         result.diagnostic = "metadata-only container; no game payload is present; CNT entry table validated; public header metadata is readable; " +
-            std::to_string(result.protectedEntryCount) + (result.protectedEntryCount == 1 ? " entry record is marked protected" : " entry records are marked protected");
+            std::to_string(result.parsedProtectedEntryCount) + (result.parsedProtectedEntryCount == 1 ? " parsed entry is marked protected" : " parsed entries are marked protected");
     }
     return containerEnd;
 }
@@ -964,7 +964,7 @@ Inspection InspectOpened(PackageSource& source, const InspectLimits& limits) {
         result.payload = AccessState::Unsupported;
         result.state = result.metadata == AccessState::Protected ? AccessState::Protected : AccessState::Accessible;
         result.diagnostic = "public header metadata is readable; CNT entry table validated; " +
-            std::to_string(result.protectedEntryCount) + (result.protectedEntryCount == 1 ? " entry record is marked protected; " : " entry records are marked protected; ") +
+            std::to_string(result.parsedProtectedEntryCount) + (result.parsedProtectedEntryCount == 1 ? " parsed entry is marked protected; " : " parsed entries are marked protected; ") +
             (result.signatureMode == 0x80
                 ? "signed header mode 0x80 does not prove PFS encryption; PFS layout is unsupported and no payload was extracted"
                 : "PFS payload layout is unsupported and no payload was extracted");

@@ -449,8 +449,8 @@ values `0x1A`, `0x1B`, `0x1C` and `0x1E` identify a PS4 package; that does not
 enable PS4 conversion. Metadata state and payload state are reported
 separately. A readable title or Content ID never makes a package convertible.
 
-The current E2 API, `RxPkg::ExtractPlaintextMetadata`, streams only named,
-unencrypted files in an accessible standalone CNT metadata container. It uses
+The E2 API, `RxPkg::ExtractPlaintextMetadata`, streams only named, unprotected
+entry files from an accessible standalone CNT metadata container. It uses
 checked offsets, bounded chunks, free-space preflight, cancellation/progress,
 case-insensitive collision checks and fd-relative no-follow output traversal.
 All non-ASCII entry names are conservatively refused so Unicode-normalization
@@ -463,8 +463,24 @@ output parent is re-walked without following symlinks before publication; on
 Apple systems only the verified root `/var` → `/private/var` and `/tmp` →
 `/private/tmp` aliases are normalized so normal sandbox and temporary paths
 remain usable. Other symlinked ancestors are rejected. Its hard ceilings are
-65,536 entries, 64 MiB of parsed metadata and 4 MiB per streaming chunk.
-Extraction output is metadata, not a game folder.
+65,536 entries, 64 MiB of parsed metadata and 4 MiB per streaming chunk. The
+standalone CNT API does not read the finalized PKG PFS. Its named entries may
+form a basic game directory if they include `sce_sys/param.json` and an
+`eboot.bin` candidate; this does not mean the container is a supported retail
+game package or that conversion is ready.
+
+RxProbe's **Extract Plaintext CNT** action now calls the same API on a locally
+selected standalone CNT. It writes a new UUID-named folder under RxProbe's
+Documents directory, which the app exposes in Files using
+`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`. Existing output
+is never replaced. The action runs asynchronously, coordinates the source
+read, balances security-scoped access, shows bounded byte-progress updates and
+can be cancelled at extraction checkpoints. The output summary distinguishes
+directory structure, preliminary game-input eligibility and full conversion
+readiness. An eligible folder can be selected through the existing **7.
+Convert Game** folder route; that route still runs its authoritative SELF
+unwrap and native conversion checks. Metadata extraction never bypasses those
+checks or marks full conversion readiness.
 
 `ValidateGameDirectory` distinguishes structure checks from executable
 compatibility. A valid non-symlink game root, `sce_sys/param.json` and Title ID
@@ -527,9 +543,9 @@ structural descriptor correction and public version recognition; they do not
 establish complete protected metadata access, package authenticity, PFS
 accessibility, extraction, conversion readiness or gameplay.
 
-The iPhone summary and structured host output now expose public header
-metadata readability, CNT table validation and protected-entry count
-separately from aggregate state and payload status. The aggregate status is
+The iPhone summary and structured host output expose public header metadata
+readability, complete CNT table validation and the count of parsed entries
+marked protected separately from aggregate state and payload status. The aggregate status is
 not relaxed. Synthetic host coverage confirms that readable header/version
 data and a validated table remain visible with a protected entry, and that
 standalone extraction still rejects the protected container. This reporting
@@ -595,33 +611,69 @@ placed in fixtures.
 The dedicated CNT/PKG suite now has 51 cases. `bash tools/ios/probe/test-host.sh`
 passed all 253 host tests: 241 passed and 12 existing skips. It compiled and
 ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
-syntax checks. The 51-case PKG suite also passed under ASan/UBSan with
-LeakSanitizer disabled. This workspace has no Apple SDK, so the reporting
-refinement has not been compiled for iPhoneOS or physically exercised; the
-structural parser correction itself was physically accepted in the earlier
-user-reported run.
+syntax checks. All 51 PKG cases also passed under ASan/UBSan with
+LeakSanitizer disabled. This workspace has no Apple SDK, so the new extraction
+UI and file-sharing configuration have not been compiled for iPhoneOS or
+physically exercised; the earlier CNT structural correction remains
+physically accepted based on the user-reported package inspections.
 
 CMake keeps `PkgInspector.cpp` in always-built `probe_image`. The full-toolchain
 configuration still includes `rx_convert` and `RxPlayerUpdate`; the application
-still has **7. Convert Game**, **8. Update RecompileX**, and Inspect PS5 PKG.
-The standard integrated workflow remains Codemagic
-**`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”). No build or
-workflow dispatch was initiated. The corrected parser has been physically
-accepted for both packages; PFS access and conversion remain unsupported.
+keeps **7. Convert Game**, **8. Update RecompileX**, **Inspect PS5 PKG** and
+adds **Extract Plaintext CNT**. The standard integrated workflow remains
+Codemagic **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”).
+No build or workflow dispatch was initiated. A manual integrated build is
+justified because it can validate the new extraction and Files handoff on
+iPhone, not merely reporting changes. The corrected parser was physically
+accepted for both packages; finalized PFS access and conversion remain
+unsupported.
 
-#### Physical retest procedure
+#### Synthetic physical extraction test
 
-No new provider build is required to accept the CNT `0x0100` parser fix: both
-original packages passed the physical read-only test already. If a later
-integrated build includes the separate status-reporting refinement, inspect
-the same base and DLC again under **On My iPhone** with Airplane Mode on and
-save the Copy/Export reports. Confirm the public metadata and CNT-table fields
-are distinct from aggregate protected status and unsupported payload. An
-ordinary ZIP/unsupported file can check the unchanged format path. Cancellation
-may be attempted and recorded as unobserved if inspection finishes first. Do
-not extract, rename, upload or copy either package. Even successful CNT
-metadata parsing does not validate PFS access, game extraction, direct
-conversion or PRAGMATA gameplay.
+The repository provides a reproducible original fixture generator. It builds
+a small unprotected standalone CNT with a synthetic SELF candidate, synthetic
+`param.json`, a text file and a 256 KiB deterministic file, plus a SHA-256
+manifest for every extracted member. It contains no commercial game data. On
+WSL:
+
+```bash
+cd "$HOME/RecompileX"
+FIXTURE=/mnt/c/Games/RecompileX-synthetic-unprotected.cnt
+python3 tools/ios/probe/create-synthetic-cnt-fixture.py "$FIXTURE" | tee "${FIXTURE}.report.json"
+```
+
+The generator refuses to replace an existing fixture or sidecar. Copy the
+`.cnt` and its `.cnt.sha256` sidecar to **On My iPhone**. After an independently
+reviewed build of `rxprobe-toolchain-ipa` is manually authorized, install its
+matching LiveContainer ZIP, open RxProbe and choose **Extract Plaintext CNT**.
+Select the synthetic CNT and record the Copy/Export report. Expect an
+accessible PS5 CNT metadata container, a fully validated table with all six
+records parsed, zero parsed entries marked protected, version `00.001.000`,
+four extracted files, a valid basic directory and a preliminary eligible
+`eboot.bin` candidate. Full conversion readiness must remain unestablished.
+The output folder appears under **Files → On My iPhone → RxProbe →
+RecompileX-Plaintext-CNT-…**. The synthetic SELF is only a validation fixture;
+do not send it through `7. Convert Game` or interpret candidate eligibility as
+playable code.
+
+For an independent file-integrity check, transfer the extracted folder back to
+WSL and run `sha256sum -c /mnt/c/Games/RecompileX-synthetic-unprotected.cnt.sha256`
+from the extracted folder. A second extraction should create a separate UUID
+folder; it must not replace the first. If the small fixture completes before
+cancellation can be tapped, record cancellation as unobserved. Host regressions
+exercise cancellation and stage cleanup directly.
+
+This future build would test a meaningful extraction-and-folder-validation
+capability, not just the reporting text. It is not required to accept the
+already physically verified CNT `0x0100` parser correction. No provider build
+has been started. The standard integrated workflow remains
+**`rxprobe-toolchain-ipa`**; it must continue to include **7. Convert Game**,
+**8. Update RecompileX**, native LLVM/Clang/LLD, caching, PlayerUpdate.zip,
+game library and LiveContainer behavior. Do not use `rxprobe-unsigned-ipa` for
+this integrated test. Do not extract the protected PRAGMATA packages. Neither
+successful synthetic extraction nor the existing physical metadata reads
+establish finalized retail payload access, PFS extraction, conversion
+readiness or gameplay.
 
 ### Format sources and licenses
 
@@ -674,8 +726,10 @@ regressions also run under sanitizers. Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
 retail package access or physical PRAGMATA PFS/extraction compatibility. The
 user-reported CNT table and public metadata results are recorded above.
-The supported unprotected metadata extraction path is covered with original
-synthetic fixtures; no authorized real unprotected CNT input was available.
+The supported unprotected metadata extraction path is covered end to end with
+original synthetic fixtures, including rejection of malformed tables and
+protected entries before publication; no authorized real unprotected CNT input
+was available.
 The protected PRAGMATA packages were only inspected and were not extracted.
 
 On Linux, `convert_host` converted Dreaming Sarah's original `eboot.bin`

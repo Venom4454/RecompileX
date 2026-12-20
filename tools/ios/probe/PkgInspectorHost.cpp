@@ -31,8 +31,8 @@ void Print(const RxPkg::Inspection& value) {
               << ",\"entries\":" << value.entries.size()
               << ",\"declaredEntryCount\":" << value.declaredEntryCount
               << ",\"parsedEntryCount\":" << value.parsedEntryCount
-              << ",\"protectedEntryCount\":" << value.protectedEntryCount
-              << ",\"publicMetadataReadable\":" << (value.publicMetadataReadable ? "true" : "false")
+              << ",\"parsedProtectedEntryCount\":" << value.parsedProtectedEntryCount
+              << ",\"publicHeaderMetadataReadable\":" << (value.publicHeaderMetadataReadable ? "true" : "false")
               << ",\"entryTableValidated\":" << (value.entryTableValidated ? "true" : "false")
               << ",\"entryDiagnostic\":";
     if (!value.entryDiagnostic.present) {
@@ -80,9 +80,16 @@ int main(int argc, char** argv) {
             Print(RxPkg::InspectPackage(argv[2], limits));
             return 0;
         }
-        if (mode == "extract" && argc == 4) {
-            const auto result = RxPkg::ExtractPlaintextMetadata(argv[2], argv[3]);
+        if ((mode == "extract" || mode == "extract-streaming") && argc == 4) {
+            RxPkg::ExtractLimits limits;
+            std::uint64_t progressCalls = 0;
+            if (mode == "extract-streaming") {
+                limits.chunkBytes = 4096;
+                limits.progress = [&](std::uint64_t, std::uint64_t) { ++progressCalls; };
+            }
+            const auto result = RxPkg::ExtractPlaintextMetadata(argv[2], argv[3], limits);
             std::cout << "{\"files\":" << result.files << ",\"bytes\":" << result.bytes
+                      << ",\"chunkBytes\":" << limits.chunkBytes << ",\"progressCalls\":" << progressCalls
                       << ",\"directoryStructureValid\":" << (result.directoryStructureValid ? "true" : "false")
                       << ",\"executableCompatible\":" << (result.executableCompatible ? "true" : "false")
                       << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")

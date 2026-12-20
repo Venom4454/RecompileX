@@ -55,6 +55,7 @@ static std::atomic_bool compilingInProgress{false};
 static std::atomic_bool conversionCancelled{false};
 static std::atomic_bool inspectionInProgress{false};
 static std::atomic_bool inspectionCancelled{false};
+static std::atomic_bool plaintextExtractionInProgress{false};
 
 @interface RxProbeController : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic, strong) UITextView* status;
@@ -63,6 +64,7 @@ static std::atomic_bool inspectionCancelled{false};
 @property(nonatomic) BOOL packagedChallengeChecked;
 @property(nonatomic) BOOL pickingGame;
 @property(nonatomic) BOOL pickingPackage;
+@property(nonatomic) BOOL pickingPlaintextCnt;
 @property(nonatomic) BOOL pickingChallenge;
 @property(nonatomic) BOOL pickingPart;
 @property(nonatomic) BOOL compiledChallenge;
@@ -85,7 +87,7 @@ static std::atomic_bool inspectionCancelled{false};
 }
 
 - (BOOL)hasActiveDocumentPicker {
-    return self.pickingGame || self.pickingPackage || self.pickingChallenge || self.pickingPart ||
+    return self.pickingGame || self.pickingPackage || self.pickingPlaintextCnt || self.pickingChallenge || self.pickingPart ||
         self.pickingConvertFolder || self.pickingConvertBase || self.pickingUpdateBase;
 }
 
@@ -239,7 +241,7 @@ static std::atomic_bool inspectionCancelled{false};
     (void)sender;
     if (inspectionInProgress.load(std::memory_order_acquire)) {
         inspectionCancelled.store(true, std::memory_order_release);
-        [self report:@"Cancellation requested. Package inspection stops at its next read checkpoint."];
+        [self report:@"Cancellation requested. The active package inspection or plaintext extraction stops at its next checkpoint."];
         return;
     }
     if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
@@ -251,6 +253,29 @@ static std::atomic_bool inspectionCancelled{false};
     UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
     picker.delegate = self;
     self.pickingPackage = YES;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)extractPlaintextCnt:(UIButton*)sender {
+    (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire)) {
+        if (plaintextExtractionInProgress.load(std::memory_order_acquire)) {
+            inspectionCancelled.store(true, std::memory_order_release);
+            [self report:@"Cancellation requested. Plaintext CNT extraction will stop at its next checkpoint."];
+        } else {
+            [self report:@"Package inspection is active. Wait for it to finish before starting extraction."];
+        }
+        return;
+    }
+    if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Wait for the active package or conversion task before starting plaintext CNT extraction."];
+        return;
+    }
+    [self report:[NSString stringWithFormat:@"\n%@ · Plaintext CNT extraction", NSDate.date]];
+    [self report:@"Choose an accessible standalone unprotected CNT stored on this iPhone. Finalized PKG payloads, protected entries and PFS extraction are unsupported. Extraction writes a new folder into RxProbe Documents and never replaces an existing folder."];
+    UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
+    picker.delegate = self;
+    self.pickingPlaintextCnt = YES;
     [self presentViewController:picker animated:YES completion:nil];
 }
 
@@ -289,13 +314,13 @@ static std::atomic_bool inspectionCancelled{false};
                         NSString* version = [NSString stringWithUTF8String:result.version.c_str()] ?: @"unavailable";
                         NSString* diagnostic = [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic";
                         const auto bytes = static_cast<unsigned long long>(result.fileBytes);
-                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Aggregate metadata status: %@. Public metadata: %@. CNT entry table: %@. Entries marked protected: %u. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %u declared, %u successfully parsed. %@. Metadata inspection does not establish payload conversion readiness.",
+                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Aggregate metadata status: %@. Public header metadata: %@. CNT entry table: %@. Successfully parsed entries marked protected: %u. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %u declared, %u successfully parsed. %@. Metadata inspection does not establish payload conversion readiness.",
                             [NSString stringWithUTF8String:RxPkg::FormatName(result.format).c_str()], bytes,
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.state).c_str()],
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.metadata).c_str()],
-                            result.publicMetadataReadable ? @"readable" : @"not established",
+                            result.publicHeaderMetadataReadable ? @"readable" : @"not established",
                             result.entryTableValidated ? @"validated" : @"not validated",
-                            static_cast<unsigned int>(result.protectedEntryCount),
+                            static_cast<unsigned int>(result.parsedProtectedEntryCount),
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.payload).c_str()], result.signatureMode,
                             [NSString stringWithUTF8String:RxPkg::ContentClassName(result.contentClass).c_str()],
                             titleId.length ? titleId : @"unavailable", contentId.length ? contentId : @"unavailable",
@@ -331,16 +356,105 @@ static std::atomic_bool inspectionCancelled{false};
     });
 }
 
+- (void)extractPlaintextCntURL:(NSURL*)url {
+    if (!url) {
+        [self report:@"No CNT file was selected for extraction."];
+        return;
+    }
+    bool expected = false;
+    if (!inspectionInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        [self report:@"Another package inspection or extraction is already active."];
+        return;
+    }
+    inspectionCancelled.store(false, std::memory_order_release);
+    plaintextExtractionInProgress.store(true, std::memory_order_release);
+    const BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSURL* selected = url;
+    NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    if (!documents) {
+        if (scoped) [selected stopAccessingSecurityScopedResource];
+        plaintextExtractionInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        [self report:@"RxProbe Documents is unavailable; plaintext CNT extraction cannot start."];
+        return;
+    }
+    NSString* folderName = [@"RecompileX-Plaintext-CNT-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSURL* output = [documents URLByAppendingPathComponent:folderName isDirectory:YES];
+    __weak RxProbeController* weakController = self;
+    [self report:[NSString stringWithFormat:@"Extracting named unprotected CNT files into Files > On My iPhone > RxProbe > %@. Tap Extract Plaintext CNT again to cancel at a checkpoint.", folderName]];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      @autoreleasepool {
+        const auto operationStart = std::chrono::steady_clock::now();
+        const std::size_t availableMemoryAtStart = os_proc_available_memory();
+        __block NSString* summary = nil;
+        NSError* coordinationError = nil;
+        NSFileCoordinator* coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        try {
+            [coordinator coordinateReadingItemAtURL:selected options:NSFileCoordinatorReadingWithoutChanges error:&coordinationError
+                byAccessor:^(NSURL* coordinatedURL) {
+                    try {
+                        RxPkg::PackageSource source(coordinatedURL.fileSystemRepresentation);
+                        RxPkg::ExtractLimits limits;
+                        limits.cancelled = &inspectionCancelled;
+                        limits.progress = [weakController](std::uint64_t completed, std::uint64_t total) {
+                            if (completed != total && completed % (16ull << 20) != 0) return;
+                            NSString* progressText = [NSString stringWithFormat:@"Plaintext CNT extraction progress: %llu / %llu bytes.",
+                                static_cast<unsigned long long>(completed), static_cast<unsigned long long>(total)];
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                RxProbeController* controller = weakController;
+                                if (controller) [controller report:progressText];
+                            });
+                        };
+                        const auto result = RxPkg::ExtractPlaintextMetadata(source, output.fileSystemRepresentation, limits);
+                        NSString* structure = result.directoryStructureValid ? @"valid" : @"not established";
+                        NSString* eligible = result.gameInputEligible ? @"candidate for the existing folder route" : @"not established";
+                        NSString* conversion = result.fullConversionReady ? @"validated" : @"not established";
+                        summary = [NSString stringWithFormat:@"Plaintext CNT extraction completed. Files: %u. Bytes: %llu. Folder: %@. Directory structure: %@. Existing Convert Game folder-input eligibility: %@. Full conversion readiness: %@. %@",
+                            static_cast<unsigned int>(result.files), static_cast<unsigned long long>(result.bytes), folderName,
+                            structure, eligible, conversion, [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic"];
+                    } catch (const std::exception& error) {
+                        NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown extraction error";
+                        summary = [@"Plaintext CNT extraction failed: " stringByAppendingString:message];
+                    }
+                }];
+            if (!summary) {
+                NSString* message = coordinationError.localizedDescription ?: @"the selected file provider did not grant coordinated read access";
+                summary = [@"Plaintext CNT extraction could not access the selected file: " stringByAppendingString:message];
+            }
+        } catch (const std::exception& error) {
+            NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown extraction error";
+            summary = [@"Plaintext CNT extraction failed: " stringByAppendingString:message];
+        }
+        if (scoped) [selected stopAccessingSecurityScopedResource];
+        plaintextExtractionInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        NSString* completedSummary = [summary copy] ?: @"Plaintext CNT extraction ended without a result.";
+        const double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - operationStart).count();
+        const std::size_t availableMemoryAtEnd = os_proc_available_memory();
+        completedSummary = [completedSummary stringByAppendingFormat:
+            @" Elapsed: %.2f s. System-reported memory available to RxProbe: %llu bytes before and %llu bytes after extraction.",
+            elapsedSeconds, static_cast<unsigned long long>(availableMemoryAtStart),
+            static_cast<unsigned long long>(availableMemoryAtEnd)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RxProbeController* controller = weakController;
+            if (controller) [controller report:completedSummary];
+        });
+      }
+    });
+}
+
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
     (void)controller;
     if (self.pickingGame) [self report:@"Game file selection cancelled."];
     if (self.pickingPackage) [self report:@"Package inspection selection cancelled."];
+    if (self.pickingPlaintextCnt) [self report:@"Plaintext CNT extraction selection cancelled."];
     if (self.pickingChallenge) [self report:@"Challenge package selection cancelled."];
     if (self.pickingPart) [self report:@"Part selection cancelled."];
     if (self.pickingConvertFolder || self.pickingConvertBase) [self report:@"Conversion cancelled before it started."];
     if (self.pickingUpdateBase) [self report:@"Update cancelled."];
     self.pickingGame = NO;
     self.pickingPackage = NO;
+    self.pickingPlaintextCnt = NO;
     self.pickingChallenge = NO;
     self.pickingPart = NO;
     self.pickingConvertFolder = NO;
@@ -852,6 +966,11 @@ static std::atomic_bool inspectionCancelled{false};
         [self inspectPackageURL:urls.firstObject];
         return;
     }
+    if (self.pickingPlaintextCnt) {
+        self.pickingPlaintextCnt = NO;
+        [self extractPlaintextCntURL:urls.firstObject];
+        return;
+    }
     if (self.pickingGame) {
         self.pickingGame = NO;
         [self packageGameWithURLs:urls];
@@ -1148,13 +1267,16 @@ static std::atomic_bool inspectionCancelled{false};
         reference, [self button:@"2. Generate" action:@selector(runProbe:)],
         [self button:@"3. Package IPA" action:@selector(packageChallenge:)]]];
     UIStackView* games = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self button:@"4. Package Game" action:@selector(packageGame:)],
-        [self button:@"Inspect PS5 PKG" action:@selector(inspectPs5Package:)]]];
+        [self button:@"4. Package Game" action:@selector(packageGame:)]]];
+    UIStackView* packages = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self button:@"Inspect PS5 PKG" action:@selector(inspectPs5Package:)],
+        [self button:@"Extract Plaintext CNT" action:@selector(extractPlaintextCnt:)]]];
     UIStackView* sharing = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self button:@"Copy" action:@selector(copyReport)], [self button:@"Export" action:@selector(exportReport:)]]];
     tests.distribution = UIStackViewDistributionFillEqually;
     sharing.distribution = UIStackViewDistributionFillEqually;
     games.distribution = UIStackViewDistributionFillEqually;
+    packages.distribution = UIStackViewDistributionFillEqually;
 #if defined(RXPROBE_TOOLCHAIN)
     UIStackView* compiler = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self button:@"5. Compile Challenge" action:@selector(compileChallenge:)],
@@ -1164,12 +1286,12 @@ static std::atomic_bool inspectionCancelled{false};
     UIStackView* conversion = [[UIStackView alloc] initWithArrangedSubviews:@[[self button:@"7. Convert Game" action:@selector(convertGame:)],
         [self button:@"8. Update RecompileX" action:@selector(updatePlayer:)]]];
     conversion.distribution = UIStackViewDistributionFillEqually;
-    NSArray<UIView*>* rows = @[tests, games, compiler, conversion, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, compiler, conversion, self.status, sharing];
 #else
-    NSArray<UIView*>* rows = @[tests, games, compiler, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, compiler, self.status, sharing];
 #endif
 #else
-    NSArray<UIView*>* rows = @[tests, games, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, self.status, sharing];
 #endif
     UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
     stack.axis = UILayoutConstraintAxisVertical;
