@@ -20,24 +20,23 @@ test starts with original game files selected locally on iPhone and completes
 native x86-64 translation, ARM64 compilation, Mach-O linking, branded unsigned
 IPA export and LiveContainer signing/import with networking disabled.
 
-`tools/ios/convert_game.py` is the reference orchestration, not an iOS runtime
-implementation. It launches SELF unwrapping, CMake-built C++ `relinker`, `rx`
-and `rx_image`, `clang++-18` for generated C++, `clang-18` for assembly,
-`llvm-readelf`, `llvm-nm`, `llvm-objdump`, `ld64.lld-18`, and external `zip`.
-The relinker, recompiler/translator, Zydis decoder, runtime and Mach-O
-validation logic are reusable native source. The current driver and packaging
-steps are desktop-only because they require Python, subprocess executables
-and ZIP extraction/creation. The generated C++ needs no system headers (see
-Phase C below), so neither Linux nor iOS SDK headers are part of the compile.
+`tools/ios/convert_game.py` remains the Linux/reference orchestration. It
+launches SELF unwrapping, CMake-built C++ `relinker`, `rx` and `rx_image`,
+`clang++-18` for generated C++, `clang-18` for assembly, `llvm-readelf`,
+`llvm-nm`, `llvm-objdump`, `ld64.lld-18` and external `zip`. The native iOS
+route now uses `tools/ios/convert/Convert.*`, the in-process C++ relinker,
+translator and Clang/LLD APIs, plus native IPA/ZIP code. Phases A–D were
+physically exercised on iPhone for the challenge, packaging, compiler/linker
+and local game-folder conversion paths. Phase E is the current remaining
+input boundary: original PS5 package payload extraction is not implemented.
+The generated C++ needs no system headers (see Phase C below).
 
-The planned port keeps the C++ translator as the reference, exposes relinking
-and translation through in-process APIs, uses an iOS-compatible Clang
-frontend and SDK headers, evaluates LLD's in-process Mach-O linker API, and
-replaces Python/CLI ZIP handling with bounded, path-safe native archive APIs.
-Generic player/runtime/PRX assets may be imported locally and checked against
-their manifests; no Dreaming Sarah code or conversion output may be prebuilt
-for final acceptance. LLVM/Clang redistribution terms and iOS toolchain size
-must be reviewed before packaging compiler components. The compiler stays out
+Phases A–D have since implemented and physically exercised the native
+challenge, packaging, in-process compiler/linker and game-folder conversion
+paths. Phase E now addresses the remaining original-PKG input boundary. The
+C++ translator remains the reference backend; validated generic
+player/runtime/PRX assets may be imported locally, while precompiled Dreaming
+Sarah code is excluded from the final acceptance test. Keep the compiler out
 of exported game IPAs. No JIT, interpreter, emulator, remote compile or
 conversion-time network dependency is allowed.
 
@@ -130,8 +129,9 @@ The current Phase A reader is deliberately bounded and memory-based. It
 rejects ZIP64 and configures a 128 MiB input archive, 256 MiB expanded total
 and 64 MiB entry limit for the small probe template. It uses the platform zlib
 implementation (`-lz`); repository `3rdparty/ZArchive` stores a different
-Zstandard format and is not an IPA ZIP library. Phase B must add streaming and
-resume/checkpoint support before packaging large game archives.
+Zstandard format and is not an IPA ZIP library. The separate game-package path
+uses streaming for large IPA members; this small challenge-template reader
+remains bounded in memory.
 
 ### Phase A challenge IPA validation
 
@@ -225,11 +225,11 @@ or unsupported dependencies, a wrong install name, architecture, exports or
 minimum OS, encryption, symlinks, signed bases, missing runtime libraries,
 members outside `Payload`, traversal, case collisions and corrupted data.
 
-Phase B acceptance on the phone: build RxProbe, choose a base and a game
-library in Files, export the game IPA and ZIP with **4. Package Game**, import
-the result through LiveContainer and reach Dreaming Sarah's interactive
-gameplay. Then compare the packaged library's SHA-256 with the one in the
-exported `-package.json` record.
+Phase B was physically exercised on December 16, 2026: RxProbe packaged the
+user's Dreaming Sarah library and base, the output passed integrity checks,
+and LiveContainer launched the game. The procedure above remains available
+for repeat validation after future packaging changes; compare the packaged
+library's SHA-256 with the exported `-package.json` record.
 
 ### Phase C on-device compilation and linking
 
@@ -330,7 +330,9 @@ two threads, comparing each object and the library with the command-line tools
 where they are installed. The tests need an LLVM build, so they are not part
 of `test-host.sh`.
 
-Step 4 is prepared and has not run. `3rdparty/llvm-project` is pinned to
+The following records the initial Phase C build plan. Its early wording that
+step 4 had not run is superseded by the completed Apple build and device
+evidence recorded later in this section. `3rdparty/llvm-project` is pinned to
 the `llvmorg-18.1.3` release commit (`c13b7485b87909fcf739f62cfa382b55407433c0`; the tag itself is the annotated tag object `ae96967d…`) with
 `update = none`, so `git submodule update --init` and the existing iOS builds
 skip it; `tools/ios/submodule_status.py` now accepts an optional submodule at
@@ -422,17 +424,20 @@ identifier is the base's, so importing the ZIP replaces the installed game.
 
 RxProbe's **Inspect PS5 PKG** action opens a local document with read access
 without copying a potentially large package. `tools/ios/probe/PkgInspector.*`
-identifies formats from their bytes. It recognizes PS5 finalized FIH packages,
-LIH patch images and standalone CNT metadata containers; it reports common ZIP,
-7z, RAR, gzip, bzip2, xz, zstd and tar signatures as ordinary archives,
-identifies PS4 PKG content types, and reports unknown signatures as unsupported. It checks declared
-64-bit ranges against the actual file and distinguishes incomplete inputs
-(including a header that points past the available file) from malformed
-metadata. A PS5 file is not identified by a `.pkg` suffix.
+identifies formats from bytes, not filenames. It recognizes PS5 finalized FIH
+packages, LIH patch images and standalone CNT metadata containers; it reports
+common ZIP, 7z, RAR, gzip, bzip2, xz, zstd and tar signatures as ordinary
+archives, identifies reviewed PS4 PKG content types, and reports unknown
+signatures as unsupported. It checks 64-bit ranges and segment overlap against
+the actual file and distinguishes incomplete inputs (including missing or
+truncated split segments) from malformed metadata. A `.pkg` suffix is not
+evidence of a PS5 package.
 
-The inspector itself performs no network operations. iOS document providers
-can materialize cloud-backed files, so an offline inspection must select a
-package already stored on the device.
+The inspector itself performs no network operations. RxProbe wraps inspection
+and folder conversion in `NSFileCoordinator` reads and balances security-scoped
+access. A Files provider can still perform its own activity for a cloud-backed
+item, so an offline operation must select a package or game folder already
+stored on the device (for example, under **On My iPhone**).
 
 When the CNT layer is present and readable, inspection reports Content ID,
 the Title ID parsed from that identifier, the FIH format version, a
@@ -447,16 +452,30 @@ separately. A readable title or Content ID never makes a package convertible.
 The current E2 API, `RxPkg::ExtractPlaintextMetadata`, streams only named,
 unencrypted files in an accessible standalone CNT metadata container. It uses
 checked offsets, bounded chunks, free-space preflight, cancellation/progress,
-safe relative paths, overlap and duplicate checks, symlink-root rejection,
-private staging and cleanup on failure. It leaves the source untouched and
-rejects protected entries rather than producing a partial directory. Its
-hard ceilings are 65,536 entries, 64 MiB of parsed metadata and 4 MiB per
-streaming chunk. Its output is metadata, not a game folder.
-`ValidateGameDirectory` requires a nonempty `eboot.bin` and
-`sce_sys/param.json` with a valid Title ID. The
-existing **7. Convert Game** route still accepts a local game folder and
-unsigned base IPA; the metadata extractor cannot feed conversion until a
-verified complete plaintext game payload format is supported.
+case-insensitive collision checks and fd-relative no-follow output traversal.
+All non-ASCII entry names are conservatively refused so Unicode-normalization
+collisions cannot reach the filesystem. A retained descriptor and dev/inode,
+size, modification-time and change-time checks bind inspection to extraction;
+source replacement, truncation or modification aborts publication. Staging is
+private, output files and directories are flushed, and atomic no-replace
+promotion ensures a concurrently created destination is preserved. The
+output parent is re-walked without following symlinks before publication; on
+Apple systems only the verified root `/var` → `/private/var` and `/tmp` →
+`/private/tmp` aliases are normalized so normal sandbox and temporary paths
+remain usable. Other symlinked ancestors are rejected. Its hard ceilings are
+65,536 entries, 64 MiB of parsed metadata and 4 MiB per streaming chunk.
+Extraction output is metadata, not a game folder.
+
+`ValidateGameDirectory` distinguishes structure checks from executable
+compatibility: a valid non-symlink game root, `sce_sys/param.json` and Title ID
+establish basic directory structure; `eboot.bin` is then reported separately
+as missing, invalid, unsupported or compatible. Compatible means the existing
+`UnwrapSelf` checks accept its SELF and x86-64 ELF within a 512 MiB input
+ceiling. It reports whether the directory is eligible as a game input, while
+full conversion readiness remains unassessed until the player, linker inputs
+and toolchain are checked. Metadata extraction never reports a
+converter-ready game. The existing **7. Convert Game** folder route remains
+intact and reruns the authoritative unwrap/conversion checks.
 
 Metadata extraction currently does not resume across app termination because
 the supported CNT metadata containers are small and extraction commits as one
@@ -466,8 +485,11 @@ every completed output's path, size and digest before resuming. A path-only
 resume marker is not sufficient.
 
 The inspector does not parse, decrypt or extract the PFS game filesystem.
-Retail/protected payloads are labeled protected; other unparsed PFS payloads
-are unsupported. It adds no key handling, DRM bypass, Python or .NET runtime.
+FIH header signature mode is reported separately and is not proof of payload
+encryption; PFS remains unsupported because its payload layout and
+accessibility are unverified. CNT entry encryption flags are reported as
+protected only for the entries they mark. It adds no key handling, DRM bypass,
+Python or .NET runtime.
 User-reported PRAGMATA details (`PPSA02530`, a roughly 33 GB main package, a
 roughly 1.1 MB DLC and folder name
 `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200`) are research leads only.
@@ -495,10 +517,15 @@ description in GPL-3.0-family LibOrbisPkg; no source was copied. RecompileX
 remains GPL-2.0-only and adds no third-party runtime dependency.
 
 Synthetic host fixtures cover PS4, FIH, LIH and CNT, metadata-only and
-protected states, malformed/truncated and split-like inputs, 64-bit sparse
-offsets above 4 GiB and 32 GiB, range overflow, safe extraction, storage
-preflight and cancellation cleanup. These Linux tests do not establish iOS
-compilation, retail package access or physical PRAGMATA compatibility.
+per-entry protected states, malformed/truncated and split-like inputs, 64-bit
+sparse offsets above 4 GiB and 32 GiB, range overflow, case-insensitive and
+Unicode path collisions, symlinked ancestors, source replacement/modification,
+destination races, storage preflight and cancellation cleanup. SELF fixtures
+exercise invalid, truncated, unsupported-machine and title-mismatched game
+inputs. The dedicated suite passes 37 cases with strict GCC warnings and
+ASan/UBSan; the complete host suite passes 239 cases with 12 skips. Linux
+tests do not establish Apple compilation, iOS file-provider behavior, retail
+package access or physical PRAGMATA compatibility.
 
 On Linux, `convert_host` converted Dreaming Sarah's original `eboot.bin`
 against the RxPlayer base IPA in one process in 3,955 s with two jobs:

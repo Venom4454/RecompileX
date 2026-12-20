@@ -12,6 +12,8 @@ from pathlib import Path
 HOST = None
 TITLE_ID = "PPSA02530"
 CONTENT_ID = "UP0102-PPSA02530_00-PRAGMATA00000000"
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "tests"))
+import test_unwrap_self as unwrap_fixtures
 
 
 def be32(value):
@@ -36,7 +38,7 @@ def build_cnt(files=None, content_type=0x20, content_flags=0, encrypted=False, c
     records = []
     for name in files:
         records.append((name, len(names)))
-        names.extend(name.encode("ascii") + b"\0")
+        names.extend(name.encode("utf-8") + b"\0")
     count = len(files) + 1
     table_offset = 0x5A0
     payload_offset = table_offset + count * 0x20
@@ -119,6 +121,12 @@ def run(*args):
     return subprocess.run([HOST, *map(str, args)], capture_output=True, text=True)
 
 
+def supported_self():
+    return unwrap_fixtures.build_container(unwrap_fixtures.default_segments(),
+                                           unwrap_fixtures.default_records(),
+                                           unwrap_fixtures.default_payloads())
+
+
 class PkgInspectorTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -164,11 +172,13 @@ class PkgInspectorTests(unittest.TestCase):
         self.source.write_bytes(build_cnt(content_type=0x21))
         self.assertEqual(self.inspect()["contentClass"], "dlc")
 
-    def test_protected_retail_payload_and_encrypted_entries_are_separate(self):
+    def test_signature_mode_does_not_claim_payload_encryption(self):
         write_pkg(self.source, signed=0x80)
         result = self.inspect()
         self.assertEqual(result["metadata"], "accessible")
-        self.assertEqual(result["payload"], "protected")
+        self.assertEqual(result["payload"], "unsupported")
+        self.assertEqual(result["signatureMode"], 0x80)
+        self.assertIn("does not prove PFS encryption", result["diagnostic"])
         self.source.write_bytes(build_cnt(encrypted=True))
         result = self.inspect()
         self.assertEqual(result["metadata"], "protected")
@@ -179,7 +189,7 @@ class PkgInspectorTests(unittest.TestCase):
         result = self.inspect()
         self.assertEqual(result["format"], "PS5 patch PKG")
         self.assertEqual(result["contentClass"], "update")
-        self.assertEqual(result["payload"], "protected")
+        self.assertEqual(result["payload"], "unsupported")
 
     def test_ordinary_and_unknown_formats(self):
         for signature in (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c", b"\x1f\x8b",
@@ -263,6 +273,22 @@ class PkgInspectorTests(unittest.TestCase):
         self.source.write_bytes(header)
         self.assertEqual(self.inspect()["state"], "incomplete")
 
+    def test_lih_declared_segment_overlap_is_rejected_even_when_bytes_do_not_overlap(self):
+        cnt = build_cnt()
+        write_lih(self.source, cnt)
+        cnt_offset = 0x12000
+        with self.source.open("r+b") as package:
+            package.seek(56)
+            package.write(le64(0x3000))
+            package.seek(0x1000 + 0x10)
+            package.write(le64(0x12800))
+            package.write(le64(0x1000))
+            package.truncate(0x15000)
+        info = self.inspect()
+        self.assertEqual(info["state"], "malformed")
+        self.assertIn("declared metadata and PFS segments overlap", info["diagnostic"])
+        self.assertLess(cnt_offset + len(cnt), 0x12800)
+
     def test_invalid_content_id_metadata_is_rejected(self):
         self.source.write_bytes(build_cnt(content_id="not-a-content-id"))
         self.assertEqual(self.inspect()["state"], "malformed")
@@ -277,7 +303,7 @@ class PkgInspectorTests(unittest.TestCase):
         (game / "eboot.bin").write_bytes(b"native")
         (game / "sce_sys").mkdir()
         (game / "sce_sys/param.json").write_text('{"titleId":"PPSA02530"')
-        self.assertEqual(run("validate-game", game).stdout.strip(), "false")
+        self.assertFalse(json.loads(run("validate-game", game).stdout)["directoryStructureValid"])
 
     def test_nested_string_text_does_not_supply_root_metadata_fields(self):
         content = b'{"note":"\\\"titleId\\\":\\\"PPSA02530\\\"","sce_sys":{"param.json":{"titleId":"PPSA02530"}}}'
@@ -316,9 +342,9 @@ class PkgInspectorTests(unittest.TestCase):
         info = self.inspect()
         self.assertEqual(info["metadata"], "unavailable")
         self.assertEqual(info["state"], "incomplete")
-        self.assertIn("split part", info["diagnostic"])
+        self.assertIn("incomplete or split", info["diagnostic"])
 
-    def test_missing_retail_metadata_is_incomplete_while_payload_remains_protected(self):
+    def test_missing_retail_metadata_does_not_infer_payload_encryption(self):
         header = bytearray(0x10000)
         header[:4] = b"\x7fFIH"
         header[5] = 0x80
@@ -329,7 +355,7 @@ class PkgInspectorTests(unittest.TestCase):
         info = self.inspect()
         self.assertEqual(info["state"], "incomplete")
         self.assertEqual(info["metadata"], "unavailable")
-        self.assertEqual(info["payload"], "protected")
+        self.assertEqual(info["payload"], "unsupported")
         self.assertIn("incomplete or split", info["diagnostic"])
 
     def test_extracts_only_plaintext_metadata_transactionally(self):
@@ -341,19 +367,30 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["files"], 2)
-        self.assertFalse(report["gameDirectoryReady"])
+        self.assertTrue(report["directoryStructureValid"])
+        self.assertFalse(report["executableCompatible"])
+        self.assertFalse(report["gameInputEligible"])
+        self.assertFalse(report["fullConversionReady"])
+        self.assertIn("not assessed", report["diagnostic"])
         self.assertEqual((self.output / "sce_sys/param.json").read_bytes(), data["sce_sys/param.json"])
         self.assertEqual((self.output / "sce_sys/icon0.png").read_bytes(), data["sce_sys/icon0.png"])
         self.assertEqual(hashlib.sha256(self.source.read_bytes()).hexdigest(), before)
 
     def test_complete_plaintext_fixture_is_validated_before_conversion(self):
-        data = {"eboot.bin": b"native-elf", "sce_sys/param.json": b'{"titleId":"PPSA02530"}'}
+        data = {"eboot.bin": supported_self(), "sce_sys/param.json": b'{"titleId":"PPSA02530"}'}
         self.source.write_bytes(build_cnt(files=data))
         result = run("extract", self.source, self.output)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
-        self.assertTrue(report["gameDirectoryReady"])
-        self.assertTrue(run("validate-game", self.output, TITLE_ID).stdout.strip() == "true")
+        self.assertTrue(report["directoryStructureValid"])
+        self.assertTrue(report["executableCompatible"])
+        self.assertTrue(report["gameInputEligible"])
+        self.assertFalse(report["fullConversionReady"])
+        validation = json.loads(run("validate-game", self.output, TITLE_ID).stdout)
+        self.assertTrue(validation["directoryStructureValid"])
+        self.assertEqual(validation["executable"], "compatible")
+        self.assertTrue(validation["gameInputEligible"])
+        self.assertFalse(validation["fullConversionReady"])
 
     def test_refuses_encrypted_and_traversal_entries(self):
         self.source.write_bytes(build_cnt(encrypted=True))
@@ -383,6 +420,30 @@ class PkgInspectorTests(unittest.TestCase):
         overlap[table + 2 * 0x20 + 16:table + 2 * 0x20 + 20] = overlap[table + 1 * 0x20 + 16:table + 1 * 0x20 + 20]
         self.source.write_bytes(overlap)
         self.assertEqual(self.inspect()["state"], "malformed")
+
+    def test_rejects_case_insensitive_collisions_and_directory_file_conflicts(self):
+        variants = (
+            {"sce_sys/param.json": b"a", "SCE_SYS/icon0.png": b"b"},
+            {"sce_sys/param.json": b"a", "sce_sys/PARAM.JSON": b"b"},
+            {"Folder": b"a", "folder/child": b"b"},
+            {"folder/child": b"a", "FOLDER": b"b"},
+        )
+        for files in variants:
+            with self.subTest(files=tuple(files)):
+                self.source.write_bytes(build_cnt(files=files))
+                result = run("extract", self.source, self.output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(list(self.root.glob("metadata-out.rxpkg-stage-*")), [])
+
+    def test_rejects_unicode_paths_that_could_normalize_differently(self):
+        for path in ("sce_sys/caf\u00e9", "sce_sys/cafe\u0301"):
+            with self.subTest(path=path):
+                self.source.write_bytes(build_cnt(files={path: b"x"}))
+                result = run("extract", self.source, self.output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsupported Unicode", result.stderr)
+                self.assertFalse(self.output.exists())
 
     def test_cancellation_cleans_staging_directory(self):
         self.source.write_bytes(build_cnt(files={"large.bin": bytes(20000)}))
@@ -420,6 +481,48 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertIn("between 1 byte and 4 MiB", result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_destination_created_during_extraction_is_never_overwritten(self):
+        self.source.write_bytes(build_cnt(files={"data.bin": bytes(20000)}))
+        result = run("extract-destination-race", self.source, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("without replacing", result.stderr)
+        self.assertEqual((self.output / "preserve.txt").read_text(), "created during extraction")
+        self.assertEqual(list(self.root.glob("metadata-out.rxpkg-stage-*")), [])
+
+    def test_source_replacement_during_extraction_aborts_and_cleans_stage(self):
+        self.source.write_bytes(build_cnt(files={"data.bin": bytes(20000)}))
+        result = run("extract-source-replace", self.source, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed or was replaced", result.stderr)
+        self.assertEqual(self.source.read_bytes(), b"replacement source")
+        self.assertTrue(self.source.with_name(self.source.name + ".original").exists())
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.root.glob("metadata-out.rxpkg-stage-*")), [])
+
+    def test_source_modification_during_extraction_aborts_and_cleans_stage(self):
+        self.source.write_bytes(build_cnt(files={"data.bin": bytes(20000)}))
+        result = run("extract-source-modify", self.source, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed or was replaced", result.stderr)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.root.glob("metadata-out.rxpkg-stage-*")), [])
+
+    def test_output_parent_replaced_by_symlink_during_extraction_aborts(self):
+        parent = self.root / "parent"
+        parent.mkdir()
+        source = parent / "source.pkg"
+        output = parent / "metadata-out"
+        source.write_bytes(build_cnt(files={"data.bin": bytes(20000)}))
+        result = run("extract-parent-symlink-race", source, output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlinked ancestor", result.stderr)
+        backup = self.root / "parent.original"
+        self.assertTrue(parent.is_symlink())
+        parent.unlink()
+        backup.rename(parent)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(parent.glob("metadata-out.rxpkg-stage-*")), [])
+
     def test_rejects_symlink_source_and_output_parent(self):
         self.source.write_bytes(build_cnt())
         real = self.root / "real.pkg"
@@ -438,15 +541,58 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((target / "metadata").exists())
 
+    def test_directory_validation_distinguishes_structure_executable_and_title_id(self):
+        game = self.root / "checked-game"
+        game.mkdir()
+        (game / "sce_sys").mkdir()
+        (game / "sce_sys/param.json").write_text('{"titleId":"PPSA02530"}')
+        missing = json.loads(run("validate-game", game).stdout)
+        self.assertTrue(missing["directoryStructureValid"])
+        self.assertEqual(missing["executable"], "missing")
+        self.assertFalse(missing["gameInputEligible"])
+        (game / "eboot.bin").write_bytes(b"truncated")
+        invalid = json.loads(run("validate-game", game, TITLE_ID).stdout)
+        self.assertTrue(invalid["directoryStructureValid"])
+        self.assertEqual(invalid["executable"], "invalid")
+        self.assertFalse(invalid["gameInputEligible"])
+        (game / "eboot.bin").write_bytes(supported_self())
+        compatible = json.loads(run("validate-game", game, TITLE_ID).stdout)
+        self.assertEqual(compatible["executable"], "compatible")
+        self.assertTrue(compatible["gameInputEligible"])
+        self.assertFalse(compatible["fullConversionReady"])
+        mismatch = json.loads(run("validate-game", game, "PPSA99999").stdout)
+        self.assertTrue(mismatch["directoryStructureValid"])
+        self.assertFalse(mismatch["gameInputEligible"])
+        self.assertIn("does not match", mismatch["diagnostic"])
+        (game / "eboot.bin").unlink()
+        (game / "eboot.bin").symlink_to(game / "sce_sys/param.json")
+        symlinked = json.loads(run("validate-game", game).stdout)
+        self.assertTrue(symlinked["directoryStructureValid"])
+        self.assertEqual(symlinked["executable"], "invalid")
+
+    def test_directory_validation_rejects_unsupported_machine_and_truncated_self(self):
+        game = self.root / "bad-game"
+        game.mkdir()
+        (game / "sce_sys").mkdir()
+        (game / "sce_sys/param.json").write_text('{"titleId":"PPSA02530"}')
+        (game / "eboot.bin").write_bytes(supported_self()[:64])
+        self.assertEqual(json.loads(run("validate-game", game).stdout)["executable"], "invalid")
+        unsupported = bytearray(supported_self())
+        struct.pack_into("<H", unsupported, unwrap_fixtures.ELF_HEADER_OFFSET + 0x12, 183)
+        (game / "eboot.bin").write_bytes(unsupported)
+        validation = json.loads(run("validate-game", game).stdout)
+        self.assertEqual(validation["executable"], "unsupported")
+        self.assertIn("expected 62", validation["diagnostic"])
+
     def test_game_directory_validation_requires_original_inputs(self):
         empty = self.root / "game"
         empty.mkdir()
-        self.assertEqual(run("validate-game", empty).stdout.strip(), "false")
+        self.assertFalse(json.loads(run("validate-game", empty).stdout)["directoryStructureValid"])
         (empty / "sce_sys").mkdir()
         (empty / "sce_sys/param.json").write_text('{"titleId":"PPSA02530"}')
-        (empty / "eboot.bin").write_bytes(b"synthetic")
-        self.assertEqual(run("validate-game", empty, TITLE_ID).stdout.strip(), "true")
-        self.assertEqual(run("validate-game", empty, "PPSA00000").stdout.strip(), "false")
+        (empty / "eboot.bin").write_bytes(supported_self())
+        self.assertTrue(json.loads(run("validate-game", empty, TITLE_ID).stdout)["gameInputEligible"])
+        self.assertFalse(json.loads(run("validate-game", empty, "PPSA00000").stdout)["gameInputEligible"])
 
 
 if __name__ == "__main__":

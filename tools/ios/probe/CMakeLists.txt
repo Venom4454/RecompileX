@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(RxProbe LANGUAGES CXX)
 
 set(relinker "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/relinker")
-add_library(probe_image STATIC Probe.cpp Signature.cpp IpaArchive.cpp GamePackage.cpp LinkInputs.cpp PkgInspector.cpp "${relinker}/elfpatcher/src/macos/MacOsCodeSignature.cpp")
+add_library(probe_image STATIC Probe.cpp Signature.cpp IpaArchive.cpp GamePackage.cpp LinkInputs.cpp PkgInspector.cpp "${CMAKE_CURRENT_SOURCE_DIR}/../convert/SelfUnwrap.cpp" "${relinker}/elfpatcher/src/macos/MacOsCodeSignature.cpp")
 target_include_directories(probe_image PRIVATE "${relinker}/domain/include" "${relinker}/elfpatcher/include")
 target_compile_features(probe_image PUBLIC cxx_std_20)
 target_link_libraries(probe_image PUBLIC z)
@@ -69,7 +69,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         set(ZYDIS_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
         set(ZYDIS_FEATURE_ENCODER OFF CACHE BOOL "" FORCE)
         add_subdirectory("${rx_root}/3rdparty/zydis" zydis EXCLUDE_FROM_ALL)
-        add_library(rx_convert STATIC "${rx_root}/tools/ios/convert/Convert.cpp" "${rx_root}/tools/ios/convert/SelfUnwrap.cpp"
+        add_library(rx_convert STATIC "${rx_root}/tools/ios/convert/Convert.cpp"
             "${rx_root}/core/recompiler/src/ElfImage.cpp" "${rx_root}/core/recompiler/src/Translator.cpp" "${rx_root}/core/recompiler/src/GuestImage.cpp")
         target_include_directories(rx_convert PUBLIC "${rx_root}/tools/ios/convert" "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${rx_root}/core/recompiler/src")
         target_compile_features(rx_convert PUBLIC cxx_std_20)

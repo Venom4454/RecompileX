@@ -2,9 +2,11 @@
 #define RX_IOS_PKG_INSPECTOR_HPP
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,7 +36,7 @@ struct Inspection {
     std::uint64_t payloadBytes = 0;
     std::uint32_t contentType = 0;
     std::uint32_t contentFlags = 0;
-    std::uint8_t signedByte = 0;
+    std::uint8_t signatureMode = 0;
     std::uint16_t formatVersion = 0;
     std::string titleId;
     std::string contentId;
@@ -62,17 +64,55 @@ struct Extraction {
     std::filesystem::path directory;
     std::uint32_t files = 0;
     std::uint64_t bytes = 0;
-    bool gameDirectoryReady = false;
+    bool directoryStructureValid = false;
+    bool executableCompatible = false;
+    bool gameInputEligible = false;
+    bool fullConversionReady = false;
     std::string titleId;
+    std::string diagnostic;
+};
+
+enum class ExecutableCompatibility { NotChecked, Missing, Compatible, Invalid, Unsupported };
+
+struct GameDirectoryValidation {
+    bool directoryStructureValid = false;
+    ExecutableCompatibility executable = ExecutableCompatibility::NotChecked;
+    bool gameInputEligible = false;
+    bool fullConversionReady = false;
+    std::string titleId;
+    std::string diagnostic;
+};
+
+class PackageSource {
+public:
+    explicit PackageSource(const std::filesystem::path& path);
+    ~PackageSource();
+    PackageSource(PackageSource&&) noexcept;
+    PackageSource& operator=(PackageSource&&) noexcept;
+    PackageSource(const PackageSource&) = delete;
+    PackageSource& operator=(const PackageSource&) = delete;
+
+    std::uint64_t Size() const;
+    void ReadAt(std::uint64_t offset, std::uint8_t* bytes, std::size_t size,
+                const std::atomic_bool* cancelled = nullptr) const;
+    void VerifyUnchanged() const;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
 };
 
 Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits& limits = {});
+Inspection InspectPackage(PackageSource& source, const InspectLimits& limits = {});
 Extraction ExtractPlaintextMetadata(const std::filesystem::path& path, const std::filesystem::path& output,
                                     const ExtractLimits& limits = {});
-bool ValidateGameDirectory(const std::filesystem::path& path, const std::string& expectedTitleId = {});
+Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem::path& output,
+                                    const ExtractLimits& limits = {});
+GameDirectoryValidation ValidateGameDirectory(const std::filesystem::path& path, const std::string& expectedTitleId = {});
 std::string FormatName(PackageFormat format);
 std::string AccessName(AccessState state);
 std::string ContentClassName(ContentClass value);
+std::string ExecutableCompatibilityName(ExecutableCompatibility value);
 
 }
 

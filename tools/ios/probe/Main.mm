@@ -23,6 +23,8 @@
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <exception>
 
 #if TARGET_OS_SIMULATOR || !defined(__arm64__)
 #error RxProbe requires a physical ARM64 iOS device
@@ -50,6 +52,8 @@ static std::atomic_bool packagingInProgress{false};
 static std::atomic_bool packagingCancelled{false};
 static std::atomic_bool compilingInProgress{false};
 static std::atomic_bool conversionCancelled{false};
+static std::atomic_bool inspectionInProgress{false};
+static std::atomic_bool inspectionCancelled{false};
 
 @interface RxProbeController : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic, strong) UITextView* status;
@@ -58,6 +62,7 @@ static std::atomic_bool conversionCancelled{false};
 @property(nonatomic) BOOL packagedChallengeChecked;
 @property(nonatomic) BOOL pickingGame;
 @property(nonatomic) BOOL pickingPackage;
+@property(nonatomic) BOOL pickingChallenge;
 @property(nonatomic) BOOL pickingPart;
 @property(nonatomic) BOOL compiledChallenge;
 @property(nonatomic) BOOL pickingConvertFolder;
@@ -76,6 +81,11 @@ static std::atomic_bool conversionCancelled{false};
     }
     self.status.text = appendRecord(stage);
     [self.status scrollRangeToVisible:NSMakeRange(self.status.text.length, 0)];
+}
+
+- (BOOL)hasActiveDocumentPicker {
+    return self.pickingGame || self.pickingPackage || self.pickingChallenge || self.pickingPart ||
+        self.pickingConvertFolder || self.pickingConvertBase || self.pickingUpdateBase;
 }
 
 - (void)loadProbe:(NSURL*)file expected:(unsigned)expected generated:(BOOL)generated packaged:(BOOL)packaged {
@@ -182,6 +192,10 @@ static std::atomic_bool conversionCancelled{false};
 
 - (void)packageChallenge:(UIButton*)sender {
     (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire) || compilingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Finish package inspection or conversion before exporting another challenge."];
+        return;
+    }
     if (packagingInProgress.load(std::memory_order_acquire)) {
         packagingCancelled.store(true, std::memory_order_release);
         [self report:@"Cancellation requested. The active bounded archive stage will stop at its next checkpoint."];
@@ -195,11 +209,16 @@ static std::atomic_bool conversionCancelled{false};
     UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc]
         initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
     picker.delegate = self;
+    self.pickingChallenge = YES;
     [self presentViewController:picker animated:YES completion:nil];
 }
 
 - (void)packageGame:(UIButton*)sender {
     (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire) || compilingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Finish package inspection or conversion before starting game packaging."];
+        return;
+    }
     if (packagingInProgress.load(std::memory_order_acquire)) {
         packagingCancelled.store(true, std::memory_order_release);
         [self report:@"Cancellation requested. Packaging stops at its next checkpoint."];
@@ -217,12 +236,17 @@ static std::atomic_bool conversionCancelled{false};
 
 - (void)inspectPs5Package:(UIButton*)sender {
     (void)sender;
-    if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire)) {
+    if (inspectionInProgress.load(std::memory_order_acquire)) {
+        inspectionCancelled.store(true, std::memory_order_release);
+        [self report:@"Cancellation requested. Package inspection stops at its next read checkpoint."];
+        return;
+    }
+    if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
         [self report:@"Wait for the active package or conversion task to finish before inspecting another input."];
         return;
     }
     [self report:[NSString stringWithFormat:@"\n%@ · Read-only PS5 package inspection", NSDate.date]];
-    [self report:@"Choose a local package. Inspection reads headers and bounded metadata only; protected payloads are not decrypted or extracted."];
+    [self report:@"Choose a package stored on this iPhone for offline use. Inspection reads bounded metadata only; Files providers may perform their own activity for remote items. RxProbe does not request network access or decrypt payloads."];
     UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
     picker.delegate = self;
     self.pickingPackage = YES;
@@ -234,37 +258,62 @@ static std::atomic_bool conversionCancelled{false};
         [self report:@"No package was selected."];
         return;
     }
-    const BOOL scoped = [url startAccessingSecurityScopedResource];
-    if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) {
-        if (scoped) [url stopAccessingSecurityScopedResource];
-        [self report:@"The selected package is no longer readable. Reopen it from Files and try again."];
+    bool expected = false;
+    if (!inspectionInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        [self report:@"Another package inspection is already active."];
         return;
     }
+    inspectionCancelled.store(false, std::memory_order_release);
+    const BOOL scoped = [url startAccessingSecurityScopedResource];
     NSURL* selected = url;
     [self report:[NSString stringWithFormat:@"Inspecting %@ without copying it.", selected.lastPathComponent]];
+    __weak RxProbeController* weakController = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       @autoreleasepool {
+        __block NSString* summary = nil;
+        NSError* coordinationError = nil;
+        NSFileCoordinator* coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
         try {
-            const auto result = RxPkg::InspectPackage(selected.fileSystemRepresentation);
-            NSString* contentId = [NSString stringWithUTF8String:result.contentId.c_str()] ?: @"unavailable";
-            NSString* titleId = [NSString stringWithUTF8String:result.titleId.c_str()] ?: @"unavailable";
-            NSString* version = [NSString stringWithUTF8String:result.version.c_str()] ?: @"unavailable";
-            NSString* diagnostic = [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic";
-            const auto bytes = static_cast<unsigned long long>(result.fileBytes);
-            NSString* summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Metadata: %@. Payload: %@. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %lu. %@. Payload conversion is not enabled by metadata inspection.",
-                [NSString stringWithUTF8String:RxPkg::FormatName(result.format).c_str()], bytes,
-                [NSString stringWithUTF8String:RxPkg::AccessName(result.state).c_str()],
-                [NSString stringWithUTF8String:RxPkg::AccessName(result.metadata).c_str()],
-                [NSString stringWithUTF8String:RxPkg::AccessName(result.payload).c_str()],
-                [NSString stringWithUTF8String:RxPkg::ContentClassName(result.contentClass).c_str()],
-                titleId.length ? titleId : @"unavailable", contentId.length ? contentId : @"unavailable",
-                version.length ? version : @"unavailable", static_cast<unsigned long>(result.entries.size()), diagnostic];
-            dispatch_async(dispatch_get_main_queue(), ^{ [self report:summary]; });
+            [coordinator coordinateReadingItemAtURL:selected options:NSFileCoordinatorReadingWithoutChanges error:&coordinationError
+                byAccessor:^(NSURL* coordinatedURL) {
+                    try {
+                        RxPkg::PackageSource source(coordinatedURL.fileSystemRepresentation);
+                        RxPkg::InspectLimits limits;
+                        limits.cancelled = &inspectionCancelled;
+                        const auto result = RxPkg::InspectPackage(source, limits);
+                        NSString* contentId = [NSString stringWithUTF8String:result.contentId.c_str()] ?: @"unavailable";
+                        NSString* titleId = [NSString stringWithUTF8String:result.titleId.c_str()] ?: @"unavailable";
+                        NSString* version = [NSString stringWithUTF8String:result.version.c_str()] ?: @"unavailable";
+                        NSString* diagnostic = [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic";
+                        const auto bytes = static_cast<unsigned long long>(result.fileBytes);
+                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Metadata: %@. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %lu. %@. Metadata inspection does not establish payload conversion readiness.",
+                            [NSString stringWithUTF8String:RxPkg::FormatName(result.format).c_str()], bytes,
+                            [NSString stringWithUTF8String:RxPkg::AccessName(result.state).c_str()],
+                            [NSString stringWithUTF8String:RxPkg::AccessName(result.metadata).c_str()],
+                            [NSString stringWithUTF8String:RxPkg::AccessName(result.payload).c_str()], result.signatureMode,
+                            [NSString stringWithUTF8String:RxPkg::ContentClassName(result.contentClass).c_str()],
+                            titleId.length ? titleId : @"unavailable", contentId.length ? contentId : @"unavailable",
+                            version.length ? version : @"unavailable", static_cast<unsigned long>(result.entries.size()), diagnostic];
+                    } catch (const std::exception& error) {
+                        NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown inspection error";
+                        summary = [@"Package inspection stopped: " stringByAppendingString:message];
+                    }
+                }];
+            if (!summary) {
+                NSString* message = coordinationError.localizedDescription ?: @"the selected file provider did not grant coordinated read access";
+                summary = [@"Package inspection could not access the selected document: " stringByAppendingString:message];
+            }
         } catch (const std::exception& error) {
             NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown inspection error";
-            dispatch_async(dispatch_get_main_queue(), ^{ [self report:[@"Package inspection stopped: " stringByAppendingString:message]]; });
+            summary = [@"Package inspection stopped: " stringByAppendingString:message];
         }
         if (scoped) [selected stopAccessingSecurityScopedResource];
+        inspectionInProgress.store(false, std::memory_order_release);
+        NSString* completedSummary = [summary copy] ?: @"Package inspection ended without a result.";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RxProbeController* controller = weakController;
+            if (controller) [controller report:completedSummary];
+        });
       }
     });
 }
@@ -273,11 +322,13 @@ static std::atomic_bool conversionCancelled{false};
     (void)controller;
     if (self.pickingGame) [self report:@"Game file selection cancelled."];
     if (self.pickingPackage) [self report:@"Package inspection selection cancelled."];
+    if (self.pickingChallenge) [self report:@"Challenge package selection cancelled."];
     if (self.pickingPart) [self report:@"Part selection cancelled."];
     if (self.pickingConvertFolder || self.pickingConvertBase) [self report:@"Conversion cancelled before it started."];
     if (self.pickingUpdateBase) [self report:@"Update cancelled."];
     self.pickingGame = NO;
     self.pickingPackage = NO;
+    self.pickingChallenge = NO;
     self.pickingPart = NO;
     self.pickingConvertFolder = NO;
     self.pickingConvertBase = NO;
@@ -288,13 +339,17 @@ static std::atomic_bool conversionCancelled{false};
 #if defined(RXPROBE_CONVERT)
 - (void)convertGame:(UIButton*)sender {
     (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Finish package inspection or packaging before starting conversion."];
+        return;
+    }
     if (compilingInProgress.load()) {
         conversionCancelled.store(true);
         [self report:@"Cancellation requested. The conversion stops at its next checkpoint."];
         return;
     }
     [self report:[NSString stringWithFormat:@"\n%@ · Convert a game on this iPhone", NSDate.date]];
-    [self report:@"Step 1 of 2: choose your game's folder, the one that holds eboot.bin and sce_sys."];
+    [self report:@"Step 1 of 2: choose a game folder stored on this iPhone, with eboot.bin and sce_sys. Files providers may perform their own activity for remote items."];
     UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
     picker.delegate = self;
     self.pickingConvertFolder = YES;
@@ -303,6 +358,10 @@ static std::atomic_bool conversionCancelled{false};
 
 - (void)updatePlayer:(UIButton*)sender {
     (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Finish package inspection or packaging before starting the player update."];
+        return;
+    }
     if (compilingInProgress.load()) {
         [self report:@"Wait for the running conversion to finish before updating RecompileX."];
         return;
@@ -316,6 +375,10 @@ static std::atomic_bool conversionCancelled{false};
 }
 
 - (void)updatePlayerWithBase:(NSURL*)base {
+    if (inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire)) {
+        [self report:@"Another package operation started before player update could begin."];
+        return;
+    }
     NSString* playerUpdate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"PlayerUpdate.zip"];
     if (base == nil || ![NSFileManager.defaultManager fileExistsAtPath:playerUpdate]) {
         [self report:@"This RxProbe has no player update to apply."];
@@ -359,6 +422,10 @@ static std::atomic_bool conversionCancelled{false};
 }
 
 - (void)convertWithBase:(NSURL*)base {
+    if (inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire)) {
+        [self report:@"Another package operation started before conversion could begin."];
+        return;
+    }
     NSURL* folder = self.convertFolder;
     self.convertFolder = nil;
     if (!folder || !base) {
@@ -395,9 +462,27 @@ static std::atomic_bool conversionCancelled{false};
             NSString* playerUpdate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"PlayerUpdate.zip"];
             if ([NSFileManager.defaultManager fileExistsAtPath:playerUpdate]) options.playerUpdate = playerUpdate.fileSystemRepresentation;
 #endif
-            const auto result = RxConvert::ConvertGame(folder.fileSystemRepresentation, base.fileSystemRepresentation, work.fileSystemRepresentation,
-                ipaURL.fileSystemRepresentation, zipURL.fileSystemRepresentation, RxToolchain::EmbeddedHeaders(), options,
-                [self](const std::string& message) { [self report:[NSString stringWithUTF8String:message.c_str()]]; }, &conversionCancelled);
+            auto converted = std::make_shared<std::optional<RxConvert::ConvertReport>>();
+            auto conversionFailure = std::make_shared<std::exception_ptr>();
+            NSError* coordinationError = nil;
+            NSFileCoordinator* coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+            [coordinator coordinateReadingItemAtURL:folder options:NSFileCoordinatorReadingWithoutChanges error:&coordinationError
+                byAccessor:^(NSURL* coordinatedFolder) {
+                    try {
+                        converted->emplace(RxConvert::ConvertGame(coordinatedFolder.fileSystemRepresentation, base.fileSystemRepresentation,
+                            work.fileSystemRepresentation, ipaURL.fileSystemRepresentation, zipURL.fileSystemRepresentation,
+                            RxToolchain::EmbeddedHeaders(), options,
+                            [self](const std::string& message) { [self report:[NSString stringWithUTF8String:message.c_str()]]; }, &conversionCancelled));
+                    } catch (...) {
+                        *conversionFailure = std::current_exception();
+                    }
+                }];
+            if (*conversionFailure) std::rethrow_exception(*conversionFailure);
+            if (!converted->has_value()) {
+                NSString* message = coordinationError.localizedDescription ?: @"the selected file provider did not grant coordinated read access";
+                throw std::runtime_error(std::string("cannot coordinate game-folder access: ") + (message.UTF8String ?: "unknown provider error"));
+            }
+            const auto& result = converted->value();
             NSString* added = nil;
             NSString* addFailure = nil;
             const auto tweaks = rx::player::LiveContainerTweaksFolder();
@@ -473,6 +558,10 @@ static std::atomic_bool conversionCancelled{false};
 #if defined(RXPROBE_TOOLCHAIN)
 - (void)compileChallenge:(UIButton*)sender {
     (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Finish package inspection or packaging before compiling a challenge."];
+        return;
+    }
     if (compilingInProgress.exchange(true)) {
         [self report:@"A compile is already running."];
         return;
@@ -515,6 +604,10 @@ static std::atomic_bool conversionCancelled{false};
 
 - (void)compilePart:(UIButton*)sender {
     (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Finish package inspection or packaging before compiling another part."];
+        return;
+    }
     if (compilingInProgress.load()) {
         [self report:@"A compile is already running."];
         return;
@@ -586,6 +679,11 @@ static std::atomic_bool conversionCancelled{false};
 #endif
 
 - (void)packageGameWithURLs:(NSArray<NSURL*>*)urls {
+    if (inspectionInProgress.load(std::memory_order_acquire) || compilingInProgress.load(std::memory_order_acquire) ||
+        packagingInProgress.load(std::memory_order_acquire)) {
+        [self report:@"Another package or conversion operation became active before packaging could begin."];
+        return;
+    }
     NSURL* baseURL = nil;
     NSURL* libraryURL = nil;
     for (NSURL* url in urls) {
@@ -606,8 +704,12 @@ static std::atomic_bool conversionCancelled{false};
         [self report:@"Select exactly two files: one RxPlayer base IPA and one game library."];
         return;
     }
+    bool expected = false;
+    if (!packagingInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        [self report:@"Another package operation became active before game packaging could begin."];
+        return;
+    }
     packagingCancelled.store(false, std::memory_order_release);
-    packagingInProgress.store(true, std::memory_order_release);
     [self report:[NSString stringWithFormat:@"Base IPA: %@. Game library: %@. Tap 4. Package Game again to cancel.",
         baseURL.lastPathComponent, libraryURL.lastPathComponent]];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -742,6 +844,7 @@ static std::atomic_bool conversionCancelled{false};
         [self packageGameWithURLs:urls];
         return;
     }
+    if (self.pickingChallenge) self.pickingChallenge = NO;
 #if defined(RXPROBE_CONVERT)
     if (self.pickingConvertFolder) {
         self.pickingConvertFolder = NO;
@@ -775,8 +878,16 @@ static std::atomic_bool conversionCancelled{false};
 #endif
     NSURL* templateURL = urls.firstObject;
     if (!templateURL) return;
+    if (inspectionInProgress.load(std::memory_order_acquire) || compilingInProgress.load(std::memory_order_acquire)) {
+        [self report:@"Another package or conversion operation became active before challenge packaging could begin."];
+        return;
+    }
+    bool expected = false;
+    if (!packagingInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        [self report:@"Another package operation became active before challenge packaging could begin."];
+        return;
+    }
     packagingCancelled.store(false, std::memory_order_release);
-    packagingInProgress.store(true, std::memory_order_release);
     NSURL* challengeURL = self.generatedImage;
     const auto challengeValue = self.generatedChallenge;
     const BOOL compiled = self.compiledChallenge;

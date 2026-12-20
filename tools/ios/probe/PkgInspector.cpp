@@ -1,13 +1,46 @@
 #include "PkgInspector.hpp"
+#include "../convert/SelfUnwrap.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <fstream>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
+#include <sys/statvfs.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <utility>
+#if defined(__APPLE__)
+#include <stdio.h>
+#include <sys/attr.h>
+#else
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 
 namespace RxPkg {
+
+struct PackageSource::State {
+    std::filesystem::path path;
+    int descriptor = -1;
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+    std::uint64_t size = 0;
+    std::int64_t modificationSeconds = 0;
+    std::int64_t modificationNanoseconds = 0;
+    std::int64_t changeSeconds = 0;
+    std::int64_t changeNanoseconds = 0;
+};
+
 namespace {
 
 constexpr std::uint64_t CntHeaderBytes = 0x5a0;
@@ -62,17 +95,9 @@ void CheckCancelled(const std::atomic_bool* cancelled) {
     if (cancelled && cancelled->load(std::memory_order_acquire)) throw CancelledInput("package operation cancelled");
 }
 
-void ReadAt(std::ifstream& input, std::uint64_t offset, std::uint8_t* bytes, std::size_t size, std::uint64_t fileBytes,
+void ReadAt(PackageSource& input, std::uint64_t offset, std::uint8_t* bytes, std::size_t size,
             const std::atomic_bool* cancelled) {
-    CheckCancelled(cancelled);
-    std::uint64_t end = 0;
-    if (!Add(offset, size, end) || end > fileBytes || offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max()))
-        throw std::runtime_error("package range is outside the file");
-    input.clear();
-    input.seekg(static_cast<std::streamoff>(offset));
-    if (!input) throw std::runtime_error("cannot seek to package metadata");
-    input.read(reinterpret_cast<char*>(bytes), static_cast<std::streamsize>(size));
-    if (input.gcount() != static_cast<std::streamsize>(size)) throw std::runtime_error("package input ended inside a declared range");
+    input.ReadAt(offset, bytes, size, cancelled);
 }
 
 std::string FixedAscii(const std::uint8_t* bytes, std::size_t size) {
@@ -333,10 +358,10 @@ bool IsOrdinaryArchive(const std::array<std::uint8_t, 512>& prefix, std::size_t 
     return count >= 262 && std::equal(prefix.begin() + 257, prefix.begin() + 262, "ustar");
 }
 
-std::uint64_t ParseContainer(std::ifstream& input, std::uint64_t fileBytes, std::uint64_t cntOffset, const InspectLimits& limits,
+std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std::uint64_t cntOffset, const InspectLimits& limits,
                              Inspection& result) {
     std::array<std::uint8_t, CntHeaderBytes> header{};
-    ReadAt(input, cntOffset, header.data(), header.size(), fileBytes, limits.cancelled);
+    ReadAt(input, cntOffset, header.data(), header.size(), limits.cancelled);
     if (!(header[0] == 0x7f && header[1] == 'C' && header[2] == 'N' && header[3] == 'T'))
         throw std::runtime_error("metadata container signature is invalid");
     const std::uint32_t count = Be32(header.data() + 0x10);
@@ -385,7 +410,7 @@ std::uint64_t ParseContainer(std::ifstream& input, std::uint64_t fileBytes, std:
     }
     std::vector<std::array<std::uint8_t, CntEntryBytes>> records(count);
     for (std::uint32_t index = 0; index < count; ++index)
-        ReadAt(input, tableStart + static_cast<std::uint64_t>(index) * CntEntryBytes, records[index].data(), records[index].size(), fileBytes, limits.cancelled);
+        ReadAt(input, tableStart + static_cast<std::uint64_t>(index) * CntEntryBytes, records[index].data(), records[index].size(), limits.cancelled);
     std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
     result.entries.reserve(count);
     for (const auto& record : records) {
@@ -425,7 +450,7 @@ std::uint64_t ParseContainer(std::ifstream& input, std::uint64_t fileBytes, std:
         if (names->encrypted) throw std::runtime_error("metadata entry-name table is protected");
         if (names->size > metadataLimit) throw std::runtime_error("metadata entry-name table exceeds the configured limit");
         std::vector<std::uint8_t> namesBytes(static_cast<std::size_t>(names->size));
-        ReadAt(input, cntOffset + names->offset, namesBytes.data(), namesBytes.size(), fileBytes, limits.cancelled);
+        ReadAt(input, cntOffset + names->offset, namesBytes.data(), namesBytes.size(), limits.cancelled);
         for (auto& entry : result.entries) {
             if (entry.id == CntNameEntryId) continue;
             const auto& record = records[static_cast<std::size_t>(&entry - result.entries.data())];
@@ -444,7 +469,7 @@ std::uint64_t ParseContainer(std::ifstream& input, std::uint64_t fileBytes, std:
             const std::string base = slash == std::string::npos ? entry.name : entry.name.substr(slash + 1);
             if (base != "param.json" || entry.encrypted || entry.size > metadataLimit) continue;
             std::vector<std::uint8_t> bytes(static_cast<std::size_t>(entry.size));
-            ReadAt(input, cntOffset + entry.offset, bytes.data(), bytes.size(), fileBytes, limits.cancelled);
+            ReadAt(input, cntOffset + entry.offset, bytes.data(), bytes.size(), limits.cancelled);
             const std::string json(bytes.begin(), bytes.end());
             result.version = JsonStringField(json, "contentVersion");
             if (result.version.empty()) result.version = JsonStringField(json, "version");
@@ -465,6 +490,7 @@ bool SafeRelativePath(const std::string& name) {
     if (name.empty() || name.front() == '/' || name.back() == '/' || name.find('\\') != std::string::npos ||
         name.find(':') != std::string::npos || name.find('\0') != std::string::npos) return false;
     if (name.find_first_of("\r\n") != std::string::npos) return false;
+    for (const char character : name) if (static_cast<unsigned char>(character) >= 0x80) return false;
     std::size_t start = 0;
     while (start <= name.size()) {
         const std::size_t end = name.find('/', start);
@@ -478,42 +504,123 @@ bool SafeRelativePath(const std::string& name) {
 
 std::string JsonTitleId(const std::filesystem::path& path) {
     const auto parameters = path / "sce_sys" / "param.json";
-    std::error_code error;
-    if (std::filesystem::file_size(parameters, error) > (1ull << 20) || error) return {};
-    std::ifstream input(parameters, std::ios::binary);
-    if (!input) return {};
-    std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    PackageSource input(parameters);
+    if (input.Size() > (1ull << 20)) throw std::runtime_error("game param.json exceeds the 1 MiB validation limit");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(input.Size()));
+    input.ReadAt(0, bytes.data(), bytes.size());
+    input.VerifyUnchanged();
+    std::string json(bytes.begin(), bytes.end());
     return JsonStringField(json, "titleId");
 }
 
 }
 
-Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits& limits) {
-    Inspection result;
+PackageSource::PackageSource(const std::filesystem::path& path) : state_(std::make_unique<State>()) {
     std::error_code error;
-    const auto status = std::filesystem::symlink_status(path, error);
-    if (error || !std::filesystem::is_regular_file(status)) {
-        result.state = result.metadata = AccessState::Malformed;
-        result.payload = AccessState::Unavailable;
-        result.diagnostic = "input must be a regular, non-symlink package file";
-        return result;
+    state_->path = std::filesystem::absolute(path, error).lexically_normal();
+    if (error) throw std::runtime_error("cannot resolve package input path: " + error.message());
+    state_->descriptor = ::open(state_->path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (state_->descriptor < 0) throw std::runtime_error("cannot open package input without following symlinks: " + std::string(std::strerror(errno)));
+    struct stat status {};
+    if (::fstat(state_->descriptor, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size < 0) {
+        const int saved = errno;
+        ::close(state_->descriptor);
+        state_->descriptor = -1;
+        throw std::runtime_error("package input must be a readable regular file" +
+                                 (saved ? ": " + std::string(std::strerror(saved)) : std::string()));
     }
-    result.fileBytes = std::filesystem::file_size(path, error);
-    if (error) {
-        result.state = result.metadata = AccessState::Unavailable;
-        result.diagnostic = "cannot determine package file size";
-        return result;
+    state_->device = static_cast<std::uint64_t>(status.st_dev);
+    state_->inode = static_cast<std::uint64_t>(status.st_ino);
+    state_->size = static_cast<std::uint64_t>(status.st_size);
+#if defined(__APPLE__)
+    state_->modificationSeconds = status.st_mtimespec.tv_sec;
+    state_->modificationNanoseconds = status.st_mtimespec.tv_nsec;
+    state_->changeSeconds = status.st_ctimespec.tv_sec;
+    state_->changeNanoseconds = status.st_ctimespec.tv_nsec;
+#else
+    state_->modificationSeconds = status.st_mtim.tv_sec;
+    state_->modificationNanoseconds = status.st_mtim.tv_nsec;
+    state_->changeSeconds = status.st_ctim.tv_sec;
+    state_->changeNanoseconds = status.st_ctim.tv_nsec;
+#endif
+    VerifyUnchanged();
+}
+
+PackageSource::~PackageSource() {
+    if (state_ && state_->descriptor >= 0) ::close(state_->descriptor);
+}
+
+PackageSource::PackageSource(PackageSource&&) noexcept = default;
+
+PackageSource& PackageSource::operator=(PackageSource&&) noexcept = default;
+
+std::uint64_t PackageSource::Size() const {
+    if (!state_) throw std::runtime_error("package source is not open");
+    return state_->size;
+}
+
+void PackageSource::VerifyUnchanged() const {
+    if (!state_ || state_->descriptor < 0) throw std::runtime_error("package source is not open");
+    struct stat descriptorStatus {};
+    struct stat pathStatus {};
+    if (::fstat(state_->descriptor, &descriptorStatus) != 0)
+        throw std::runtime_error("cannot revalidate the open package source: " + std::string(std::strerror(errno)));
+    if (!S_ISREG(descriptorStatus.st_mode) || descriptorStatus.st_size < 0 ||
+        ::fstatat(AT_FDCWD, state_->path.c_str(), &pathStatus, AT_SYMLINK_NOFOLLOW) != 0)
+        throw std::runtime_error("package source path was removed or replaced during inspection");
+#if defined(__APPLE__)
+    const auto modSeconds = descriptorStatus.st_mtimespec.tv_sec;
+    const auto modNanos = descriptorStatus.st_mtimespec.tv_nsec;
+    const auto changeSeconds = descriptorStatus.st_ctimespec.tv_sec;
+    const auto changeNanos = descriptorStatus.st_ctimespec.tv_nsec;
+#else
+    const auto modSeconds = descriptorStatus.st_mtim.tv_sec;
+    const auto modNanos = descriptorStatus.st_mtim.tv_nsec;
+    const auto changeSeconds = descriptorStatus.st_ctim.tv_sec;
+    const auto changeNanos = descriptorStatus.st_ctim.tv_nsec;
+#endif
+    const bool descriptorChanged = static_cast<std::uint64_t>(descriptorStatus.st_dev) != state_->device ||
+        static_cast<std::uint64_t>(descriptorStatus.st_ino) != state_->inode ||
+        static_cast<std::uint64_t>(descriptorStatus.st_size) != state_->size ||
+        modSeconds != state_->modificationSeconds || modNanos != state_->modificationNanoseconds ||
+        changeSeconds != state_->changeSeconds || changeNanos != state_->changeNanoseconds;
+    const bool pathChanged = !S_ISREG(pathStatus.st_mode) || pathStatus.st_dev != descriptorStatus.st_dev ||
+        pathStatus.st_ino != descriptorStatus.st_ino;
+    if (descriptorChanged || pathChanged) throw std::runtime_error("package source changed or was replaced after it was opened");
+}
+
+void PackageSource::ReadAt(std::uint64_t offset, std::uint8_t* bytes, std::size_t size,
+                           const std::atomic_bool* cancelled) const {
+    CheckCancelled(cancelled);
+    std::uint64_t end = 0;
+    if (!state_ || !Add(offset, size, end) || end > state_->size ||
+        offset > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()))
+        throw std::runtime_error("package range is outside the opened source file");
+    VerifyUnchanged();
+    std::size_t completed = 0;
+    while (completed < size) {
+        CheckCancelled(cancelled);
+        const auto remaining = size - completed;
+        const auto request = std::min<std::size_t>(remaining, static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()));
+        const auto absolute = offset + completed;
+        const ssize_t amount = ::pread(state_->descriptor, bytes + completed, request, static_cast<off_t>(absolute));
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount < 0) throw std::runtime_error("package source read failed: " + std::string(std::strerror(errno)));
+        if (amount == 0) throw std::runtime_error("package source was truncated inside a declared range");
+        completed += static_cast<std::size_t>(amount);
     }
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        result.state = result.metadata = AccessState::Unavailable;
-        result.diagnostic = "cannot open package file for read-only inspection";
-        return result;
-    }
+    VerifyUnchanged();
+}
+
+namespace {
+
+Inspection InspectOpened(PackageSource& source, const InspectLimits& limits) {
+    Inspection result;
+    result.fileBytes = source.Size();
     std::array<std::uint8_t, 512> prefix{};
     const auto prefixBytes = static_cast<std::size_t>(std::min<std::uint64_t>(prefix.size(), result.fileBytes));
     try {
-        if (prefixBytes) ReadAt(input, 0, prefix.data(), prefixBytes, result.fileBytes, limits.cancelled);
+        if (prefixBytes) ReadAt(source, 0, prefix.data(), prefixBytes, limits.cancelled);
     } catch (const CancelledInput& exception) {
         result.state = result.metadata = AccessState::Cancelled;
         result.payload = AccessState::Unavailable;
@@ -547,7 +654,7 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
         }
         try {
             result.metadataOffset = 0;
-            static_cast<void>(ParseContainer(input, result.fileBytes, 0, limits, result));
+            static_cast<void>(ParseContainer(source, result.fileBytes, 0, limits, result));
             if (result.format == PackageFormat::Ps4Package) return result;
             result.state = result.metadata;
             return result;
@@ -599,7 +706,7 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
         bool hasSiSegment = false;
         if (lih) {
             std::array<std::uint8_t, 80> patch{};
-            ReadAt(input, 0, patch.data(), patch.size(), result.fileBytes, limits.cancelled);
+            ReadAt(source, 0, patch.data(), patch.size(), limits.cancelled);
             fihOffset = Le32(patch.data() + 16);
             const std::uint64_t fihSize = Le64(patch.data() + 40);
             cntOffset = Le64(patch.data() + 48);
@@ -611,6 +718,8 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
             if (!Add(fihOffset, fihSize, fihEnd) || !Add(cntOffset, cntSize, cntEnd) || !Add(siOffset, siSize, siEnd))
                 throw std::runtime_error("patch package segment range overflows");
             if (fihSize < 0x100 || cntSize < CntHeaderBytes) throw std::runtime_error("patch package segment sizes are invalid");
+            if (fihOffset < patch.size() || cntOffset < patch.size() || (siSize && siOffset < patch.size()))
+                throw std::runtime_error("patch package segment overlaps its LIH header");
             if (fihEnd > result.fileBytes || cntEnd > result.fileBytes || siEnd > result.fileBytes)
                 throw IncompleteInput("patch package segment extends beyond the file");
             fihSegmentEnd = fihEnd;
@@ -618,14 +727,14 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
             hasSiSegment = siSize != 0;
         } else {
             fihOffset = 0;
-            ReadAt(input, 0, header.data(), header.size(), result.fileBytes, limits.cancelled);
+            ReadAt(source, 0, header.data(), header.size(), limits.cancelled);
             cntOffset = Le64(header.data() + 0x58);
         }
         if (fihOffset > result.fileBytes || result.fileBytes - fihOffset < 0x100) throw std::runtime_error("finalized header range is truncated");
-        ReadAt(input, fihOffset, header.data(), header.size(), result.fileBytes, limits.cancelled);
+        ReadAt(source, fihOffset, header.data(), header.size(), limits.cancelled);
         if (!(header[0] == 0x7f && header[1] == 'F' && header[2] == 'I' && header[3] == 'H'))
             throw std::runtime_error("patch package does not reference a valid finalized header");
-        result.signedByte = header[5];
+        result.signatureMode = header[5];
         result.formatVersion = static_cast<std::uint16_t>(header[6] | (static_cast<std::uint16_t>(header[7]) << 8));
         const std::uint64_t pfsOffset = Le64(header.data() + 0x10);
         const std::uint64_t pfsSize = Le64(header.data() + 0x18);
@@ -635,7 +744,7 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
         if (pfsEnd > result.fileBytes) throw IncompleteInput("finalized package payload range extends beyond the file");
         result.payloadOffset = pfsOffset;
         result.payloadBytes = pfsSize;
-        if (result.signedByte != 0 && result.signedByte != 0x80) {
+        if (result.signatureMode != 0 && result.signatureMode != 0x80) {
             result.state = result.metadata = AccessState::Unsupported;
             result.payload = AccessState::Unsupported;
             result.diagnostic = "recognized PS5 package uses an unsupported finalized-header mode";
@@ -644,41 +753,48 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
         if (cntOffset >= result.fileBytes) {
             result.metadataOffset = cntOffset;
             result.metadata = AccessState::Unavailable;
-            result.payload = result.signedByte == 0x80 ? AccessState::Protected : AccessState::Unsupported;
+            result.payload = AccessState::Unsupported;
             result.state = AccessState::Incomplete;
-            result.diagnostic = result.signedByte == 0x80
-                ? "retail payload is protected and the CNT metadata segment is missing; input may be incomplete or split"
-                : "finalized package CNT metadata is missing; input may be incomplete or a split part";
+            result.diagnostic = "finalized package CNT metadata is missing; signature mode does not establish payload encryption; input may be incomplete or split";
             return result;
         }
         std::uint64_t cntEnd = 0;
         if (!Add(cntOffset, CntHeaderBytes, cntEnd)) throw std::runtime_error("metadata container offset overflows");
         if (cntEnd > result.fileBytes) throw IncompleteInput("recognized PS5 package metadata container is truncated");
         result.metadataOffset = cntOffset;
-        const std::uint64_t containerEnd = ParseContainer(input, result.fileBytes, cntOffset, limits, result);
+        const std::uint64_t containerEnd = ParseContainer(source, result.fileBytes, cntOffset, limits, result);
         if (result.format == PackageFormat::Ps4Package) throw std::runtime_error("PS4 content metadata is embedded in a PS5 header");
         const std::uint64_t finalizedEnd = lih ? fihSegmentEnd : FihHeaderBytes;
         const auto overlaps = [](std::uint64_t firstStart, std::uint64_t firstEnd, std::uint64_t secondStart, std::uint64_t secondEnd) {
             return firstStart < secondEnd && secondStart < firstEnd;
         };
+        if (lih && overlaps(fihOffset, fihSegmentEnd, 0, 80))
+            throw std::runtime_error("finalized header segment overlaps the LIH header");
+        if (lih && overlaps(cntOffset, cntSegmentEnd, 0, 80))
+            throw std::runtime_error("metadata segment overlaps the LIH header");
         if (overlaps(pfsOffset, pfsEnd, fihOffset, finalizedEnd))
             throw std::runtime_error("PFS payload overlaps the finalized header segment");
         if (lih && containerEnd > cntSegmentEnd)
             throw std::runtime_error("metadata container extends beyond the declared patch segment");
+        if (lih && overlaps(fihOffset, fihSegmentEnd, cntOffset, cntSegmentEnd))
+            throw std::runtime_error("declared finalized-header and metadata segments overlap");
+        if (lih && overlaps(cntOffset, cntSegmentEnd, pfsOffset, pfsEnd))
+            throw std::runtime_error("declared metadata and PFS segments overlap");
         if (overlaps(cntOffset, containerEnd, fihOffset, finalizedEnd))
             throw std::runtime_error("metadata container overlaps the finalized header segment");
         if (overlaps(cntOffset, containerEnd, pfsOffset, pfsEnd))
             throw std::runtime_error("metadata container overlaps the PFS payload segment");
         if (lih && hasSiSegment && (overlaps(siOffset, siEnd, fihOffset, finalizedEnd) ||
                                      overlaps(siOffset, siEnd, pfsOffset, pfsEnd) ||
-                                     overlaps(siOffset, siEnd, cntOffset, containerEnd)))
+                                     overlaps(siOffset, siEnd, cntOffset, cntSegmentEnd) ||
+                                     overlaps(siOffset, siEnd, 0, 80)))
             throw std::runtime_error("patch SI segment overlaps another package segment");
         result.format = lih ? PackageFormat::Ps5Patch : PackageFormat::Ps5Finalized;
-        result.payload = result.signedByte == 0x80 ? AccessState::Protected : AccessState::Unsupported;
+        result.payload = AccessState::Unsupported;
         result.state = result.metadata == AccessState::Protected ? AccessState::Protected : AccessState::Accessible;
-        result.diagnostic = result.signedByte == 0x80
-            ? "public metadata is readable; retail PFS payload is protected and is not extracted"
-            : "public metadata is readable; PFS payload layout is not supported and is not extracted";
+        result.diagnostic = result.signatureMode == 0x80
+            ? "public metadata is readable; signed header mode 0x80 does not prove PFS encryption; PFS layout is unsupported and no payload was extracted"
+            : "public metadata is readable; PFS payload layout is unsupported and no payload was extracted";
         return result;
     } catch (const CancelledInput& exception) {
         result.state = result.metadata = AccessState::Cancelled;
@@ -698,87 +814,405 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
     }
 }
 
-Extraction ExtractPlaintextMetadata(const std::filesystem::path& path, const std::filesystem::path& output,
+class ScopedDescriptor {
+public:
+    explicit ScopedDescriptor(int descriptor = -1) : descriptor_(descriptor) {}
+    ~ScopedDescriptor() { if (descriptor_ >= 0) ::close(descriptor_); }
+    ScopedDescriptor(const ScopedDescriptor&) = delete;
+    ScopedDescriptor& operator=(const ScopedDescriptor&) = delete;
+    ScopedDescriptor(ScopedDescriptor&& other) noexcept : descriptor_(other.Release()) {}
+    ScopedDescriptor& operator=(ScopedDescriptor&& other) noexcept {
+        if (this != &other) {
+            if (descriptor_ >= 0) ::close(descriptor_);
+            descriptor_ = other.Release();
+        }
+        return *this;
+    }
+    int Get() const { return descriptor_; }
+    int Release() { const int value = descriptor_; descriptor_ = -1; return value; }
+private:
+    int descriptor_;
+};
+
+struct PinnedDirectory {
+    ScopedDescriptor descriptor;
+    std::filesystem::path path;
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+    std::string outputName;
+};
+
+PinnedDirectory OpenOutputParent(const std::filesystem::path& output) {
+    if (output.filename().empty() || output.filename() == "." || output.filename() == "..")
+        throw std::runtime_error("extraction output must name a new directory inside an existing parent");
+    std::error_code error;
+    const auto parent = output.parent_path().empty() ? std::filesystem::current_path(error) : output.parent_path();
+    if (error) throw std::runtime_error("cannot resolve extraction output parent: " + error.message());
+    const auto absoluteParent = std::filesystem::absolute(parent, error).lexically_normal();
+    if (error) throw std::runtime_error("cannot resolve extraction output parent: " + error.message());
+    auto safeParent = absoluteParent;
+    const auto relativeParent = absoluteParent.relative_path();
+    ScopedDescriptor current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (current.Get() < 0) throw std::runtime_error("cannot open the filesystem root for safe output traversal");
+#if defined(__APPLE__)
+    const auto first = relativeParent.begin();
+    if (first != relativeParent.end() && (*first == "var" || *first == "tmp")) {
+        const std::string alias = first->string();
+        std::array<char, 64> target{};
+        const auto bytes = ::readlinkat(current.Get(), alias.c_str(), target.data(), target.size());
+        const std::string expected = "private/" + alias;
+        if (bytes >= 0 && static_cast<std::size_t>(bytes) == expected.size() &&
+            std::string(target.data(), static_cast<std::size_t>(bytes)) == expected) {
+            safeParent = std::filesystem::path("/private") / alias;
+            for (auto component = std::next(first); component != relativeParent.end(); ++component) safeParent /= *component;
+        }
+    }
+#endif
+    for (const auto& part : safeParent.relative_path()) {
+        if (part.empty() || part == ".") continue;
+        const std::string component = part.string();
+        ScopedDescriptor next(::openat(current.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (next.Get() < 0) throw std::runtime_error("extraction output parent contains a missing, non-directory or symlinked ancestor");
+        current = std::move(next);
+    }
+    struct stat status {};
+    if (::fstat(current.Get(), &status) != 0 || !S_ISDIR(status.st_mode))
+        throw std::runtime_error("extraction output parent is not an accessible directory");
+    PinnedDirectory result{ScopedDescriptor(current.Release()), safeParent, static_cast<std::uint64_t>(status.st_dev),
+                           static_cast<std::uint64_t>(status.st_ino), output.filename().string()};
+    return result;
+}
+
+void VerifyOutputParent(const PinnedDirectory& parent) {
+    ScopedDescriptor current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (current.Get() < 0) throw std::runtime_error("cannot re-open the filesystem root for output validation");
+    for (const auto& part : parent.path.relative_path()) {
+        if (part.empty() || part == ".") continue;
+        const std::string component = part.string();
+        ScopedDescriptor next(::openat(current.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (next.Get() < 0) throw std::runtime_error("extraction output parent changed or gained a symlinked ancestor");
+        current = std::move(next);
+    }
+    struct stat opened {};
+    struct stat named {};
+    if (::fstat(parent.descriptor.Get(), &opened) != 0 || ::fstat(current.Get(), &named) != 0 || !S_ISDIR(named.st_mode) ||
+        static_cast<std::uint64_t>(opened.st_dev) != parent.device || static_cast<std::uint64_t>(opened.st_ino) != parent.inode ||
+        named.st_dev != opened.st_dev || named.st_ino != opened.st_ino)
+        throw std::runtime_error("extraction output parent changed during the transaction");
+}
+
+std::uint64_t AvailableBytes(int descriptor) {
+    struct statvfs status {};
+    if (::fstatvfs(descriptor, &status) != 0) throw std::runtime_error("cannot estimate free storage for extraction");
+    const auto blocks = static_cast<std::uint64_t>(status.f_bavail);
+    const auto blockSize = static_cast<std::uint64_t>(status.f_frsize);
+    if (blockSize && blocks > std::numeric_limits<std::uint64_t>::max() / blockSize)
+        return std::numeric_limits<std::uint64_t>::max();
+    return blocks * blockSize;
+}
+
+std::string FoldAscii(const std::string& value) {
+    std::string result = value;
+    for (char& character : result) if (character >= 'A' && character <= 'Z') character = static_cast<char>(character + ('a' - 'A'));
+    return result;
+}
+
+std::vector<std::string> Components(const std::string& value) {
+    std::vector<std::string> result;
+    std::size_t start = 0;
+    while (start < value.size()) {
+        const std::size_t end = value.find('/', start);
+        result.push_back(value.substr(start, end == std::string::npos ? std::string::npos : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return result;
+}
+
+void ValidateOutputPaths(const std::vector<const PackageEntry*>& entries) {
+    std::map<std::string, std::string> componentSpellings;
+    std::set<std::string> filePaths;
+    for (const PackageEntry* entry : entries) {
+        if (!SafeRelativePath(entry->name)) throw std::runtime_error("metadata entry path is unsafe or uses unsupported Unicode: " + entry->name);
+        const auto components = Components(entry->name);
+        std::string actual;
+        std::string folded;
+        for (std::size_t index = 0; index < components.size(); ++index) {
+            if (!actual.empty()) { actual.push_back('/'); folded.push_back('/'); }
+            actual += components[index];
+            folded += FoldAscii(components[index]);
+            const auto [found, inserted] = componentSpellings.emplace(folded, actual);
+            if (!inserted && found->second != actual)
+                throw std::runtime_error("metadata output paths collide under case-insensitive filesystem rules");
+            if (index + 1 < components.size() && filePaths.contains(folded))
+                throw std::runtime_error("metadata file conflicts with a child path under case-insensitive filesystem rules");
+        }
+        if (!filePaths.insert(folded).second) throw std::runtime_error("metadata contains duplicate or case-colliding output paths");
+    }
+    for (const std::string& file : filePaths) {
+        std::size_t slash = file.find('/');
+        while (slash != std::string::npos) {
+            if (filePaths.contains(file.substr(0, slash)))
+                throw std::runtime_error("metadata file conflicts with a child path under case-insensitive filesystem rules");
+            slash = file.find('/', slash + 1);
+        }
+    }
+}
+
+void RemoveTreeAt(int parentDescriptor, const char* name) noexcept {
+    ScopedDescriptor directory(::openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (directory.Get() >= 0) {
+        DIR* listing = ::fdopendir(::dup(directory.Get()));
+        if (listing) {
+            while (dirent* item = ::readdir(listing)) {
+                if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
+                RemoveTreeAt(directory.Get(), item->d_name);
+            }
+            ::closedir(listing);
+        }
+        ::unlinkat(parentDescriptor, name, AT_REMOVEDIR);
+    } else {
+        ::unlinkat(parentDescriptor, name, 0);
+    }
+}
+
+void SyncDirectoryTree(int descriptor) {
+    DIR* listing = ::fdopendir(::dup(descriptor));
+    if (!listing) throw std::runtime_error("cannot enumerate extraction directories before publication");
+    errno = 0;
+    while (dirent* item = ::readdir(listing)) {
+        if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
+        ScopedDescriptor child(::openat(descriptor, item->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (child.Get() >= 0) SyncDirectoryTree(child.Get());
+        errno = 0;
+    }
+    const int readError = errno;
+    ::closedir(listing);
+    if (readError) throw std::runtime_error("cannot finish enumerating extraction directories before publication");
+    if (::fsync(descriptor) != 0) throw std::runtime_error("cannot flush extraction directory entries: " + std::string(std::strerror(errno)));
+}
+
+std::string CreateStage(int parentDescriptor, const std::string& outputName) {
+    const std::string prefix = outputName + ".rxpkg-stage-" + std::to_string(static_cast<unsigned long long>(::getpid())) + "-";
+    for (unsigned attempt = 0; attempt < 1024; ++attempt) {
+        const std::string candidate = prefix + std::to_string(attempt);
+        if (::mkdirat(parentDescriptor, candidate.c_str(), 0700) == 0) return candidate;
+        if (errno != EEXIST) throw std::runtime_error("cannot create a private extraction staging directory: " + std::string(std::strerror(errno)));
+    }
+    throw std::runtime_error("cannot allocate a unique extraction staging directory");
+}
+
+ScopedDescriptor CreateOutputFile(int stageDescriptor, const std::vector<std::string>& components) {
+    ScopedDescriptor directory(::dup(stageDescriptor));
+    if (directory.Get() < 0) throw std::runtime_error("cannot duplicate staging-directory handle");
+    for (std::size_t index = 0; index + 1 < components.size(); ++index) {
+        const std::string& component = components[index];
+        if (::mkdirat(directory.Get(), component.c_str(), 0700) != 0 && errno != EEXIST)
+            throw std::runtime_error("cannot create a metadata output directory");
+        ScopedDescriptor next(::openat(directory.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (next.Get() < 0) throw std::runtime_error("metadata output path contains a symlink or non-directory component");
+        directory = std::move(next);
+    }
+    const std::string& filename = components.back();
+    const int descriptor = ::openat(directory.Get(), filename.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (descriptor < 0) throw std::runtime_error("cannot create a new metadata output file: " + std::string(std::strerror(errno)));
+    return ScopedDescriptor(descriptor);
+}
+
+void WriteAll(int descriptor, const std::uint8_t* bytes, std::size_t size) {
+    std::size_t completed = 0;
+    while (completed < size) {
+        const auto amount = ::write(descriptor, bytes + completed, size - completed);
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount <= 0) throw std::runtime_error("metadata output write failed: " + std::string(std::strerror(errno)));
+        completed += static_cast<std::size_t>(amount);
+    }
+}
+
+void PromoteNoReplace(int parentDescriptor, const std::string& stage, const std::string& output) {
+#if defined(__APPLE__)
+    if (::renameatx_np(parentDescriptor, stage.c_str(), parentDescriptor, output.c_str(), RENAME_EXCL) != 0)
+        throw std::runtime_error("cannot publish extraction without replacing an existing destination: " + std::string(std::strerror(errno)));
+#elif defined(__linux__) && defined(SYS_renameat2)
+    if (::syscall(SYS_renameat2, parentDescriptor, stage.c_str(), parentDescriptor, output.c_str(), RENAME_NOREPLACE) != 0)
+        throw std::runtime_error("cannot publish extraction without replacing an existing destination: " + std::string(std::strerror(errno)));
+#else
+    throw std::runtime_error("this platform does not provide an atomic no-replace directory promotion operation");
+#endif
+}
+
+GameDirectoryValidation ValidateGameDirectoryInternal(const std::filesystem::path& path, const std::string& expectedTitleId) {
+    GameDirectoryValidation result;
+    std::error_code error;
+    const auto rootStatus = std::filesystem::symlink_status(path, error);
+    if (error || !std::filesystem::is_directory(rootStatus) || std::filesystem::is_symlink(rootStatus)) {
+        result.diagnostic = "game input path is not a non-symlink directory";
+        return result;
+    }
+    const auto systemDirectory = path / "sce_sys";
+    const auto systemStatus = std::filesystem::symlink_status(systemDirectory, error);
+    if (error || !std::filesystem::is_directory(systemStatus) || std::filesystem::is_symlink(systemStatus)) {
+        result.diagnostic = "game directory is missing a non-symlink sce_sys directory";
+        return result;
+    }
+    const auto parameters = systemDirectory / "param.json";
+    const auto parameterStatus = std::filesystem::symlink_status(parameters, error);
+    if (error || !std::filesystem::is_regular_file(parameterStatus) || std::filesystem::is_symlink(parameterStatus)) {
+        result.diagnostic = "game directory is missing a regular sce_sys/param.json file";
+        return result;
+    }
+    try {
+        result.titleId = JsonTitleId(path);
+    } catch (const std::exception& exception) {
+        result.diagnostic = std::string("game metadata is invalid: ") + exception.what();
+        return result;
+    }
+    if (result.titleId.empty() || result.titleId.size() > 16 ||
+        result.titleId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos) {
+        result.diagnostic = "game metadata has no valid title ID";
+        return result;
+    }
+    result.directoryStructureValid = true;
+    if (!expectedTitleId.empty() && expectedTitleId != result.titleId) {
+        result.diagnostic = "game title ID does not match the package metadata";
+        return result;
+    }
+    const auto executablePath = path / "eboot.bin";
+    const auto executableStatus = std::filesystem::symlink_status(executablePath, error);
+    if (error == std::errc::no_such_file_or_directory ||
+        (!error && executableStatus.type() == std::filesystem::file_type::not_found)) {
+        result.executable = ExecutableCompatibility::Missing;
+        result.diagnostic = "game directory structure is valid but eboot.bin is missing";
+        return result;
+    }
+    if (error) {
+        result.executable = ExecutableCompatibility::Invalid;
+        result.diagnostic = "game directory structure is valid but eboot.bin cannot be inspected: " + error.message();
+        return result;
+    }
+    if (!std::filesystem::is_regular_file(executableStatus) || std::filesystem::is_symlink(executableStatus)) {
+        result.executable = ExecutableCompatibility::Invalid;
+        result.diagnostic = "game directory structure is valid but eboot.bin is not a regular, non-symlink file";
+        return result;
+    }
+    try {
+        PackageSource source(executablePath);
+        constexpr std::uint64_t MaxValidationBytes = 512ull << 20;
+        if (source.Size() == 0) {
+            result.executable = ExecutableCompatibility::Invalid;
+            result.diagnostic = "eboot.bin is empty";
+            return result;
+        }
+        if (source.Size() > MaxValidationBytes || source.Size() > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+            result.executable = ExecutableCompatibility::Unsupported;
+            result.diagnostic = "eboot.bin exceeds the bounded SELF validation size of 512 MiB";
+            return result;
+        }
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(source.Size()));
+        source.ReadAt(0, bytes.data(), bytes.size());
+        source.VerifyUnchanged();
+        static_cast<void>(RxConvert::UnwrapSelf(bytes, "eboot.bin"));
+        result.executable = ExecutableCompatibility::Compatible;
+        result.gameInputEligible = true;
+        result.diagnostic = "directory structure and SELF/x86-64 ELF checks pass; full conversion readiness is not assessed until player, linker and toolchain inputs are validated";
+        return result;
+    } catch (const RxConvert::SelfRefused& exception) {
+        const std::string reason = exception.what();
+        result.executable = reason.find("unsupported") == std::string::npos
+            ? ExecutableCompatibility::Invalid : ExecutableCompatibility::Unsupported;
+        result.diagnostic = std::string("eboot.bin is not a supported, valid SELF/x86-64 ELF: ") + exception.what();
+    } catch (const std::exception& exception) {
+        result.executable = ExecutableCompatibility::Invalid;
+        result.diagnostic = std::string("cannot validate eboot.bin: ") + exception.what();
+    }
+    return result;
+}
+
+}
+
+Inspection InspectPackage(PackageSource& source, const InspectLimits& limits) {
+    try {
+        Inspection result = InspectOpened(source, limits);
+        source.VerifyUnchanged();
+        return result;
+    } catch (const CancelledInput& exception) {
+        Inspection result;
+        result.fileBytes = source.Size();
+        result.state = result.metadata = AccessState::Cancelled;
+        result.payload = AccessState::Unavailable;
+        result.diagnostic = exception.what();
+        return result;
+    } catch (const std::exception& exception) {
+        Inspection result;
+        result.fileBytes = source.Size();
+        result.state = result.metadata = AccessState::Malformed;
+        result.payload = AccessState::Unavailable;
+        result.diagnostic = exception.what();
+        return result;
+    }
+}
+
+Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits& limits) {
+    std::error_code pathError;
+    const auto pathStatus = std::filesystem::symlink_status(path, pathError);
+    if (pathError || !std::filesystem::is_regular_file(pathStatus) || std::filesystem::is_symlink(pathStatus)) {
+        Inspection result;
+        result.state = result.metadata = AccessState::Malformed;
+        result.payload = AccessState::Unavailable;
+        result.diagnostic = "input must be a regular, non-symlink package file";
+        return result;
+    }
+    try {
+        PackageSource source(path);
+        return InspectPackage(source, limits);
+    } catch (const std::exception& exception) {
+        Inspection result;
+        result.state = result.metadata = AccessState::Unavailable;
+        result.payload = AccessState::Unavailable;
+        result.diagnostic = exception.what();
+        return result;
+    }
+}
+
+Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem::path& output,
                                     const ExtractLimits& limits) {
     if (limits.chunkBytes == 0 || limits.chunkBytes > MaxExtractChunkBytes)
         throw std::runtime_error("extraction chunk size must be between 1 byte and 4 MiB");
-    const Inspection inspection = InspectPackage(path, {.cancelled = limits.cancelled});
+    const Inspection inspection = InspectPackage(source, {.cancelled = limits.cancelled});
     if (inspection.state == AccessState::Cancelled) throw std::runtime_error("package operation cancelled");
     if (inspection.format != PackageFormat::Ps5MetadataContainer || inspection.metadata != AccessState::Accessible)
         throw std::runtime_error("only an accessible PS5 CNT metadata container can be extracted without payload processing");
-    std::error_code outputError;
-    const auto existingOutput = std::filesystem::symlink_status(output, outputError);
-    if (!outputError && existingOutput.type() != std::filesystem::file_type::not_found)
-        throw std::runtime_error("extraction output already exists");
-    if (outputError != std::errc::no_such_file_or_directory && outputError)
-        throw std::runtime_error("cannot inspect extraction output path");
     std::vector<const PackageEntry*> entries;
     std::uint64_t total = 0;
-    std::set<std::string> paths;
     for (const auto& entry : inspection.entries) {
         if (entry.id == CntNameEntryId) continue;
         if (entry.name.empty()) throw std::runtime_error("metadata has an unnamed entry; refusing partial extraction");
         if (entry.encrypted) throw std::runtime_error("metadata contains protected entries; refusing partial extraction");
-        if (!SafeRelativePath(entry.name)) throw std::runtime_error("metadata entry path is unsafe: " + entry.name);
-        if (entry.size > limits.entryBytes || entry.size > limits.expandedBytes - std::min(total, limits.expandedBytes))
+        if (entry.size > limits.entryBytes || total > limits.expandedBytes || entry.size > limits.expandedBytes - total)
             throw std::runtime_error("metadata extraction exceeds configured size limits");
-        if (!paths.insert(entry.name).second) throw std::runtime_error("metadata contains duplicate output paths");
         total += entry.size;
         entries.push_back(&entry);
     }
-    for (const auto& name : paths) {
-        std::size_t slash = name.find('/');
-        while (slash != std::string::npos) {
-            if (paths.contains(name.substr(0, slash))) throw std::runtime_error("metadata file conflicts with a child path");
-            slash = name.find('/', slash + 1);
-        }
-    }
-    std::error_code error;
-    const auto parent = output.parent_path().empty() ? std::filesystem::current_path() : output.parent_path();
-    const auto parentStatus = std::filesystem::symlink_status(parent, error);
-    if (error || !std::filesystem::is_directory(parentStatus) || std::filesystem::is_symlink(parentStatus))
-        throw std::runtime_error("extraction output parent must be an existing, non-symlink directory");
-    error.clear();
-    const auto space = std::filesystem::space(parent, error);
-    if (error || space.available < total || space.available - total < limits.freeStorageReserve)
+    ValidateOutputPaths(entries);
+    PinnedDirectory parent = OpenOutputParent(output);
+    VerifyOutputParent(parent);
+    struct stat destinationStatus {};
+    if (::fstatat(parent.descriptor.Get(), parent.outputName.c_str(), &destinationStatus, AT_SYMLINK_NOFOLLOW) == 0)
+        throw std::runtime_error("extraction output already exists");
+    if (errno != ENOENT) throw std::runtime_error("cannot inspect extraction output path: " + std::string(std::strerror(errno)));
+    const std::uint64_t available = AvailableBytes(parent.descriptor.Get());
+    if (available < total || available - total < limits.freeStorageReserve)
         throw std::runtime_error("insufficient free storage for transactional metadata extraction");
-    auto stage = output;
-    stage += ".rxpkg-stage";
-    for (std::uint32_t suffix = 0; std::filesystem::exists(stage); ++suffix) {
-        stage = output;
-        stage += ".rxpkg-stage-" + std::to_string(suffix + 1);
-        if (suffix == 1023) throw std::runtime_error("cannot allocate a unique extraction staging directory");
-    }
-    if (!std::filesystem::create_directory(stage, error) || error) throw std::runtime_error("cannot create extraction staging directory");
-    std::filesystem::permissions(stage, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
-    if (error) {
-        std::filesystem::remove_all(stage, error);
-        throw std::runtime_error("cannot restrict extraction staging-directory permissions");
-    }
+    const std::string stageName = CreateStage(parent.descriptor.Get(), parent.outputName);
+    bool published = false;
     try {
-        std::ifstream input(path, std::ios::binary);
-        if (!input) throw std::runtime_error("cannot reopen source package for extraction");
+        ScopedDescriptor stage(::openat(parent.descriptor.Get(), stageName.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (stage.Get() < 0) throw std::runtime_error("cannot open private extraction staging directory");
         std::vector<std::uint8_t> buffer(limits.chunkBytes);
         std::uint64_t completed = 0;
         for (const auto* entry : entries) {
             CheckCancelled(limits.cancelled);
-            const auto destination = stage / std::filesystem::path(entry->name);
-            const auto relative = destination.lexically_relative(stage);
-            if (relative.empty() || relative.native().starts_with("..")) throw std::runtime_error("metadata entry escapes the extraction staging directory");
-            std::filesystem::path cursor = stage;
-            for (auto part = relative.begin(); part != relative.end(); ++part) {
-                cursor /= *part;
-                auto last = part;
-                ++last;
-                if (last == relative.end()) break;
-                if (!std::filesystem::exists(cursor) && !std::filesystem::create_directory(cursor, error))
-                    throw std::runtime_error("cannot create a metadata output directory");
-                if (error || std::filesystem::is_symlink(std::filesystem::symlink_status(cursor, error)) ||
-                    !std::filesystem::is_directory(std::filesystem::symlink_status(cursor, error)))
-                    throw std::runtime_error("metadata output path contains a symlink or non-directory component");
-            }
-            std::ofstream outputFile(destination, std::ios::binary | std::ios::out | std::ios::trunc);
-            if (!outputFile) throw std::runtime_error("cannot create a metadata output file");
+            auto outputFile = CreateOutputFile(stage.Get(), Components(entry->name));
             std::uint64_t remaining = entry->size;
             std::uint64_t offset = 0;
             while (remaining) {
@@ -788,50 +1222,63 @@ Extraction ExtractPlaintextMetadata(const std::filesystem::path& path, const std
                 std::uint64_t readOffset = 0;
                 if (!Add(inspection.metadataOffset, entry->offset, absolute) || !Add(absolute, offset, readOffset))
                     throw std::runtime_error("metadata extraction source offset overflows");
-                ReadAt(input, readOffset, buffer.data(), amount, inspection.fileBytes, limits.cancelled);
-                outputFile.write(reinterpret_cast<const char*>(buffer.data()), static_cast<std::streamsize>(amount));
-                if (!outputFile) throw std::runtime_error("metadata output write failed");
+                ReadAt(source, readOffset, buffer.data(), amount, limits.cancelled);
+                WriteAll(outputFile.Get(), buffer.data(), amount);
                 remaining -= amount;
                 offset += amount;
                 completed += amount;
                 if (limits.progress) limits.progress(completed, total);
             }
-            outputFile.flush();
-            if (!outputFile) throw std::runtime_error("metadata output flush failed");
+            if (::fsync(outputFile.Get()) != 0) throw std::runtime_error("metadata output flush failed: " + std::string(std::strerror(errno)));
+            const int outputDescriptor = outputFile.Release();
+            if (::close(outputDescriptor) != 0) throw std::runtime_error("metadata output close failed: " + std::string(std::strerror(errno)));
         }
         CheckCancelled(limits.cancelled);
-        std::filesystem::rename(stage, output, error);
-        if (error) throw std::runtime_error("cannot commit metadata extraction transaction");
+        source.VerifyUnchanged();
+        VerifyOutputParent(parent);
+        SyncDirectoryTree(stage.Get());
+        PromoteNoReplace(parent.descriptor.Get(), stageName, parent.outputName);
+        published = true;
+        if (::fsync(parent.descriptor.Get()) != 0) throw std::runtime_error("extraction was published but parent-directory durability could not be confirmed");
     } catch (...) {
-        std::filesystem::remove_all(stage, error);
+        if (!published) RemoveTreeAt(parent.descriptor.Get(), stageName.c_str());
         throw;
     }
     Extraction result;
     result.directory = output;
     result.files = static_cast<std::uint32_t>(entries.size());
     result.bytes = total;
-    result.gameDirectoryReady = ValidateGameDirectory(output, inspection.titleId);
     result.titleId = inspection.titleId;
+    const auto validation = ValidateGameDirectoryInternal(output, inspection.titleId);
+    result.directoryStructureValid = validation.directoryStructureValid;
+    result.executableCompatible = validation.executable == ExecutableCompatibility::Compatible;
+    result.gameInputEligible = validation.gameInputEligible;
+    result.fullConversionReady = validation.fullConversionReady;
+    result.diagnostic = "metadata extraction completed; game input eligibility is " +
+        std::string(result.gameInputEligible ? "validated" : "not established") +
+        "; full conversion readiness is not assessed by metadata extraction";
     return result;
 }
 
-bool ValidateGameDirectory(const std::filesystem::path& path, const std::string& expectedTitleId) {
-    std::error_code error;
-    if (!std::filesystem::is_directory(std::filesystem::symlink_status(path, error)) || error) return false;
-    const auto executable = path / "eboot.bin";
-    const auto parameters = path / "sce_sys" / "param.json";
-    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(executable, error)) || error ||
-        std::filesystem::file_size(executable, error) == 0 || error) return false;
-    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(parameters, error)) || error) return false;
-    std::string titleId;
-    try {
-        titleId = JsonTitleId(path);
-    } catch (const std::exception&) {
-        return false;
+Extraction ExtractPlaintextMetadata(const std::filesystem::path& path, const std::filesystem::path& output,
+                                    const ExtractLimits& limits) {
+    PackageSource source(path);
+    return ExtractPlaintextMetadata(source, output, limits);
+}
+
+GameDirectoryValidation ValidateGameDirectory(const std::filesystem::path& path, const std::string& expectedTitleId) {
+    return ValidateGameDirectoryInternal(path, expectedTitleId);
+}
+
+std::string ExecutableCompatibilityName(ExecutableCompatibility value) {
+    switch (value) {
+        case ExecutableCompatibility::NotChecked: return "not-checked";
+        case ExecutableCompatibility::Missing: return "missing";
+        case ExecutableCompatibility::Compatible: return "compatible";
+        case ExecutableCompatibility::Invalid: return "invalid";
+        case ExecutableCompatibility::Unsupported: return "unsupported";
     }
-    if (titleId.empty() || titleId.size() > 16 || titleId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos)
-        return false;
-    return expectedTitleId.empty() || expectedTitleId == titleId;
+    return "unknown";
 }
 
 std::string FormatName(PackageFormat format) {
