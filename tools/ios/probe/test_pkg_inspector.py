@@ -164,6 +164,9 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertEqual(result["contentClass"], "base-game")
         self.assertEqual(result["declaredEntryCount"], 2)
         self.assertEqual(result["parsedEntryCount"], 2)
+        self.assertTrue(result["publicMetadataReadable"])
+        self.assertTrue(result["entryTableValidated"])
+        self.assertEqual(result["protectedEntryCount"], 0)
         self.assertIsNone(result["entryDiagnostic"])
 
     def test_valid_names_table_record_is_outside_the_entry_table(self):
@@ -197,12 +200,44 @@ class PkgInspectorTests(unittest.TestCase):
         result = self.inspect()
         self.assertEqual(result["metadata"], "accessible")
         self.assertEqual(result["payload"], "unsupported")
+        self.assertTrue(result["publicMetadataReadable"])
+        self.assertTrue(result["entryTableValidated"])
         self.assertEqual(result["signatureMode"], 0x80)
         self.assertIn("does not prove PFS encryption", result["diagnostic"])
         self.source.write_bytes(build_cnt(encrypted=True))
         result = self.inspect()
         self.assertEqual(result["metadata"], "protected")
         self.assertEqual(result["payload"], "not-present")
+        self.assertTrue(result["publicMetadataReadable"])
+        self.assertTrue(result["entryTableValidated"])
+        self.assertEqual(result["protectedEntryCount"], 1)
+
+    def test_public_metadata_and_validated_table_remain_visible_with_protected_entries(self):
+        files = {"sce_sys/param.json": b'{"titleId":"PPSA02530","contentVersion":"01.200.000"}',
+                 "secure.bin": b"0123456789abcdef"}
+        container = bytearray(build_cnt(files=files, metas_descriptors=1, table_offset=0x3560))
+        protected_record = 0x3560 + 3 * 0x20
+        container[protected_record + 8:protected_record + 12] = be32(0x80000000)
+        write_pkg(self.source, cnt=container)
+        info = self.inspect()
+        self.assertEqual(info["state"], "protected")
+        self.assertEqual(info["metadata"], "protected")
+        self.assertEqual(info["payload"], "unsupported")
+        self.assertTrue(info["publicMetadataReadable"])
+        self.assertTrue(info["entryTableValidated"])
+        self.assertEqual(info["protectedEntryCount"], 1)
+        self.assertEqual(info["declaredEntryCount"], 4)
+        self.assertEqual(info["parsedEntryCount"], 4)
+        self.assertEqual(info["titleId"], TITLE_ID)
+        self.assertEqual(info["contentId"], CONTENT_ID)
+        self.assertEqual(info["version"], "01.200.000")
+        self.assertIn("public header metadata is readable", info["diagnostic"])
+        self.assertIn("1 entry record is marked protected", info["diagnostic"])
+        self.source.write_bytes(container)
+        result = run("extract", self.source, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only an accessible PS5 CNT metadata container", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_recognizes_patch_image(self):
         write_lih(self.source, build_cnt(content_type=0x20, content_flags=0x00200000))
@@ -267,6 +302,8 @@ class PkgInspectorTests(unittest.TestCase):
         info = self.inspect()
         self.assertEqual(info["state"], "unsupported")
         self.assertEqual(info["metadata"], "unsupported")
+        self.assertTrue(info["publicMetadataReadable"])
+        self.assertFalse(info["entryTableValidated"])
         self.assertIn("non-structural CNT entry data range intersects the CNT entry table", info["diagnostic"])
         self.assertEqual(info["entryDiagnostic"]["rule"],
                          "non-structural CNT entry data range intersects the CNT entry table")

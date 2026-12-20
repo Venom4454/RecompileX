@@ -66,6 +66,9 @@ struct Inspection {
     std::uint16_t formatVersion = 0;
     std::uint32_t declaredEntryCount = 0;
     std::uint32_t parsedEntryCount = 0;
+    std::uint32_t protectedEntryCount = 0;
+    bool publicMetadataReadable = false;
+    bool entryTableValidated = false;
     std::string titleId;
     std::string contentId;
     std::string version;

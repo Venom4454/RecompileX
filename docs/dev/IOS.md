@@ -501,12 +501,45 @@ encryption; PFS remains unsupported because its payload layout and
 accessibility are unverified. CNT entry encryption flags are reported as
 protected only for the entries they mark. It adds no key handling, DRM bypass,
 Python or .NET runtime.
-### Physical PKG inspection and current correction status
+### Physical PKG inspection and accepted CNT correction
 
-The user has physically tested the expanded inspector against two local PRAGMATA
-packages. Both opened without copying. The following results come from those
-older diagnostic builds and remain the latest physical evidence; the new
-structural-descriptor correction has not yet been built or tested on iPhone.
+The user reports that the CNT `0x0100` structural-descriptor correction passed
+read-only inspection on iPhone for both original local PRAGMATA packages. Each
+was opened without copying. All 43 declared table records parsed and both
+public versions were recognized.
+
+| Field | Base game | DLC |
+| --- | --- | --- |
+| Timestamp | 2026-12-20 19:04:20 UTC | 2026-12-20 19:07:11 UTC |
+| File / size | `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` / 33,905,156,566 bytes | filename not supplied / 1,124,227 bytes |
+| Result | PS5 finalized PKG; `state=protected`; `metadata=protected`; `payload=unsupported` | PS5 finalized PKG; `state=protected`; `metadata=protected`; `payload=unsupported` |
+| Classification / IDs | base-game; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRAGMATA00000000` | DLC; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX` |
+| Public version / signature | `01.200.000`; signature mode `0x00` | `01.000.000`; signature mode `0x00` |
+| Entry table | 28 declared; 28 parsed | 15 declared; 15 parsed |
+| Elapsed | 0.02 s | 0.02 s |
+| Available-process-memory samples | 8,565,225,608 before; 8,563,669,104 after | 8,562,063,424 before; 8,559,884,352 after |
+
+Both reports say public metadata is readable and that the PFS payload layout
+is unsupported with no payload extracted. The state and metadata labels remain
+conservative because protected entry flags are present. Memory values are
+point samples, not peak measurements. These tests physically accept the CNT
+structural descriptor correction and public version recognition; they do not
+establish complete protected metadata access, package authenticity, PFS
+accessibility, extraction, conversion readiness or gameplay.
+
+The iPhone summary and structured host output now expose public header
+metadata readability, CNT table validation and protected-entry count
+separately from aggregate state and payload status. The aggregate status is
+not relaxed. Synthetic host coverage confirms that readable header/version
+data and a validated table remain visible with a protected entry, and that
+standalone extraction still rejects the protected container. This reporting
+refinement has not yet been compiled with Apple's SDK or retested on iPhone.
+
+### Earlier physical diagnostic reports (superseded)
+
+These December 20 reports were made before the structural-descriptor correction
+and remain here as development history. They are superseded by the accepted
+reports above.
 
 | Field | Base game | DLC |
 | --- | --- | --- |
@@ -559,33 +592,36 @@ placed in fixtures.
 
 #### Validation and integration status
 
-The dedicated CNT/PKG suite now has 50 cases. `bash tools/ios/probe/test-host.sh`
-passed 252 tests: 240 passed and 12 existing skips. It compiled and ran with
-GCC, including strict `-Wconversion -Wsign-conversion -Werror` syntax checks.
-Sanitizer results are recorded in `DEVELOPMENT_STATUS.md`; no Apple SDK or
-physical build was performed in this workspace.
+The dedicated CNT/PKG suite now has 51 cases. `bash tools/ios/probe/test-host.sh`
+passed all 253 host tests: 241 passed and 12 existing skips. It compiled and
+ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
+syntax checks. The 51-case PKG suite also passed under ASan/UBSan with
+LeakSanitizer disabled. This workspace has no Apple SDK, so the reporting
+refinement has not been compiled for iPhoneOS or physically exercised; the
+structural parser correction itself was physically accepted in the earlier
+user-reported run.
 
 CMake keeps `PkgInspector.cpp` in always-built `probe_image`. The full-toolchain
 configuration still includes `rx_convert` and `RxPlayerUpdate`; the application
 still has **7. Convert Game**, **8. Update RecompileX**, and Inspect PS5 PKG.
 The standard integrated workflow remains Codemagic
 **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”). No build or
-workflow dispatch was initiated. Physical status remains unresolved until both
-packages are tested with the corrected parser.
+workflow dispatch was initiated. The corrected parser has been physically
+accepted for both packages; PFS access and conversion remain unsupported.
 
 #### Physical retest procedure
 
-After independent review, the user can manually run `rxprobe-toolchain-ipa`,
-install/import its matching LiveContainer ZIP, and inspect the original base,
-DLC and an ordinary ZIP/unsupported file under **On My iPhone** with Airplane
-Mode on. For both PRAGMATA packages, save the Copy/Export report and check
-format, state, metadata/payload status, content class, IDs, version, declared
-and successfully parsed counts, elapsed time and available-memory samples. If
-a later entry is rejected, include its full range diagnostic. Cancellation may
-be attempted; record it as unobserved if inspection finishes first. This test
-must remain read-only. Do not extract, rename, upload or copy either package.
-Even successful CNT metadata parsing does not validate PFS access, game
-extraction, direct conversion or PRAGMATA gameplay.
+No new provider build is required to accept the CNT `0x0100` parser fix: both
+original packages passed the physical read-only test already. If a later
+integrated build includes the separate status-reporting refinement, inspect
+the same base and DLC again under **On My iPhone** with Airplane Mode on and
+save the Copy/Export reports. Confirm the public metadata and CNT-table fields
+are distinct from aggregate protected status and unsupported payload. An
+ordinary ZIP/unsupported file can check the unchanged format path. Cancellation
+may be attempted and recorded as unobserved if inspection finishes first. Do
+not extract, rename, upload or copy either package. Even successful CNT
+metadata parsing does not validate PFS access, game extraction, direct
+conversion or PRAGMATA gameplay.
 
 ### Format sources and licenses
 
@@ -630,13 +666,17 @@ table sizes and locations, exact descriptor matching, duplicate/incorrect/
 partial descriptors, >32 GiB absolute offsets, truncated input and extraction
 exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
-entry-to-entry overlap checks. The dedicated suite passes 50 cases with strict
-GCC warnings; the full applicable host suite reports 252 tests: 240 passed and
-12 existing skips. ASan/UBSan passes all 50 PKG cases with LeakSanitizer disabled;
+entry-to-entry overlap checks. The dedicated suite passes 51 cases with strict
+GCC warnings; the full applicable host suite reports 253 tests: 241 passed and
+12 existing skips. ASan/UBSan passes all 51 PKG cases with LeakSanitizer disabled;
 `clang++` is not installed in this workspace. Descriptor-count and publication-race
 regressions also run under sanitizers. Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
-retail package access or physical PRAGMATA compatibility.
+retail package access or physical PRAGMATA PFS/extraction compatibility. The
+user-reported CNT table and public metadata results are recorded above.
+The supported unprotected metadata extraction path is covered with original
+synthetic fixtures; no authorized real unprotected CNT input was available.
+The protected PRAGMATA packages were only inspected and were not extracted.
 
 On Linux, `convert_host` converted Dreaming Sarah's original `eboot.bin`
 against the RxPlayer base IPA in one process in 3,955 s with two jobs:

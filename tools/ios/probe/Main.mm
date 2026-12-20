@@ -289,10 +289,13 @@ static std::atomic_bool inspectionCancelled{false};
                         NSString* version = [NSString stringWithUTF8String:result.version.c_str()] ?: @"unavailable";
                         NSString* diagnostic = [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic";
                         const auto bytes = static_cast<unsigned long long>(result.fileBytes);
-                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Metadata: %@. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %u declared, %u successfully parsed. %@. Metadata inspection does not establish payload conversion readiness.",
+                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Aggregate metadata status: %@. Public metadata: %@. CNT entry table: %@. Entries marked protected: %u. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %u declared, %u successfully parsed. %@. Metadata inspection does not establish payload conversion readiness.",
                             [NSString stringWithUTF8String:RxPkg::FormatName(result.format).c_str()], bytes,
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.state).c_str()],
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.metadata).c_str()],
+                            result.publicMetadataReadable ? @"readable" : @"not established",
+                            result.entryTableValidated ? @"validated" : @"not validated",
+                            static_cast<unsigned int>(result.protectedEntryCount),
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.payload).c_str()], result.signatureMode,
                             [NSString stringWithUTF8String:RxPkg::ContentClassName(result.contentClass).c_str()],
                             titleId.length ? titleId : @"unavailable", contentId.length ? contentId : @"unavailable",

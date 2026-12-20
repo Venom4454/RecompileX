@@ -31,6 +31,9 @@ void Print(const RxPkg::Inspection& value) {
               << ",\"entries\":" << value.entries.size()
               << ",\"declaredEntryCount\":" << value.declaredEntryCount
               << ",\"parsedEntryCount\":" << value.parsedEntryCount
+              << ",\"protectedEntryCount\":" << value.protectedEntryCount
+              << ",\"publicMetadataReadable\":" << (value.publicMetadataReadable ? "true" : "false")
+              << ",\"entryTableValidated\":" << (value.entryTableValidated ? "true" : "false")
               << ",\"entryDiagnostic\":";
     if (!value.entryDiagnostic.present) {
         std::cout << "null";
