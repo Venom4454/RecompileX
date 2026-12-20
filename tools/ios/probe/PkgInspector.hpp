@@ -22,6 +22,7 @@ struct PackageEntry {
     std::uint64_t offset = 0;
     std::uint64_t size = 0;
     bool encrypted = false;
+    bool structural = false;
 };
 
 struct ContainerEntryDiagnostic {

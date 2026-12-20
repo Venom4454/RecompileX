@@ -72,6 +72,7 @@ constexpr std::uint64_t CntHeaderBytes = 0x5a0;
 constexpr std::uint64_t FihHeaderBytes = 0x10000;
 constexpr std::uint64_t CntEntryBytes = 0x20;
 constexpr std::uint32_t CntNameEntryId = 0x0200;
+constexpr std::uint32_t CntMetasEntryId = 0x0100;
 constexpr std::uint32_t MaxEntryCount = 65536;
 constexpr std::uint64_t MaxMetadataBytes = 64ull << 20;
 constexpr std::uint32_t MaxExtractChunkBytes = 4u << 20;
@@ -99,7 +100,8 @@ std::string HexValue(std::uint64_t value) {
 
 std::string ContainerRecordClass(std::uint32_t id) {
     if (id == 0x0200) return "CNT entry-name table (record ID 0x0200)";
-    if (id == 0x0001 || id == 0x0010 || id == 0x0020 || id == 0x0080 || id == 0x0100 || id == 0x040a)
+    if (id == CntMetasEntryId) return "CNT metadata-table descriptor (record ID 0x0100)";
+    if (id == 0x0001 || id == 0x0010 || id == 0x0020 || id == 0x0080 || id == 0x040a)
         return "recognized CNT system-record ID " + HexValue(id) + " (record-specific semantics unverified)";
     return "CNT record with unverified structural semantics";
 }
@@ -493,6 +495,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
     };
     std::vector<EntryRange> ranges;
     result.entries.reserve(count);
+    bool metadataTableDescriptorSeen = false;
     for (std::uint32_t index = 0; index < count; ++index) {
         const auto& record = records[index];
         PackageEntry entry;
@@ -543,6 +546,14 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
         std::uint64_t end = 0;
         if (!Add(cntOffset, entry.offset, absolute) || !Add(absolute, stored, end))
             throw std::runtime_error(fail("CNT-relative entry range overflows checked 64-bit addition"));
+        if (entry.id == CntMetasEntryId) {
+            if (metadataTableDescriptorSeen)
+                throw std::runtime_error(fail("duplicate CNT metadata-table descriptor is invalid"));
+            metadataTableDescriptorSeen = true;
+            if (entry.encrypted || entry.offset != tableOffset || entry.size != tableBytes)
+                throw std::runtime_error(fail("CNT metadata-table descriptor must be unprotected and reference the complete entry table at the header-declared offset"));
+            entry.structural = true;
+        }
         if (end > fileBytes)
             throw IncompleteInput(fail("computed entry range extends beyond the selected package file"));
         containerEnd = std::max(containerEnd, end);
@@ -551,9 +562,9 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
         std::uint64_t headerEnd = 0;
         if (!Add(cntOffset, CntHeaderBytes, headerEnd) || (entry.size && absolute < headerEnd))
             throw std::runtime_error(fail("non-empty entry range overlaps the fixed CNT header"));
-        if (entry.size && (absolute < tableEnd && end > tableStart))
-            throw IndeterminateContainerSemantics(fail("entry data range intersects the CNT entry table; record-specific structural overlap semantics are not established"));
-        if (entry.size) ranges.push_back(EntryRange{absolute, end, index, stored});
+        if (entry.size && (absolute < tableEnd && end > tableStart) && !entry.structural)
+            throw IndeterminateContainerSemantics(fail("non-structural CNT entry data range intersects the CNT entry table"));
+        if (entry.size && !entry.structural) ranges.push_back(EntryRange{absolute, end, index, stored});
         if (nameOffset != 0 && nameOffset > metadataLimit)
             throw std::runtime_error(fail("entry name offset exceeds the configured metadata limit"));
         result.entries.push_back(std::move(entry));
@@ -604,7 +615,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
         std::vector<std::uint8_t> namesBytes(static_cast<std::size_t>(names->size));
         ReadAt(input, cntOffset + names->offset, namesBytes.data(), namesBytes.size(), limits.cancelled);
         for (auto& entry : result.entries) {
-            if (entry.id == CntNameEntryId) continue;
+            if (entry.id == CntNameEntryId || entry.structural) continue;
             const auto& record = records[static_cast<std::size_t>(&entry - result.entries.data())];
             const std::uint32_t nameOffset = Be32(record.data() + 4);
             if (nameOffset == 0) continue;
@@ -619,7 +630,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
         for (const auto& entry : result.entries) {
             const auto slash = entry.name.find_last_of('/');
             const std::string base = slash == std::string::npos ? entry.name : entry.name.substr(slash + 1);
-            if (base != "param.json" || entry.encrypted || entry.size > metadataLimit) continue;
+            if (entry.structural || base != "param.json" || entry.encrypted || entry.size > metadataLimit) continue;
             std::vector<std::uint8_t> bytes(static_cast<std::size_t>(entry.size));
             ReadAt(input, cntOffset + entry.offset, bytes.data(), bytes.size(), limits.cancelled);
             const std::string json(bytes.begin(), bytes.end());
@@ -628,7 +639,7 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
             break;
         }
     }
-    const bool protectedEntries = std::any_of(result.entries.begin(), result.entries.end(), [](const PackageEntry& entry) { return entry.encrypted; });
+    const bool protectedEntries = std::any_of(result.entries.begin(), result.entries.end(), [](const PackageEntry& entry) { return entry.encrypted && !entry.structural; });
     result.metadata = protectedEntries ? AccessState::Protected : AccessState::Accessible;
     if (result.format == PackageFormat::Ps5MetadataContainer) {
         result.payload = AccessState::NotPresent;
@@ -1454,7 +1465,7 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
     std::vector<const PackageEntry*> entries;
     std::uint64_t total = 0;
     for (const auto& entry : inspection.entries) {
-        if (entry.id == CntNameEntryId) continue;
+        if (entry.id == CntNameEntryId || entry.structural) continue;
         if (entry.name.empty()) throw std::runtime_error("metadata has an unnamed entry; refusing partial extraction");
         if (entry.encrypted) throw std::runtime_error("metadata contains protected entries; refusing partial extraction");
         if (entry.size > limits.entryBytes || total > limits.expandedBytes || entry.size > limits.expandedBytes - total)

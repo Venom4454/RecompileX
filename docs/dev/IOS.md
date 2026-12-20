@@ -501,44 +501,108 @@ encryption; PFS remains unsupported because its payload layout and
 accessibility are unverified. CNT entry encryption flags are reported as
 protected only for the entries they mark. It adds no key handling, DRM bypass,
 Python or .NET runtime.
-The user has physically inspected the original PRAGMATA base (`PPSA02530`,
-33,905,156,566 bytes) and DLC (1,124,227 bytes). See the table below for their
-exact content IDs and observed states. Their common CNT entry-table failure is
-still under investigation; no complete metadata, payload extraction, direct
-conversion or PRAGMATA gameplay is validated.
+### Physical PKG inspection and current correction status
 
-### Physical PKG inspection and required retest
+The user has physically tested the expanded inspector against two local PRAGMATA
+packages. Both opened without copying. The following results come from those
+older diagnostic builds and remain the latest physical evidence; the new
+structural-descriptor correction has not yet been built or tested on iPhone.
 
-The user has now tested the native inspector on an iPhone with two local PRAGMATA packages. Both files opened without copying, were recognized as finalized PS5 PKGs, and produced base-game/DLC classification, title ID `PPSA02530` and different content IDs in about 0.02 s. Both stopped at the same CNT rule, so the parser correction below must be tested against both inputs before this issue is marked resolved.
+| Field | Base game | DLC |
+| --- | --- | --- |
+| Timestamp | 2026-12-20 11:34:50 UTC | 2026-12-20 11:37:50 UTC |
+| File / size | `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` / 33,905,156,566 bytes | filename not supplied / 1,124,227 bytes |
+| Recognition | PS5 finalized PKG; state unsupported; metadata unsupported; payload unavailable | PS5 finalized PKG; state unsupported; metadata unsupported; payload unavailable |
+| Classification / IDs | base-game; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRAGMATA00000000` | DLC; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX` |
+| Version / signature / timing | version unavailable; signature mode `0x00`; 0.03 s | version unavailable; signature mode `0x00`; 0.01 s |
+| Entry count | 28 declared; 4 parsed | 15 declared; 4 parsed |
+| Failing record | index 4; ID `0x0100`; flags `0x60000000` / `0x0`; name offset 0 | index 4; ID `0x0100`; flags `0x60000000` / `0x0`; name offset 0 |
+| CNT/table | CNT base `0x7DD090000`; table `[0x7DD093560,0x7DD0938E0)`; record offset `0x3560`; size 896 (`0x380`) | CNT base `0x80000`; table `[0x83560,0x83740)`; record offset `0x3560`; size 480 (`0x1E0`) |
+| Absolute record range | `[0x7DD093560,0x7DD0938E0)`, exactly the table | `[0x83560,0x83740)`, exactly the table |
+| Declared body | `[0x7DD092000,0x7E1520000)` | `[0x82000,0x110000)` |
+| Available process memory | 8,569,616,496 before; 8,566,814,808 after | 8,560,113,704 before; 8,559,900,712 after |
 
-| Input | Size | Reported classification and metadata | Prior result |
-| --- | ---: | --- | --- |
-| `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` | 33,905,156,566 bytes | base-game; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRAGMATA00000000` | finalized PS5 PKG; malformed state and metadata; payload unavailable; signature mode `0x00`; version unavailable; 4 entries reported; 0.02 s |
-| PRAGMATA DLC (filename not supplied) | 1,124,227 bytes | DLC; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX` | finalized PS5 PKG; malformed state and metadata; payload unavailable; signature mode `0x00`; version unavailable; 4 entries reported; 0.02 s |
+Each record spans exactly `declared entry count × 0x20`: `28 × 32 = 896`
+bytes for the base and `15 × 32 = 480` for the DLC. Both table ranges lie
+inside the declared body. This comparative evidence is consistent across the
+roughly 30,159× size difference. The memory readings are point samples, not
+peak use. These results do not prove package authenticity, complete metadata,
+version access, payload accessibility or conversion readiness.
 
-The first memory values were 8,573,778,080 and 8,574,073,040 bytes available to the process before inspection; the after values were 8,571,746,464 and 8,571,631,800 bytes. These are point samples, not peak-memory measurements. The old UI's “4 entries” counted records accepted before failure; it did not expose the declared CNT record count. The size difference is about 30,159×, while the observed parser failure is identical. That supports a shared parser-semantics hypothesis but does not prove either package is valid or establish the failing record.
+#### Verified `0x0100` semantics and parser rule
 
-The reviewed Packwright reader treats CNT entry offsets as relative to the CNT base and identifies record `0x0200` as the entry-name table. It does not prove that records may overlap the entry table, and it is an implementation rather than a normative format specification. The parser keeps all table, header, body and file bounds checks. Where a record intersects the table, the result is now **unsupported/indeterminate**, not asserted corrupt; no overlapping bytes are read or extracted. Other confirmed range failures remain malformed or incomplete. Output now distinguishes declared and successfully parsed counts and includes failing index, entry ID, both flags, name offset, record class, CNT base, table range, declared body range, CNT-relative offset/size, computed absolute range and the exact rule. Previously established title/content/classification fields are retained after an entry failure. No actual package has been used to validate this new diagnostic yet.
+The pinned [LibProsperoPKG CNT format document, sections 2.1–2.3](https://github.com/SvenGDK/LibProsperoPKG/blob/748eabf1b7d17819528cabf367d8e27109d8fce3/docs/ps5-pkg-format.md#L38-L85)
+defines the header's 0x18 field as the entry-table offset, the table records as
+fixed 0x20-byte records, and ID `0x0100` as `Metas`. The independent
+[Packwright CNT builder at commit `216d0b1`](https://github.com/itsmemac/Packwright/blob/216d0b18968a1642db8bad326b2da3666bda6455/src/Packwright.Pkg/Writer/CntBuilder.cs#L85-L120)
+allocates its Metas record as `entryCount × 32` bytes and writes that record's
+offset to header field 0x18. This establishes the observed self-referential
+record as the CNT table descriptor. The parser accepts only one unprotected
+`0x0100` record whose CNT-relative offset equals the header table offset and
+whose size equals the complete table size. It marks the record structural,
+excludes that exact self-reference from ordinary data-overlap checks, and
+never extracts it as a file.
 
-The CMake source audit found `PkgInspector.cpp` in `probe_image`, which is always linked into RxProbe. `Inspect PS5 PKG` remains in the app. The full-toolchain target sets `RX_LLVM_IOS_PREFIX`, includes the existing native conversion target and `RxPlayerUpdate`; `Main.mm` still contains **7. Convert Game** and **8. Update RecompileX**. Thus the user-required next integrated build is Codemagic **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”), not the unsigned-only workflow. That workflow also retains the native LLVM/Clang/LLD build, conversion cache, library/player update packaging and prior app controls. This was a source/configuration audit only: no Apple SDK build or workflow run occurred, and this task does not authorize one.
+No overlap check was removed globally. A duplicated descriptor, protected
+`0x0100` record, wrong offset or size, partial table overlap, or overlap from
+any non-structural record is still rejected. Checked 64-bit arithmetic, table,
+header, body and file bounds, source identity, cancellation and transactional
+publication are unchanged. The code tests include different entry counts and
+table locations, a descriptor above 32 GiB, invalid and duplicate descriptors,
+partial and ordinary overlaps, truncation, metadata preservation and ensuring
+the structural table is not emitted as an extracted file.
 
-The Apple-specific transaction and UI integration remains unverified here because this workspace has no Xcode or iOS SDK. Source uses `renameatx_np(RENAME_EXCL)` only under `__APPLE__`, POSIX `fsync`, `NSFileCoordinator`, balanced security-scoped access, weak controller capture for main-queue UI updates, one active inspection guard and cancellation checkpoints. `os_proc_available_memory` records before/after available-to-process readings but is not a peak sampler. A subsequent user-dispatched `rxprobe-toolchain-ipa` build and physical test are needed to validate Apple compilation and integration, and successful package metadata parsing still does not establish payload accessibility or conversion readiness.
+The format source and Packwright are GPL-3.0-family; LibProsperoPKG is
+GPL-3.0-or-later. Their facts were reviewed without copying source or adding
+their dependencies. RecompileX remains GPL-2.0-only. No package bytes were
+placed in fixtures.
+
+#### Validation and integration status
+
+The dedicated CNT/PKG suite now has 50 cases. `bash tools/ios/probe/test-host.sh`
+passed 252 tests: 240 passed and 12 existing skips. It compiled and ran with
+GCC, including strict `-Wconversion -Wsign-conversion -Werror` syntax checks.
+Sanitizer results are recorded in `DEVELOPMENT_STATUS.md`; no Apple SDK or
+physical build was performed in this workspace.
+
+CMake keeps `PkgInspector.cpp` in always-built `probe_image`. The full-toolchain
+configuration still includes `rx_convert` and `RxPlayerUpdate`; the application
+still has **7. Convert Game**, **8. Update RecompileX**, and Inspect PS5 PKG.
+The standard integrated workflow remains Codemagic
+**`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”). No build or
+workflow dispatch was initiated. Physical status remains unresolved until both
+packages are tested with the corrected parser.
 
 #### Physical retest procedure
 
-After independent review, the user should manually run the standard `rxprobe-toolchain-ipa` workflow and install/import its matching LiveContainer ZIP. Keep the original base, DLC and an ordinary ZIP/unsupported input in **On My iPhone**. Turn on Airplane Mode. Use **Inspect PS5 PKG** on each file and save the full Copy/Export report. For both PRAGMATA packages, record format, state, metadata and payload state, content class, title/content IDs, version, declared entry count, successfully parsed entry count, failing entry details/ranges, elapsed time and available process-memory samples. The updated report should make the exact CNT entry-table condition reviewable. Do not infer complete metadata success from title/content IDs if later parsing still fails. Inspect the ordinary file to confirm it is not treated as a PS5 package. Request cancellation where practical; if the fast inspection finishes before the second tap, record cancellation as not observed. Do not extract, overwrite, rename, upload or copy the packages. This is an inspection test only, not extraction, direct conversion or PRAGMATA gameplay validation.
+After independent review, the user can manually run `rxprobe-toolchain-ipa`,
+install/import its matching LiveContainer ZIP, and inspect the original base,
+DLC and an ordinary ZIP/unsupported file under **On My iPhone** with Airplane
+Mode on. For both PRAGMATA packages, save the Copy/Export report and check
+format, state, metadata/payload status, content class, IDs, version, declared
+and successfully parsed counts, elapsed time and available-memory samples. If
+a later entry is rejected, include its full range diagnostic. Cancellation may
+be attempted; record it as unobserved if inspection finishes first. This test
+must remain read-only. Do not extract, rename, upload or copy either package.
+Even successful CNT metadata parsing does not validate PFS access, game
+extraction, direct conversion or PRAGMATA gameplay.
 
 ### Format sources and licenses
 
 The implementation is independent C++ and does not copy project code.
 Packwright's `PkgPackage.cs`, `PkgContainerCheck.cs`, `Ps5PkgReader.cs`,
-`Ps5PkgModels.cs` and `LibraryItem.cs` at commit
+`Ps5PkgModels.cs`, `LibraryItem.cs` and `CntBuilder.cs` at commit
 [`216d0b18968a1642db8bad326b2da3666bda6455`](https://github.com/itsmemac/Packwright/tree/216d0b18968a1642db8bad326b2da3666bda6455)
 were reviewed for FIH/LIH/CNT layout and public content classification. In
 particular, `PkgPackage.cs` adds the parsed entry offset to the CNT base and
-uses record ID `0x0200` for the entry-name table. That reader is not a normative
-format specification and does not establish that entry data can overlap the
-record table. The project is GPL-3.0 and its package reader depends on
+uses record ID `0x0200` for the entry-name table. `CntBuilder.cs` writes the
+`0x0100` Metas record with `entryCount × 32` bytes and puts its offset in the
+header's CNT table-offset field. LibProsperoPKG's pinned
+[`docs/ps5-pkg-format.md`](https://github.com/SvenGDK/LibProsperoPKG/blob/748eabf1b7d17819528cabf367d8e27109d8fce3/docs/ps5-pkg-format.md#L38-L85)
+also identifies `0x0100` as Metas and documents 0x20-byte table records. The
+code accepts only that exact full-table self-reference. Packwright is an
+implementation reference, not a claim that arbitrary overlaps are legal. The
+project is GPL-3.0 and its package reader depends on
 LibProsperoPkg; neither its implementation nor dependency was reused. LibProsperoPKG's README and
 license at commit
 [`748eabf1b7d17819528cabf367d8e27109d8fce3`](https://github.com/SvenGDK/LibProsperoPKG/tree/748eabf1b7d17819528cabf367d8e27109d8fce3)
@@ -561,13 +625,16 @@ descriptor cleanup. SELF fixtures exercise invalid, truncated,
 unsupported-machine and title-mismatched game inputs; a sparse large-file case
 checks that preliminary validation does not allocate the executable and that
 the 512 MiB ceiling is reported as “not checked.” Five new parser regressions
-cover table-overlap diagnostics, prior metadata retention, CNT-relative offsets,
-truncated table counts, invalid names-table ranges and continued rejection of
-entry-to-entry overlaps. The dedicated suite passes 45 cases with strict GCC
-warnings; the full applicable host suite reports 247 tests: 235 passed and the existing
-12 skipped. ASan/UBSan passes all 45 PKG cases with LeakSanitizer disabled; Clang is
-not installed in this workspace. Descriptor-count and publication-race
-regressions run under the sanitizers. Linux tests do not establish Apple
+exercise the `0x0100` descriptor at the observed fourth-index position, different
+table sizes and locations, exact descriptor matching, duplicate/incorrect/
+partial descriptors, >32 GiB absolute offsets, truncated input and extraction
+exclusion. Existing cases retain ordinary and partial overlap rejection,
+metadata preservation, CNT-relative offsets, malformed names-table ranges and
+entry-to-entry overlap checks. The dedicated suite passes 50 cases with strict
+GCC warnings; the full applicable host suite reports 252 tests: 240 passed and
+12 existing skips. ASan/UBSan passes all 50 PKG cases with LeakSanitizer disabled;
+`clang++` is not installed in this workspace. Descriptor-count and publication-race
+regressions also run under sanitizers. Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
 retail package access or physical PRAGMATA compatibility.
 
