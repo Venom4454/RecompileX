@@ -10,7 +10,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-SELF_TEST_FIXTURE = "Resources/RecompileX-Plaintext-CNT-self-test.cnt"
+SELF_TEST_FIXTURE = "RecompileX-Plaintext-CNT-self-test.cnt"
 SELF_TEST_MANIFEST = SELF_TEST_FIXTURE + ".selftest-manifest"
 SELF_TEST_FIXTURE_SHA256 = "978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba"
 SELF_TEST_MANIFEST_SHA256 = "3eb8ad683182efe52cba230d80276c5f8b4d0a020b1b147fc64b138e58eeeb6b"

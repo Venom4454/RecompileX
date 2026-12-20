@@ -608,16 +608,18 @@ placed in fixtures.
 
 #### Validation and integration status
 
-`bash tools/ios/probe/test-host.sh` passed all 260 host tests: 248 passed and
-12 existing skips. The dedicated CNT/PKG suite now has 56 cases. It compiled
-and ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
-syntax checks. All 56 PKG cases also passed under ASan/UBSan with
-LeakSanitizer disabled. The artifact verifier tests require both embedded
-self-test resources, validate their fixed digests and sizes, and verify their
-app-to-IPA bytes, paths, modes and provenance inventory. This workspace has no
-Apple SDK, so the new Objective-C++ UI, CMake iOS resource-copy rule and
-physical self-test have not been validated; the earlier CNT structural
-correction remains physically accepted based on the user-reported inspections.
+`bash tools/ios/probe/test-host.sh` passed all 264 host tests: 252 passed and
+12 existing skips. The dedicated CNT/PKG suite has 57 cases. It compiled and
+ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
+syntax checks. The user separately reports that Xcode 26.6 / iPhoneOS SDK 26.5
+compiled and linked the integrated Objective-C++ app before final artifact
+verification failed on the self-test resources' flat bundle paths. Host tests
+now cover the exact flat app/IPA inventory, missing and modified resources,
+mode mismatch, and incremental fixture regeneration. This Linux workspace has
+no Apple SDK, CMake or xcodebuild; the changed CMake iOS resource-copy rule,
+package-only recovery against the actual compiled app, and physical self-test
+remain unverified. The CNT structural correction remains physically accepted
+based on the user-reported package inspections.
 
 CMake keeps `PkgInspector.cpp` and the native self-test implementation in
 always-built `probe_image`. The full-toolchain configuration still includes
@@ -633,8 +635,9 @@ unsupported.
 
 #### Self-contained offline plaintext extraction self-test
 
-The integrated RxProbe build runs `create-synthetic-cnt-fixture.py` at build time and embeds the deterministic CNT and `.selftest-manifest` in
-`RxProbe.app/Resources`. The generated CNT is 278,880 bytes and the expected
+The integrated RxProbe build runs `create-synthetic-cnt-fixture.py` at build
+time and embeds the deterministic CNT and `.selftest-manifest` at the flat
+`RxProbe.app` bundle root. The generated CNT is 278,880 bytes and the expected
 SHA-256 manifest is 466 bytes (279,346 bytes total). Their fixed digests are
 `978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba` and
 `3eb8ad683182efe52cba230d80276c5f8b4d0a020b1b147fc64b138e58eeeb6b`.
@@ -657,13 +660,27 @@ Tap the action again while it is active to request cancellation; the test may
 finish before a cancellation tap can be observed. Host tests exercise the
 cancellation path and cleanup.
 
-Artifact verification requires both embedded resources, checks their fixed
-hashes and size bounds, and checks the final IPA's app file inventory, bytes
-and permissions against the built `.app`. The provenance manifest covers the
-resources. This closes the local packaging check; the current Linux workspace
-cannot establish the Apple resource copy phase or physical iOS behavior.
-This is a meaningful reason for the next independently reviewed integrated
-build, but no workflow has been dispatched.
+Artifact verification requires both embedded resources at the exact flat
+bundle paths, checks their fixed hashes and size bounds, and checks the final
+IPA's app file inventory, bytes and permissions against the built `.app`. The
+provenance manifest covers the resources. The user reports that an Xcode 26.6
+/ iPhoneOS SDK 26.5 ARM64 build of source
+`78c34a8226001d140482bd49d388660ef2d8ca08` completed compilation/linking and
+that its compiled-app provenance and non-installable recovery archive
+verified. Final artifact verification failed because the verifier expected a
+`Resources/` child while the IPA contained both resources at the app root.
+The user reports IPA CRC/integrity success and matching pinned resource sizes
+and hashes; these checks do not establish complete artifact verification or
+physical self-test execution. CMake's resource location, the verifier and
+native `NSBundle` lookup now agree on the flat layout. Host fixtures reproduce
+the actual IPA paths and preserve strict digest, size, permission, inventory
+and provenance checks. The compiled `.app` and recovery archive were not
+available in this workspace, so package-only recovery has not been exercised
+against the actual candidate. If the retained archive passes source-bound
+provenance validation, use the package-only procedure below to avoid another
+compile. Otherwise, one corrected integrated build may be needed. Linux
+tests cannot establish Apple's generated resource-copy behavior for the
+changed CMake location or physical self-test behavior.
 
 The manual **Inspect PS5 PKG** and **Extract Plaintext CNT** actions remain.
 Manual extraction still accepts only an accessible standalone CNT containing
@@ -725,11 +742,12 @@ table sizes and locations, exact descriptor matching, duplicate/incorrect/
 partial descriptors, >32 GiB absolute offsets, truncated input and extraction
 exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
-entry-to-entry overlap checks. The dedicated suite passes 56 cases with strict
-GCC warnings; the full applicable host suite reports 260 tests: 248 passed and
-12 existing skips. ASan/UBSan passes all 56 PKG cases with LeakSanitizer disabled;
-`clang++` is not installed in this workspace. Descriptor-count and publication-race
-regressions also run under sanitizers. Linux tests do not establish Apple
+entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases with strict GCC warnings and
+ASan/UBSan (LeakSanitizer disabled). The current full applicable host suite
+reports 264 tests: 252 passed and 12 existing skips; the dedicated CNT/PKG
+suite now has 57 cases. `clang++` is not installed in this workspace. The
+new fixture-regeneration case is Python and does not change the sanitized C++
+parser tests. Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
 retail package access or physical PRAGMATA PFS/extraction compatibility. The
 user-reported CNT table and public metadata results are recorded above.
@@ -889,9 +907,10 @@ bash tools/ios/package-rx-probe-app.sh \
 
 The helper refuses to replace existing outputs and does not recompile. It uses
 the source/toolchain values recorded in the app provenance and rejects any
-changed file, mode or directory before packaging. This retry requires macOS
-`ditto`, `zip` and `unzip`; the synthetic Linux test uses a local copy stub and
-does not establish Apple bundle behavior.
+changed file, mode or directory before packaging. It uses Apple's `ditto` on
+macOS and falls back to `cp -Rp` on WSL/Linux, then applies the same archive,
+Mach-O, inventory, permission and provenance checks. Both paths require `zip`
+and `unzip`; the portable regression exercises the `cp` fallback.
 
 ### Recover a compiled app without rebuilding
 
@@ -905,9 +924,9 @@ against the source/toolchain-bound provenance, and rejects traversal,
 symlinks, special files, duplicates and oversized input.
 
 From a clean repository checkout with the RxProbe tools, verify and extract
-the downloaded archive. The final packaging command requires macOS because
-the existing package helper uses Apple's `ditto`; the Python archive
-verification and extraction are portable.
+the downloaded archive. Python archive verification/extraction and the
+package-only retry are portable to WSL/Linux with `cp`, `zip` and `unzip`;
+macOS uses Apple's `ditto` for the application copy.
 
 ```bash
 RECOVERY_ARCHIVE="/path/to/RxProbe-compiled-recovery-not-installable.tar.gz"
@@ -920,27 +939,30 @@ python3 tools/ios/probe/app_provenance.py --verify \
   --metadata "$RECOVERED/rxprobe-app-provenance.json" --print-fields
 ```
 
-The `--print-fields` output begins with the source commit. In a clean local
-clone, use that commit to create a separate package-tools worktree, then run
-the package-only command with the recovered app and metadata. Use a new output
-name; only the package helper's verified IPA, ZIP and manifest are validated
-deliverables.
+The `--print-fields` output begins with the **compiled app's source revision**.
+Keep it for provenance, but run the package helper from the current published
+verifier-fix checkout, not from that older compiled-source revision. The
+helper reads and preserves the source/toolchain fields in the verified app
+metadata, while the current checkout supplies the corrected flat-resource
+verifier. Use new output names; only the package helper's verified IPA, ZIP
+and manifest are validated deliverables.
 
 ```bash
-SOURCE_REVISION=$(python3 tools/ios/probe/app_provenance.py --verify \
+BUILD_SOURCE_REVISION=$(python3 tools/ios/probe/app_provenance.py --verify \
   --app "$RECOVERED/RxProbe.app" \
   --metadata "$RECOVERED/rxprobe-app-provenance.json" --print-fields | cut -f1)
-git worktree add --detach "$PWD/rxprobe-recovery-tools" "$SOURCE_REVISION"
-bash "$PWD/rxprobe-recovery-tools/tools/ios/package-rx-probe-app.sh" \
+bash tools/ios/package-rx-probe-app.sh \
   "$RECOVERED/RxProbe.app" "$PWD/RxProbe-recovered.ipa" \
   "$RECOVERED/rxprobe-app-provenance.json" "$PWD/rxprobe-package-work"
+printf 'Preserved compiled source revision: %s\n' "$BUILD_SOURCE_REVISION"
 ```
 
 The archive itself and the extracted candidate are not installable. Do not
 import them into LiveContainer; import only the IPA/ZIP produced after package
-validation succeeds. The local fixture confirms archive round-trip and
-package-only flow with a `ditto` test stub. Actual macOS metadata preservation
-and provider artifact collection still require the manual Apple-target run.
+validation succeeds. Local fixtures confirm archive round-trip and package-
+only verification with both the `ditto` path and portable copy fallback.
+Actual macOS metadata preservation and provider artifact collection still
+require Apple-target evidence.
 
 For future unsigned IPA workflows on supported providers, call this shared
 helper and expose both the original IPA and matching ZIP as downloadable artifacts.

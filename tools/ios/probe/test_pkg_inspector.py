@@ -1,5 +1,4 @@
 import hashlib
-import hashlib
 import json
 import os
 import shutil
@@ -171,6 +170,24 @@ class PkgInspectorTests(unittest.TestCase):
                                  capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_fixture_generator_regenerates_existing_build_outputs_explicitly(self):
+        first = self.root / "first.cnt"
+        reference = self.root / "reference.cnt"
+        generate_self_test_fixture(first)
+        generate_self_test_fixture(reference)
+        sidecars = (first.with_name(first.name + ".sha256"),
+                    first.with_name(first.name + ".selftest-manifest"))
+        first.write_bytes(b"stale fixture")
+        sidecars[0].write_bytes(b"stale member manifest")
+        sidecars[1].write_bytes(b"stale self-test manifest")
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("create-synthetic-cnt-fixture.py")),
+                                 "--replace-existing", str(first)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(first.read_bytes(), reference.read_bytes())
+        for sidecar in sidecars:
+            reference_sidecar = reference.with_name(reference.name + sidecar.name[len(first.name):])
+            self.assertEqual(sidecar.read_bytes(), reference_sidecar.read_bytes())
 
     def test_offline_plaintext_self_test_passes_repeatedly_and_cleans_private_output(self):
         fixture = self.root / "self-test.cnt"

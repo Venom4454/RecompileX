@@ -20,6 +20,14 @@ def create_ditto_stub(directory):
     return tools
 
 
+def create_portable_host_tools(directory):
+    tools = directory / "portable-host-tools"
+    tools.mkdir()
+    for name in ("bash", "basename", "cmp", "cp", "dirname", "mkdir", "mktemp", "mv", "python3", "rm", "unzip", "zip"):
+        (tools / name).symlink_to(subprocess.check_output(("which", name), text=True).strip())
+    return tools
+
+
 class RxProbeAppPackagingTests(unittest.TestCase):
     def run_packager(self, app, ipa, build_dir, tools):
         metadata = build_dir / "rxprobe-app-provenance.json"
@@ -74,6 +82,20 @@ class RxProbeAppPackagingTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertFalse(output.with_suffix(".zip").exists())
             self.assertIn("artifact verification failed", result.stderr)
+
+    def test_package_helper_uses_portable_copy_when_ditto_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app, _, _ = make_fixture(root)
+            build_dir = root / "build"
+            output = root / "deliverables/RxProbe-unsigned.ipa"
+            tools = create_portable_host_tools(root)
+            result = self.run_packager(app, output, build_dir, tools)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertTrue(output.is_file())
+            self.assertTrue(output.with_suffix(".zip").is_file())
+            self.assertTrue(output.with_name("RxProbe-unsigned-manifest.json").is_file())
+            self.assertFalse(list(build_dir.glob("unvalidated-candidate.*")))
 
 
 if __name__ == "__main__":

@@ -32,12 +32,20 @@ if [ ! -d "$app" ] || [ -L "$app" ]; then
     echo "RxProbe package input is not an application directory: $app" >&2
     exit 1
 fi
-for tool in ditto zip unzip; do
+for tool in zip unzip; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "required RxProbe packaging tool is missing: $tool" >&2
         exit 1
     fi
 done
+if command -v ditto >/dev/null 2>&1; then
+    app_copy_tool=ditto
+elif command -v cp >/dev/null 2>&1; then
+    app_copy_tool=cp
+else
+    echo "required RxProbe application-copy tool is missing: ditto or cp" >&2
+    exit 1
+fi
 
 zip_path="${ipa_path%.ipa}.zip"
 manifest_path="${ipa_path%.ipa}-manifest.json"
@@ -82,9 +90,16 @@ if ! provenance_fields=$(python3 "$script_dir/probe/app_provenance.py" \
 fi
 IFS=$'\t' read -r source_revision xcode_version xcode_build sdk_version <<< "$provenance_fields"
 
-if ! ditto "$app" "$candidate_dir/Payload/RxProbe.app" >"$candidate_dir/package.log" 2>&1; then
-    echo "RxProbe packaging stage failed while copying the built application; see $candidate_dir/package.log" >&2
-    exit 1
+if [ "$app_copy_tool" = ditto ]; then
+    if ! ditto "$app" "$candidate_dir/Payload/RxProbe.app" >"$candidate_dir/package.log" 2>&1; then
+        echo "RxProbe packaging stage failed while copying the built application; see $candidate_dir/package.log" >&2
+        exit 1
+    fi
+else
+    if ! cp -Rp "$app" "$candidate_dir/Payload/RxProbe.app" >"$candidate_dir/package.log" 2>&1; then
+        echo "RxProbe packaging stage failed while copying the built application; see $candidate_dir/package.log" >&2
+        exit 1
+    fi
 fi
 if ! (cd -- "$candidate_dir" && zip -qry "$candidate_ipa" Payload) >>"$candidate_dir/package.log" 2>&1; then
     echo "RxProbe packaging stage failed while creating the IPA; see $candidate_dir/package.log" >&2

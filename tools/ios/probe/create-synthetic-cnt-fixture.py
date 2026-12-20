@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -11,14 +12,18 @@ from test_pkg_inspector import build_cnt, supported_self
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--replace-existing", action="store_true")
     parser.add_argument("output", type=Path)
     arguments = parser.parse_args()
     output = arguments.output
     manifest = output.with_name(output.name + ".sha256")
     self_test_manifest = output.with_name(output.name + ".selftest-manifest")
     paths = (output, manifest, self_test_manifest)
-    if any(path.exists() or path.is_symlink() for path in paths):
+    existing = [path for path in paths if path.exists() or path.is_symlink()]
+    if existing and not arguments.replace_existing:
         raise SystemExit("refusing to replace an existing synthetic fixture or manifest")
+    if any(path.is_symlink() or not path.is_file() for path in existing):
+        raise SystemExit("refusing to replace a non-regular synthetic fixture or manifest")
     output.parent.mkdir(parents=True, exist_ok=True)
     title_id = "PPSA00000"
     content_id = "UP0000-PPSA00000_00-RECOMPILEXTEST00"
@@ -35,24 +40,32 @@ def main():
     self_test_manifest_text += f"source {package_hash}\n"
     self_test_manifest_text += "".join(
         f"entry {hashlib.sha256(members[name]).hexdigest()}  {name}\n" for name in sorted(members))
-    created = []
+    contents = (package, manifest_text.encode("ascii"), self_test_manifest_text.encode("ascii"))
+    temporaries = []
+    installed = []
     try:
-        with output.open("xb") as stream:
-            created.append(output)
-            stream.write(package)
-            stream.flush()
-        with manifest.open("x", encoding="ascii", newline="\n") as stream:
-            created.append(manifest)
-            stream.write(manifest_text)
-            stream.flush()
-        with self_test_manifest.open("x", encoding="ascii", newline="\n") as stream:
-            created.append(self_test_manifest)
-            stream.write(self_test_manifest_text)
-            stream.flush()
-        for path in paths:
-            os.chmod(path, 0o644)
+        for target, data in zip(paths, contents):
+            descriptor, temporary_name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=output.parent)
+            temporary = Path(temporary_name)
+            temporaries.append(temporary)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temporary, 0o644)
+        for temporary, target in zip(temporaries, paths):
+            if arguments.replace_existing:
+                os.replace(temporary, target)
+            else:
+                os.link(temporary, target)
+            installed.append(target)
+            if not arguments.replace_existing:
+                temporary.unlink()
     except Exception:
-        for path in reversed(created):
+        for path in reversed(installed):
+            if not arguments.replace_existing:
+                path.unlink(missing_ok=True)
+        for path in temporaries:
             path.unlink(missing_ok=True)
         raise
     print(json.dumps({

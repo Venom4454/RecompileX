@@ -26,13 +26,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(rx_self_test_member_manifest "${rx_self_test_fixture}.sha256")
     set(rx_self_test_manifest "${rx_self_test_fixture}.selftest-manifest")
     add_custom_command(OUTPUT "${rx_self_test_fixture}" "${rx_self_test_member_manifest}" "${rx_self_test_manifest}"
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/create-synthetic-cnt-fixture.py" "${rx_self_test_fixture}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/create-synthetic-cnt-fixture.py" --replace-existing "${rx_self_test_fixture}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/create-synthetic-cnt-fixture.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/test_pkg_inspector.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/tests/test_unwrap_self.py"
         VERBATIM)
     set_source_files_properties("${rx_self_test_fixture}" "${rx_self_test_manifest}"
-        PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION "Resources")
+        PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION ".")
     target_sources(RxProbe PRIVATE "${rx_self_test_fixture}" "${rx_self_test_manifest}")
     set_target_properties(RxProbe PROPERTIES
         MACOSX_BUNDLE_GUI_IDENTIFIER "$(PRODUCT_BUNDLE_IDENTIFIER)"

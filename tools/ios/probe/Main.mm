@@ -303,9 +303,10 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
     }
     inspectionCancelled.store(false, std::memory_order_release);
     plaintextSelfTestInProgress.store(true, std::memory_order_release);
-    NSURL* fixture = [NSBundle.mainBundle URLForResource:@"RecompileX-Plaintext-CNT-self-test" withExtension:@"cnt"];
-    NSURL* manifest = [NSBundle.mainBundle URLForResource:@"RecompileX-Plaintext-CNT-self-test.cnt" withExtension:@"selftest-manifest"];
-    if (!fixture || !manifest) {
+    NSURL* fixture = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"RecompileX-Plaintext-CNT-self-test.cnt" isDirectory:NO];
+    NSURL* manifest = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"RecompileX-Plaintext-CNT-self-test.cnt.selftest-manifest" isDirectory:NO];
+    if (!fixture || !manifest || ![NSFileManager.defaultManager fileExistsAtPath:fixture.path] ||
+        ![NSFileManager.defaultManager fileExistsAtPath:manifest.path]) {
         const std::size_t availableMemoryAtStart = os_proc_available_memory();
         const auto failureStart = std::chrono::steady_clock::now();
         const std::size_t availableMemoryAtEnd = os_proc_available_memory();
