@@ -564,8 +564,8 @@ the 512 MiB ceiling is reported as “not checked.” Five new parser regression
 cover table-overlap diagnostics, prior metadata retention, CNT-relative offsets,
 truncated table counts, invalid names-table ranges and continued rejection of
 entry-to-entry overlaps. The dedicated suite passes 45 cases with strict GCC
-warnings; the full applicable host suite passes 247 cases with the existing 12
-skips. ASan/UBSan passes all 45 PKG cases with LeakSanitizer disabled; Clang is
+warnings; the full applicable host suite reports 247 tests: 235 passed and the existing
+12 skipped. ASan/UBSan passes all 45 PKG cases with LeakSanitizer disabled; Clang is
 not installed in this workspace. Descriptor-count and publication-race
 regressions run under the sanitizers. Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
