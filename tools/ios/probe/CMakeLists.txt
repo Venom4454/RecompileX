@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(RxProbe LANGUAGES CXX)
 
 set(relinker "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/relinker")
-add_library(probe_image STATIC Probe.cpp Signature.cpp IpaArchive.cpp GamePackage.cpp LinkInputs.cpp PkgInspector.cpp "${relinker}/elfpatcher/src/macos/MacOsCodeSignature.cpp")
+add_library(probe_image STATIC Probe.cpp Signature.cpp IpaArchive.cpp GamePackage.cpp LinkInputs.cpp PkgInspector.cpp PlaintextExtractionSelfTest.cpp "${relinker}/elfpatcher/src/macos/MacOsCodeSignature.cpp")
 target_include_directories(probe_image PRIVATE "${relinker}/domain/include" "${relinker}/elfpatcher/include")
 target_compile_features(probe_image PUBLIC cxx_std_20)
 target_link_libraries(probe_image PUBLIC z)
@@ -20,6 +20,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         XCODE_ATTRIBUTE_GCC_SYMBOLS_PRIVATE_EXTERN NO)
     add_executable(RxProbe MACOSX_BUNDLE Main.mm)
     add_dependencies(RxProbe RxReference)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(rx_self_test_resource_dir "${CMAKE_CURRENT_BINARY_DIR}/plaintext-self-test")
+    set(rx_self_test_fixture "${rx_self_test_resource_dir}/RecompileX-Plaintext-CNT-self-test.cnt")
+    set(rx_self_test_member_manifest "${rx_self_test_fixture}.sha256")
+    set(rx_self_test_manifest "${rx_self_test_fixture}.selftest-manifest")
+    add_custom_command(OUTPUT "${rx_self_test_fixture}" "${rx_self_test_member_manifest}" "${rx_self_test_manifest}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/create-synthetic-cnt-fixture.py" "${rx_self_test_fixture}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/create-synthetic-cnt-fixture.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pkg_inspector.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/tests/test_unwrap_self.py"
+        VERBATIM)
+    set_source_files_properties("${rx_self_test_fixture}" "${rx_self_test_manifest}"
+        PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(RxProbe PRIVATE "${rx_self_test_fixture}" "${rx_self_test_manifest}")
     set_target_properties(RxProbe PROPERTIES
         MACOSX_BUNDLE_GUI_IDENTIFIER "$(PRODUCT_BUNDLE_IDENTIFIER)"
         MACOSX_BUNDLE_BUNDLE_NAME "RxProbe"

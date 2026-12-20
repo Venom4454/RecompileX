@@ -1,4 +1,5 @@
 #include "PkgInspector.hpp"
+#include "PlaintextExtractionSelfTest.hpp"
 #include <atomic>
 #include <dirent.h>
 #include <filesystem>
@@ -53,6 +54,35 @@ void Print(const RxPkg::Inspection& value) {
     std::cout << ",\"diagnostic\":" << Quote(value.diagnostic) << "}\n";
 }
 
+void Print(const RxPkg::PlaintextSelfTestResult& value) {
+    std::cout << "{\"passed\":" << (value.passed ? "true" : "false")
+              << ",\"cancelled\":" << (value.cancelled ? "true" : "false")
+              << ",\"manifestIntegrity\":" << (value.manifestIntegrity ? "true" : "false")
+              << ",\"sourceIntegrity\":" << (value.sourceIntegrity ? "true" : "false")
+              << ",\"entryTableValidated\":" << (value.entryTableValidated ? "true" : "false")
+              << ",\"directoryStructureValid\":" << (value.directoryStructureValid ? "true" : "false")
+              << ",\"preliminaryExecutableCandidate\":" << (value.preliminaryExecutableCandidate ? "true" : "false")
+              << ",\"gameInputEligible\":" << (value.gameInputEligible ? "true" : "false")
+              << ",\"fullConversionReady\":" << (value.fullConversionReady ? "true" : "false")
+              << ",\"cleanupSucceeded\":" << (value.cleanupSucceeded ? "true" : "false")
+              << ",\"declaredEntryCount\":" << value.declaredEntryCount
+              << ",\"parsedEntryCount\":" << value.parsedEntryCount
+              << ",\"parsedProtectedEntryCount\":" << value.parsedProtectedEntryCount
+              << ",\"extractedFileCount\":" << value.extractedFileCount
+              << ",\"expectedSourceSHA256\":" << Quote(value.expectedSourceSHA256)
+              << ",\"actualSourceSHA256\":" << Quote(value.actualSourceSHA256)
+              << ",\"actualManifestSHA256\":" << Quote(value.actualManifestSHA256)
+              << ",\"titleId\":" << Quote(value.titleId) << ",\"files\":[";
+    for (std::size_t index = 0; index < value.files.size(); ++index) {
+        if (index != 0) std::cout << ',';
+        const auto& file = value.files[index];
+        std::cout << "{\"path\":" << Quote(file.path) << ",\"expectedSHA256\":" << Quote(file.expectedSHA256)
+                  << ",\"actualSHA256\":" << Quote(file.actualSHA256)
+                  << ",\"verified\":" << (file.verified ? "true" : "false") << '}';
+    }
+    std::cout << "],\"diagnostic\":" << Quote(value.diagnostic) << "}\n";
+}
+
 std::size_t OpenDescriptorCount() {
     DIR* listing = ::opendir("/dev/fd");
     if (!listing) throw std::runtime_error("cannot enumerate open descriptors for ownership regression");
@@ -79,6 +109,18 @@ int main(int argc, char** argv) {
             limits.cancelled = &cancelled;
             Print(RxPkg::InspectPackage(argv[2], limits));
             return 0;
+        }
+        if ((mode == "self-test" || mode == "self-test-cancel") && argc == 5) {
+            std::atomic_bool cancelled{false};
+            RxPkg::PlaintextSelfTestLimits limits;
+            if (mode == "self-test-cancel") {
+                limits.chunkBytes = 4096;
+                limits.cancelled = &cancelled;
+                limits.progress = [&](std::uint64_t, std::uint64_t) { cancelled.store(true, std::memory_order_release); };
+            }
+            const auto result = RxPkg::RunPlaintextExtractionSelfTest(argv[2], argv[3], argv[4], limits);
+            Print(result);
+            return result.passed ? 0 : (result.cancelled ? 4 : 1);
         }
         if ((mode == "extract" || mode == "extract-streaming") && argc == 4) {
             RxPkg::ExtractLimits limits;

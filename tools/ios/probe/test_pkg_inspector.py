@@ -1,4 +1,5 @@
 import hashlib
+import hashlib
 import json
 import os
 import shutil
@@ -137,6 +138,14 @@ def supported_self():
                                            unwrap_fixtures.default_payloads())
 
 
+def generate_self_test_fixture(path):
+    generator = Path(__file__).with_name("create-synthetic-cnt-fixture.py")
+    result = subprocess.run([sys.executable, str(generator), str(path)], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr)
+    return json.loads(result.stdout)
+
+
 class PkgInspectorTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -146,6 +155,92 @@ class PkgInspectorTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_embedded_fixture_generator_is_deterministic_and_refuses_overwrite(self):
+        first = self.root / "first.cnt"
+        second = self.root / "second.cnt"
+        first_info = generate_self_test_fixture(first)
+        second_info = generate_self_test_fixture(second)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(first.with_name(first.name + ".selftest-manifest").read_bytes(),
+                         second.with_name(second.name + ".selftest-manifest").read_bytes())
+        self.assertEqual(first_info["fixtureSha256"], hashlib.sha256(first.read_bytes()).hexdigest())
+        self.assertEqual(first_info["selfTestManifestSha256"],
+                         hashlib.sha256(first.with_name(first.name + ".selftest-manifest").read_bytes()).hexdigest())
+        refused = subprocess.run([sys.executable, str(Path(__file__).with_name("create-synthetic-cnt-fixture.py")), str(first)],
+                                 capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_offline_plaintext_self_test_passes_repeatedly_and_cleans_private_output(self):
+        fixture = self.root / "self-test.cnt"
+        generated = generate_self_test_fixture(fixture)
+        manifest = fixture.with_name(fixture.name + ".selftest-manifest")
+        for _ in range(2):
+            result = run("self-test", fixture, manifest, self.root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertTrue(report["passed"])
+            self.assertTrue(report["manifestIntegrity"])
+            self.assertTrue(report["sourceIntegrity"])
+            self.assertEqual(report["declaredEntryCount"], 6)
+            self.assertEqual(report["parsedEntryCount"], 6)
+            self.assertEqual(report["parsedProtectedEntryCount"], 0)
+            self.assertEqual(report["extractedFileCount"], 4)
+            self.assertEqual(len(report["files"]), 4)
+            self.assertTrue(all(item["verified"] and item["expectedSHA256"] == item["actualSHA256"]
+                                for item in report["files"]))
+            self.assertTrue(report["directoryStructureValid"])
+            self.assertTrue(report["preliminaryExecutableCandidate"])
+            self.assertTrue(report["gameInputEligible"])
+            self.assertFalse(report["fullConversionReady"])
+            self.assertTrue(report["cleanupSucceeded"])
+            self.assertEqual(report["actualSourceSHA256"], generated["fixtureSha256"])
+            self.assertFalse(any(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*")))
+
+    def test_offline_plaintext_self_test_rejects_corrupted_source_and_cleans_output(self):
+        fixture = self.root / "self-test.cnt"
+        generate_self_test_fixture(fixture)
+        manifest = fixture.with_name(fixture.name + ".selftest-manifest")
+        corrupted = self.root / "corrupted.cnt"
+        data = bytearray(fixture.read_bytes())
+        data[-1] ^= 0x80
+        corrupted.write_bytes(data)
+        result = run("self-test", corrupted, manifest, self.root)
+        self.assertNotEqual(result.returncode, 0)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["passed"])
+        self.assertTrue(report["manifestIntegrity"])
+        self.assertFalse(report["sourceIntegrity"])
+        self.assertIn("source fixture SHA-256 mismatch", report["diagnostic"])
+        self.assertTrue(report["cleanupSucceeded"])
+        self.assertFalse(any(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*")))
+
+    def test_offline_plaintext_self_test_rejects_manifest_digest_mismatch(self):
+        fixture = self.root / "self-test.cnt"
+        generate_self_test_fixture(fixture)
+        manifest = fixture.with_name(fixture.name + ".selftest-manifest")
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        result = run("self-test", fixture, manifest, self.root)
+        self.assertNotEqual(result.returncode, 0)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["manifestIntegrity"])
+        self.assertIn("manifest SHA-256 mismatch", report["diagnostic"])
+        self.assertTrue(report["cleanupSucceeded"])
+
+    def test_offline_plaintext_self_test_cancels_and_cleans_private_output(self):
+        fixture = self.root / "self-test.cnt"
+        generate_self_test_fixture(fixture)
+        manifest = fixture.with_name(fixture.name + ".selftest-manifest")
+        result = run("self-test-cancel", fixture, manifest, self.root)
+        self.assertEqual(result.returncode, 4, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["passed"])
+        self.assertTrue(report["cancelled"])
+        self.assertTrue(report["cleanupSucceeded"])
+        self.assertIn("cancel", report["diagnostic"])
+        self.assertFalse(any(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*")))
 
     def inspect(self):
         result = run("inspect", self.source)

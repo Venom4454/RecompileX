@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -14,7 +15,9 @@ def main():
     arguments = parser.parse_args()
     output = arguments.output
     manifest = output.with_name(output.name + ".sha256")
-    if output.exists() or output.is_symlink() or manifest.exists() or manifest.is_symlink():
+    self_test_manifest = output.with_name(output.name + ".selftest-manifest")
+    paths = (output, manifest, self_test_manifest)
+    if any(path.exists() or path.is_symlink() for path in paths):
         raise SystemExit("refusing to replace an existing synthetic fixture or manifest")
     output.parent.mkdir(parents=True, exist_ok=True)
     title_id = "PPSA00000"
@@ -28,28 +31,37 @@ def main():
     package = build_cnt(files=members, content_id=content_id, metas_descriptors=1, table_offset=0x3560)
     package_hash = hashlib.sha256(package).hexdigest()
     manifest_text = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in members.items())
-    fixture_written = False
-    manifest_written = False
+    self_test_manifest_text = "recompilex-plaintext-cnt-self-test-v1\n"
+    self_test_manifest_text += f"source {package_hash}\n"
+    self_test_manifest_text += "".join(
+        f"entry {hashlib.sha256(members[name]).hexdigest()}  {name}\n" for name in sorted(members))
+    created = []
     try:
         with output.open("xb") as stream:
-            fixture_written = True
+            created.append(output)
             stream.write(package)
             stream.flush()
         with manifest.open("x", encoding="ascii", newline="\n") as stream:
-            manifest_written = True
+            created.append(manifest)
             stream.write(manifest_text)
             stream.flush()
+        with self_test_manifest.open("x", encoding="ascii", newline="\n") as stream:
+            created.append(self_test_manifest)
+            stream.write(self_test_manifest_text)
+            stream.flush()
+        for path in paths:
+            os.chmod(path, 0o644)
     except Exception:
-        if manifest_written:
-            manifest.unlink(missing_ok=True)
-        if fixture_written:
-            output.unlink(missing_ok=True)
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
         raise
     print(json.dumps({
         "fixture": str(output),
         "fixtureBytes": len(package),
         "fixtureSha256": package_hash,
         "manifest": str(manifest),
+        "selfTestManifest": str(self_test_manifest),
+        "selfTestManifestSha256": hashlib.sha256(self_test_manifest_text.encode("ascii")).hexdigest(),
         "titleId": title_id,
         "contentId": content_id,
         "members": {name: hashlib.sha256(data).hexdigest() for name, data in members.items()},

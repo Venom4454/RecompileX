@@ -7,6 +7,7 @@
 #include "IpaArchive.hpp"
 #include "GamePackage.hpp"
 #include "PkgInspector.hpp"
+#include "PlaintextExtractionSelfTest.hpp"
 #if defined(RXPROBE_TOOLCHAIN)
 #include "Toolchain.hpp"
 #endif
@@ -56,6 +57,7 @@ static std::atomic_bool conversionCancelled{false};
 static std::atomic_bool inspectionInProgress{false};
 static std::atomic_bool inspectionCancelled{false};
 static std::atomic_bool plaintextExtractionInProgress{false};
+static std::atomic_bool plaintextSelfTestInProgress{false};
 
 @interface RxProbeController : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic, strong) UITextView* status;
@@ -277,6 +279,108 @@ static std::atomic_bool plaintextExtractionInProgress{false};
     picker.delegate = self;
     self.pickingPlaintextCnt = YES;
     [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)testPlaintextExtraction:(UIButton*)sender {
+    (void)sender;
+    if (inspectionInProgress.load(std::memory_order_acquire)) {
+        if (plaintextSelfTestInProgress.load(std::memory_order_acquire)) {
+            inspectionCancelled.store(true, std::memory_order_release);
+            [self report:@"Cancellation requested. The plaintext extraction self-test will stop at its next checkpoint."];
+        } else {
+            [self report:@"Another package inspection or extraction is active. Wait for it to finish before running the self-test."];
+        }
+        return;
+    }
+    if (compilingInProgress.load(std::memory_order_acquire) || packagingInProgress.load(std::memory_order_acquire) || [self hasActiveDocumentPicker]) {
+        [self report:@"Wait for the active package or conversion task before running the plaintext extraction self-test."];
+        return;
+    }
+    bool expected = false;
+    if (!inspectionInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        [self report:@"Another package inspection or extraction became active. Retry the self-test when it finishes."];
+        return;
+    }
+    inspectionCancelled.store(false, std::memory_order_release);
+    plaintextSelfTestInProgress.store(true, std::memory_order_release);
+    NSURL* fixture = [NSBundle.mainBundle URLForResource:@"RecompileX-Plaintext-CNT-self-test" withExtension:@"cnt"];
+    NSURL* manifest = [NSBundle.mainBundle URLForResource:@"RecompileX-Plaintext-CNT-self-test.cnt" withExtension:@"selftest-manifest"];
+    if (!fixture || !manifest) {
+        const std::size_t availableMemoryAtStart = os_proc_available_memory();
+        const auto failureStart = std::chrono::steady_clock::now();
+        const std::size_t availableMemoryAtEnd = os_proc_available_memory();
+        const double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - failureStart).count();
+        plaintextSelfTestInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        [self report:[NSString stringWithFormat:
+            @"FAIL · Plaintext extraction self-test. Declared records: 0. Successfully parsed: 0. Extracted files: 0. Source integrity: not established. Manifest integrity: not established. Directory structure: not established. Preliminary executable candidacy: not established. Existing folder-input eligibility: not established. Full conversion readiness: not established. Temporary output cleanup: not required; no output was created. Diagnostic: embedded plaintext extraction fixture or digest manifest is missing from this RxProbe app bundle; rebuild and verify app resources. Elapsed: %.2f s. System-reported available process memory point samples: %llu bytes before and %llu bytes after; these are not peak-memory measurements.",
+            elapsedSeconds, static_cast<unsigned long long>(availableMemoryAtStart),
+            static_cast<unsigned long long>(availableMemoryAtEnd)]];
+        return;
+    }
+    [self report:[NSString stringWithFormat:@"\n%@ · Offline plaintext extraction self-test", NSDate.date]];
+    [self report:@"Uses only the deterministic synthetic fixture embedded in RxProbe. No file selection, internet access, or user-folder writes are required. Tap Test Plaintext Extraction again to cancel at a checkpoint."];
+    __weak RxProbeController* weakController = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      @autoreleasepool {
+        const auto operationStart = std::chrono::steady_clock::now();
+        const std::size_t availableMemoryAtStart = os_proc_available_memory();
+        NSString* summary = nil;
+        try {
+            RxPkg::PlaintextSelfTestLimits limits;
+            limits.cancelled = &inspectionCancelled;
+            limits.progress = [weakController](std::uint64_t completed, std::uint64_t total) {
+                if (completed != total && completed % (64ull << 10) != 0) return;
+                NSString* progressText = [NSString stringWithFormat:@"Plaintext self-test extraction progress: %llu / %llu bytes.",
+                    static_cast<unsigned long long>(completed), static_cast<unsigned long long>(total)];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    RxProbeController* controller = weakController;
+                    if (controller) [controller report:progressText];
+                });
+            };
+            const auto result = RxPkg::RunPlaintextExtractionSelfTest(fixture.fileSystemRepresentation,
+                manifest.fileSystemRepresentation, NSTemporaryDirectory().fileSystemRepresentation, limits);
+            NSMutableString* details = [NSMutableString stringWithFormat:
+                @"%@ · Plaintext extraction self-test. Declared records: %u. Successfully parsed: %u. Extracted files: %u. Source SHA-256: %@ (%@). Manifest SHA-256: %@ (%@). Directory structure: %@. Preliminary executable candidacy: %@. Existing folder-input eligibility: %@. Full conversion readiness: %@. Temporary output cleanup: %@.",
+                result.passed ? @"PASS" : @"FAIL", static_cast<unsigned int>(result.declaredEntryCount),
+                static_cast<unsigned int>(result.parsedEntryCount), static_cast<unsigned int>(result.extractedFileCount),
+                [NSString stringWithUTF8String:result.actualSourceSHA256.c_str()] ?: @"unavailable",
+                result.sourceIntegrity ? @"verified" : @"failed or not established",
+                [NSString stringWithUTF8String:result.actualManifestSHA256.c_str()] ?: @"unavailable",
+                result.manifestIntegrity ? @"verified" : @"failed or not established",
+                result.directoryStructureValid ? @"valid" : @"not established",
+                result.preliminaryExecutableCandidate ? @"candidate only" : @"not established",
+                result.gameInputEligible ? @"eligible for preliminary folder-input checks" : @"not eligible",
+                result.fullConversionReady ? @"validated" : @"not established",
+                result.cleanupSucceeded ? @"passed" : @"FAILED"];
+            for (const auto& file : result.files) {
+                [details appendFormat:@"\n%@ · %@ · expected %@ · actual %@",
+                    file.verified ? @"SHA-256 verified" : @"SHA-256 FAILED",
+                    [NSString stringWithUTF8String:file.path.c_str()] ?: @"unknown member",
+                    [NSString stringWithUTF8String:file.expectedSHA256.c_str()] ?: @"unavailable",
+                    [NSString stringWithUTF8String:file.actualSHA256.c_str()] ?: @"unavailable"];
+            }
+            [details appendFormat:@"\nDiagnostic: %@", [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic"];
+            summary = details;
+        } catch (const std::exception& error) {
+            NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown self-test error";
+            summary = [NSString stringWithFormat:
+                @"FAIL · Plaintext extraction self-test stopped. Declared records: 0. Successfully parsed: 0. Extracted files: 0. Source integrity: not established. Manifest integrity: not established. Directory structure: not established. Preliminary executable candidacy: not established. Existing folder-input eligibility: not established. Full conversion readiness: not established. Temporary output cleanup: not established. Diagnostic: %@", message];
+        }
+        plaintextSelfTestInProgress.store(false, std::memory_order_release);
+        inspectionInProgress.store(false, std::memory_order_release);
+        const double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - operationStart).count();
+        const std::size_t availableMemoryAtEnd = os_proc_available_memory();
+        NSString* completedSummary = [summary stringByAppendingFormat:
+            @"\nElapsed: %.2f s. System-reported available process memory point samples: %llu bytes before and %llu bytes after; these are not peak-memory measurements.",
+            elapsedSeconds, static_cast<unsigned long long>(availableMemoryAtStart),
+            static_cast<unsigned long long>(availableMemoryAtEnd)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RxProbeController* controller = weakController;
+            if (controller) [controller report:completedSummary];
+        });
+      }
+    });
 }
 
 - (void)inspectPackageURL:(NSURL*)url {
@@ -1271,6 +1375,8 @@ static std::atomic_bool plaintextExtractionInProgress{false};
     UIStackView* packages = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self button:@"Inspect PS5 PKG" action:@selector(inspectPs5Package:)],
         [self button:@"Extract Plaintext CNT" action:@selector(extractPlaintextCnt:)]]];
+    UIStackView* plaintextSelfTest = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self button:@"Test Plaintext Extraction" action:@selector(testPlaintextExtraction:)]]];
     UIStackView* sharing = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self button:@"Copy" action:@selector(copyReport)], [self button:@"Export" action:@selector(exportReport:)]]];
     tests.distribution = UIStackViewDistributionFillEqually;
@@ -1286,12 +1392,12 @@ static std::atomic_bool plaintextExtractionInProgress{false};
     UIStackView* conversion = [[UIStackView alloc] initWithArrangedSubviews:@[[self button:@"7. Convert Game" action:@selector(convertGame:)],
         [self button:@"8. Update RecompileX" action:@selector(updatePlayer:)]]];
     conversion.distribution = UIStackViewDistributionFillEqually;
-    NSArray<UIView*>* rows = @[tests, games, packages, compiler, conversion, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, plaintextSelfTest, compiler, conversion, self.status, sharing];
 #else
-    NSArray<UIView*>* rows = @[tests, games, packages, compiler, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, plaintextSelfTest, compiler, self.status, sharing];
 #endif
 #else
-    NSArray<UIView*>* rows = @[tests, games, packages, self.status, sharing];
+    NSArray<UIView*>* rows = @[tests, games, packages, plaintextSelfTest, self.status, sharing];
 #endif
     UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
     stack.axis = UILayoutConstraintAxisVertical;

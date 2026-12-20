@@ -608,19 +608,22 @@ placed in fixtures.
 
 #### Validation and integration status
 
-The dedicated CNT/PKG suite now has 51 cases. `bash tools/ios/probe/test-host.sh`
-passed all 253 host tests: 241 passed and 12 existing skips. It compiled and
-ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
-syntax checks. All 51 PKG cases also passed under ASan/UBSan with
-LeakSanitizer disabled. This workspace has no Apple SDK, so the new extraction
-UI and file-sharing configuration have not been compiled for iPhoneOS or
-physically exercised; the earlier CNT structural correction remains
-physically accepted based on the user-reported package inspections.
+`bash tools/ios/probe/test-host.sh` passed all 260 host tests: 248 passed and
+12 existing skips. The dedicated CNT/PKG suite now has 56 cases. It compiled
+and ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
+syntax checks. All 56 PKG cases also passed under ASan/UBSan with
+LeakSanitizer disabled. The artifact verifier tests require both embedded
+self-test resources, validate their fixed digests and sizes, and verify their
+app-to-IPA bytes, paths, modes and provenance inventory. This workspace has no
+Apple SDK, so the new Objective-C++ UI, CMake iOS resource-copy rule and
+physical self-test have not been validated; the earlier CNT structural
+correction remains physically accepted based on the user-reported inspections.
 
-CMake keeps `PkgInspector.cpp` in always-built `probe_image`. The full-toolchain
-configuration still includes `rx_convert` and `RxPlayerUpdate`; the application
-keeps **7. Convert Game**, **8. Update RecompileX**, **Inspect PS5 PKG** and
-adds **Extract Plaintext CNT**. The standard integrated workflow remains
+CMake keeps `PkgInspector.cpp` and the native self-test implementation in
+always-built `probe_image`. The full-toolchain configuration still includes
+`rx_convert` and `RxPlayerUpdate`; the application keeps **7. Convert Game**,
+**8. Update RecompileX**, **Inspect PS5 PKG** and **Extract Plaintext CNT**, and
+adds **Test Plaintext Extraction**. The standard integrated workflow remains
 Codemagic **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”).
 No build or workflow dispatch was initiated. A manual integrated build is
 justified because it can validate the new extraction and Files handoff on
@@ -628,52 +631,56 @@ iPhone, not merely reporting changes. The corrected parser was physically
 accepted for both packages; finalized PFS access and conversion remain
 unsupported.
 
-#### Synthetic physical extraction test
+#### Self-contained offline plaintext extraction self-test
 
-The repository provides a reproducible original fixture generator. It builds
-a small unprotected standalone CNT with a synthetic SELF candidate, synthetic
-`param.json`, a text file and a 256 KiB deterministic file, plus a SHA-256
-manifest for every extracted member. It contains no commercial game data. On
-WSL:
+The integrated RxProbe build runs `create-synthetic-cnt-fixture.py` at build time and embeds the deterministic CNT and `.selftest-manifest` in
+`RxProbe.app/Resources`. The generated CNT is 278,880 bytes and the expected
+SHA-256 manifest is 466 bytes (279,346 bytes total). Their fixed digests are
+`978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba` and
+`3eb8ad683182efe52cba230d80276c5f8b4d0a020b1b147fc64b138e58eeeb6b`.
+The manifest lists each of the four synthetic files. No commercial game data
+is present. Python is used only by the existing build-time generator; the
+on-device test is native C++ and does not need Python, a separate fixture,
+Files selection, or network access.
 
-```bash
-cd "$HOME/RecompileX"
-FIXTURE=/mnt/c/Games/RecompileX-synthetic-unprotected.cnt
-python3 tools/ios/probe/create-synthetic-cnt-fixture.py "$FIXTURE" | tee "${FIXTURE}.report.json"
-```
+After a user-authorized build of the full `rxprobe-toolchain-ipa` workflow is
+installed through its matching LiveContainer ZIP, turn on Airplane Mode and
+tap **Test Plaintext Extraction**. Expect `PASS`, six declared and six parsed
+CNT records, four extracted files, four individual expected/actual SHA-256
+matches, verified fixture and manifest hashes, a valid basic directory, and a
+preliminary executable candidate. The report must say full conversion
+readiness is **not established**, output cleanup passed, and include elapsed
+time plus before/after system-reported available-process-memory point samples
+(not peak memory). The self-test extracts only beneath its unique app-private
+temporary directory and removes it on every outcome. It can be run repeatedly.
+Tap the action again while it is active to request cancellation; the test may
+finish before a cancellation tap can be observed. Host tests exercise the
+cancellation path and cleanup.
 
-The generator refuses to replace an existing fixture or sidecar. Copy the
-`.cnt` and its `.cnt.sha256` sidecar to **On My iPhone**. After an independently
-reviewed build of `rxprobe-toolchain-ipa` is manually authorized, install its
-matching LiveContainer ZIP, open RxProbe and choose **Extract Plaintext CNT**.
-Select the synthetic CNT and record the Copy/Export report. Expect an
-accessible PS5 CNT metadata container, a fully validated table with all six
-records parsed, zero parsed entries marked protected, version `00.001.000`,
-four extracted files, a valid basic directory and a preliminary eligible
-`eboot.bin` candidate. Full conversion readiness must remain unestablished.
-The output folder appears under **Files → On My iPhone → RxProbe →
-RecompileX-Plaintext-CNT-…**. The synthetic SELF is only a validation fixture;
-do not send it through `7. Convert Game` or interpret candidate eligibility as
-playable code.
+Artifact verification requires both embedded resources, checks their fixed
+hashes and size bounds, and checks the final IPA's app file inventory, bytes
+and permissions against the built `.app`. The provenance manifest covers the
+resources. This closes the local packaging check; the current Linux workspace
+cannot establish the Apple resource copy phase or physical iOS behavior.
+This is a meaningful reason for the next independently reviewed integrated
+build, but no workflow has been dispatched.
 
-For an independent file-integrity check, transfer the extracted folder back to
-WSL and run `sha256sum -c /mnt/c/Games/RecompileX-synthetic-unprotected.cnt.sha256`
-from the extracted folder. A second extraction should create a separate UUID
-folder; it must not replace the first. If the small fixture completes before
-cancellation can be tapped, record cancellation as unobserved. Host regressions
-exercise cancellation and stage cleanup directly.
+The manual **Inspect PS5 PKG** and **Extract Plaintext CNT** actions remain.
+Manual extraction still accepts only an accessible standalone CNT containing
+named unprotected records and writes a new non-overwriting folder under RxProbe
+Documents. Finalized retail PKG PFS payloads and protected entries remain
+unsupported. The synthetic `eboot.bin` only tests preliminary candidacy; do
+not pass it to **7. Convert Game** or describe the fixture as playable. The
+existing folder conversion route retains its authoritative SELF, relink,
+compiler and compatibility checks.
 
-This future build would test a meaningful extraction-and-folder-validation
-capability, not just the reporting text. It is not required to accept the
-already physically verified CNT `0x0100` parser correction. No provider build
-has been started. The standard integrated workflow remains
-**`rxprobe-toolchain-ipa`**; it must continue to include **7. Convert Game**,
-**8. Update RecompileX**, native LLVM/Clang/LLD, caching, PlayerUpdate.zip,
-game library and LiveContainer behavior. Do not use `rxprobe-unsigned-ipa` for
-this integrated test. Do not extract the protected PRAGMATA packages. Neither
-successful synthetic extraction nor the existing physical metadata reads
-establish finalized retail payload access, PFS extraction, conversion
-readiness or gameplay.
+The mandatory integrated workflow is **`rxprobe-toolchain-ipa`** (“RxProbe
+with on-device toolchain”). It must continue to include **7. Convert Game**,
+**8. Update RecompileX**, native LLVM/Clang/LLD, conversion caching,
+PlayerUpdate.zip, game library, LiveContainer behavior, file-game installation
+and display/diagnostic functionality. Do not use the reduced
+`rxprobe-unsigned-ipa` workflow for this test. Do not use the protected
+PRAGMATA packages as extraction fixtures.
 
 ### Format sources and licenses
 
@@ -718,9 +725,9 @@ table sizes and locations, exact descriptor matching, duplicate/incorrect/
 partial descriptors, >32 GiB absolute offsets, truncated input and extraction
 exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
-entry-to-entry overlap checks. The dedicated suite passes 51 cases with strict
-GCC warnings; the full applicable host suite reports 253 tests: 241 passed and
-12 existing skips. ASan/UBSan passes all 51 PKG cases with LeakSanitizer disabled;
+entry-to-entry overlap checks. The dedicated suite passes 56 cases with strict
+GCC warnings; the full applicable host suite reports 260 tests: 248 passed and
+12 existing skips. ASan/UBSan passes all 56 PKG cases with LeakSanitizer disabled;
 `clang++` is not installed in this workspace. Descriptor-count and publication-race
 regressions also run under sanitizers. Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,

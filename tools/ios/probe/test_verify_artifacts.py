@@ -1,5 +1,6 @@
 import json
 import plistlib
+import shutil
 import subprocess
 import struct
 import sys
@@ -70,6 +71,13 @@ def make_fixture(root):
     }
     (framework / "Info.plist").write_bytes(plistlib.dumps(reference_info))
     (framework / "Info.plist").chmod(0o644)
+    resources = app / "Resources"
+    shutil.rmtree(resources, ignore_errors=True)
+    resources.mkdir()
+    fixture = resources / "RecompileX-Plaintext-CNT-self-test.cnt"
+    subprocess.run((sys.executable, str(Path(verify_artifacts.__file__).with_name("create-synthetic-cnt-fixture.py")),
+                    str(fixture)), check=True, capture_output=True, text=True)
+    fixture.with_name(fixture.name + ".sha256").unlink()
     main_commands = [build_version(), rpath("@executable_path/Frameworks")]
     main_commands.extend(dylib_command(0x0C, path) for path in DEPENDENCIES)
     main = make_macho(2, main_commands)
@@ -165,7 +173,15 @@ class RxProbeArtifactVerificationTests(unittest.TestCase):
             self.assertEqual(manifest["bundle"]["main"]["codeSignatureState"], "absent")
             self.assertIn("@executable_path/Frameworks", manifest["bundle"]["main"]["runpaths"])
             self.assertEqual(manifest["bundle"]["reference"]["installName"], "@rpath/RxReference.framework/RxReference")
+            self.assertEqual(manifest["bundle"]["plaintextSelfTest"][verify_artifacts.SELF_TEST_FIXTURE]["bytes"], 278880)
+            self.assertEqual(manifest["bundle"]["plaintextSelfTest"][verify_artifacts.SELF_TEST_MANIFEST]["sha256"],
+                             verify_artifacts.SELF_TEST_MANIFEST_SHA256)
+            self.assertIn(verify_artifacts.SELF_TEST_FIXTURE, manifest["bundle"]["files"])
+            self.assertIn(verify_artifacts.SELF_TEST_MANIFEST, manifest["bundle"]["files"])
             self.assertEqual(manifest["bundle"]["files"]["RxProbe"]["sha256"], verify_artifacts.digest((app / "RxProbe").read_bytes()))
+            with zipfile.ZipFile(ipa) as archive:
+                for resource in (verify_artifacts.SELF_TEST_FIXTURE, verify_artifacts.SELF_TEST_MANIFEST):
+                    self.assertEqual(archive.read("Payload/RxProbe.app/" + resource), (app / resource).read_bytes())
             output = Path(directory) / "manifest.json"
             subprocess.run((sys.executable, str(Path(verify_artifacts.__file__).resolve()),
                             "--app", str(app), "--ipa", str(ipa), "--zip", str(wrapper),
@@ -175,6 +191,26 @@ class RxProbeArtifactVerificationTests(unittest.TestCase):
             written = json.loads(output.read_text())
             self.assertEqual(written["ipa"]["sha256"], manifest["ipa"]["sha256"])
             self.assertEqual(written["toolchain"]["xcodeBuild"], "17F113")
+
+    def test_requires_both_embedded_self_test_resources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app, ipa, wrapper = make_fixture(root)
+            (app / verify_artifacts.SELF_TEST_MANIFEST).unlink()
+            refresh_archives(root, app, ipa, wrapper)
+            with self.assertRaisesRegex(ValueError, "embedded self-test resources"):
+                verify_artifacts.verify_artifacts(app, ipa, wrapper, SOURCE_REVISION, "26.6", "17F113", "26.5")
+
+    def test_rejects_changed_self_test_fixture_or_manifest(self):
+        for relative in (verify_artifacts.SELF_TEST_FIXTURE, verify_artifacts.SELF_TEST_MANIFEST):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                app, ipa, wrapper = make_fixture(root)
+                path = app / relative
+                path.write_bytes(path.read_bytes() + b"changed")
+                refresh_archives(root, app, ipa, wrapper)
+                with self.assertRaisesRegex(ValueError, "unexpected SHA-256"):
+                    verify_artifacts.verify_artifacts(app, ipa, wrapper, SOURCE_REVISION, "26.6", "17F113", "26.5")
 
     def test_validates_embedded_player_update(self):
         with tempfile.TemporaryDirectory() as directory:

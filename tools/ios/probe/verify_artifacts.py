@@ -10,6 +10,11 @@ import sys
 import zipfile
 from pathlib import Path
 
+SELF_TEST_FIXTURE = "Resources/RecompileX-Plaintext-CNT-self-test.cnt"
+SELF_TEST_MANIFEST = SELF_TEST_FIXTURE + ".selftest-manifest"
+SELF_TEST_FIXTURE_SHA256 = "978485529ae58b6c9753a46b371b0b9e8e653efaf8c9b1d4b894548c9e5c70ba"
+SELF_TEST_MANIFEST_SHA256 = "3eb8ad683182efe52cba230d80276c5f8b4d0a020b1b147fc64b138e58eeeb6b"
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -237,6 +242,26 @@ def verify_player_update(path, expected_sdk):
     return {**metadata, "bytes": len(image), "sha256": digest(image), "archiveSHA256": digest(path.read_bytes())}
 
 
+def verify_plaintext_self_test_resources(app):
+    results = {}
+    for relative, expected, maximum in ((SELF_TEST_FIXTURE, SELF_TEST_FIXTURE_SHA256, 1024 * 1024),
+                                        (SELF_TEST_MANIFEST, SELF_TEST_MANIFEST_SHA256, 4096)):
+        path = app / relative
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"RxProbe app is missing its regular embedded self-test resource: {relative}")
+        size = path.stat().st_size
+        if size > maximum:
+            raise ValueError(f"embedded plaintext self-test resource exceeds its size bound: {relative}")
+        actual = digest(path.read_bytes())
+        if actual != expected:
+            raise ValueError(f"embedded plaintext self-test resource has an unexpected SHA-256: {relative}")
+        results[relative] = {"bytes": size, "sha256": actual}
+    lines = (app / SELF_TEST_MANIFEST).read_text(encoding="ascii").splitlines()
+    if len(lines) != 6 or lines[0] != "recompilex-plaintext-cnt-self-test-v1" or lines[1] != f"source {SELF_TEST_FIXTURE_SHA256}":
+        raise ValueError("embedded plaintext self-test manifest does not bind the expected fixture")
+    return results
+
+
 def verify_artifacts(app_path, ipa_path, zip_path, source_revision, xcode_version, xcode_build, sdk_version):
     app = Path(app_path)
     ipa = Path(ipa_path)
@@ -250,9 +275,10 @@ def verify_artifacts(app_path, ipa_path, zip_path, source_revision, xcode_versio
     if not re.fullmatch(r"\d+(?:\.\d+){1,2}", sdk_version):
         raise ValueError("iPhoneOS SDK version must be present and well formed")
     required_app_files = (app / "Info.plist", app / "RxProbe", app / "Frameworks/RxReference.framework/RxReference",
-                          app / "Frameworks/RxReference.framework/Info.plist")
+                          app / "Frameworks/RxReference.framework/Info.plist", app / SELF_TEST_FIXTURE,
+                          app / SELF_TEST_MANIFEST)
     if not all(path.is_file() and not path.is_symlink() for path in required_app_files):
-        raise ValueError("built RxProbe app or required RxReference framework files are missing")
+        raise ValueError("built RxProbe app, embedded self-test resources, or required RxReference framework files are missing")
     app_info_bytes = (app / "Info.plist").read_bytes()
     app_info = plistlib.loads(app_info_bytes)
     if not isinstance(app_info, dict):
@@ -305,6 +331,7 @@ def verify_artifacts(app_path, ipa_path, zip_path, source_revision, xcode_versio
             framework_info.get("CFBundlePackageType") != "FMWK" or
             framework_info.get("CFBundleIdentifier") != "com.recompilex.RxProbe.RxReference"):
         raise ValueError("RxReference framework bundle metadata is incompatible")
+    self_test_resources = verify_plaintext_self_test_resources(app)
     player_update = verify_player_update(app / "PlayerUpdate.zip", expected_sdk)
     embedded_frameworks = set()
     for path in app.rglob("*.framework"):
@@ -398,6 +425,7 @@ def verify_artifacts(app_path, ipa_path, zip_path, source_revision, xcode_versio
         "bundle": {"identifier": app_info["CFBundleIdentifier"], "executable": app_info["CFBundleExecutable"],
                    "main": {**main_metadata, "bytes": len(main_image), "sha256": digest(main_image)},
                    "reference": {**reference_metadata, "bytes": len(reference_image), "sha256": digest(reference_image)},
+                   "plaintextSelfTest": self_test_resources,
                    "playerUpdate": player_update,
                    "files": app_manifest},
         "ipa": {"filename": ipa.name, "bytes": len(ipa_bytes), "sha256": digest(ipa_bytes), "members": len(ipa_infos)},
