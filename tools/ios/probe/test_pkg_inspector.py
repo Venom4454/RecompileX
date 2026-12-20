@@ -152,6 +152,16 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertEqual(result["contentId"], CONTENT_ID)
         self.assertEqual(result["version"], "01.02")
         self.assertEqual(result["contentClass"], "base-game")
+        self.assertEqual(result["declaredEntryCount"], 2)
+        self.assertEqual(result["parsedEntryCount"], 2)
+        self.assertIsNone(result["entryDiagnostic"])
+
+    def test_valid_names_table_record_is_outside_the_entry_table(self):
+        write_pkg(self.source)
+        result = self.inspect()
+        self.assertEqual(result["metadata"], "accessible")
+        self.assertEqual(result["declaredEntryCount"], result["parsedEntryCount"])
+        self.assertEqual(result["entries"], 2)
 
     def test_inspects_metadata_only_container(self):
         self.source.write_bytes(build_cnt())
@@ -216,7 +226,10 @@ class PkgInspectorTests(unittest.TestCase):
         truncated[0x18:0x1C] = be32(0x5A0)
         truncated[0x40:0x40 + len(CONTENT_ID)] = CONTENT_ID.encode("ascii")
         self.source.write_bytes(truncated)
-        self.assertEqual(self.inspect()["state"], "incomplete")
+        info = self.inspect()
+        self.assertEqual(info["state"], "incomplete")
+        self.assertEqual(info["declaredEntryCount"], 1)
+        self.assertEqual(info["parsedEntryCount"], 0)
 
     def test_declared_payload_out_of_bounds_and_overflow_are_rejected(self):
         header = bytearray(0x10000)
@@ -238,8 +251,21 @@ class PkgInspectorTests(unittest.TestCase):
         container = bytearray(build_cnt())
         table = 0x5A0
         container[table + 0x20 + 16:table + 0x20 + 20] = be32(table)
+        container[0x20:0x28] = be64(table)
+        container[0x28:0x30] = be64(len(container) - table)
+        write_pkg(self.source, cnt=container)
+        info = self.inspect()
+        self.assertEqual(info["state"], "unsupported")
+        self.assertEqual(info["metadata"], "unsupported")
+        self.assertIn("record-specific structural overlap semantics are not established", info["diagnostic"])
+        self.assertEqual(info["entryDiagnostic"]["rule"],
+                         "entry data range intersects the CNT entry table; record-specific structural overlap semantics are not established")
         self.source.write_bytes(container)
-        self.assertEqual(self.inspect()["state"], "malformed")
+        metadata_only = self.inspect()
+        self.assertEqual(metadata_only["format"], "PS5 CNT metadata container")
+        self.assertEqual(metadata_only["state"], "unsupported")
+        self.assertEqual(metadata_only["titleId"], TITLE_ID)
+        self.assertEqual(metadata_only["contentId"], CONTENT_ID)
         write_pkg(self.source, pfs_size=0x1100)
         self.assertEqual(self.inspect()["state"], "malformed")
         write_lih(self.source, build_cnt())
@@ -258,6 +284,87 @@ class PkgInspectorTests(unittest.TestCase):
             package.write(le64(0x1000))
             package.write(le64(0x100))
         self.assertEqual(self.inspect()["state"], "malformed")
+
+    def test_detailed_cnt_overlap_diagnostic_keeps_prior_metadata_and_counts(self):
+        files = {f"assets/{index}.bin": bytes([index]) for index in range(4)}
+        container = bytearray(build_cnt(files=files))
+        table = 0x5A0
+        failing_index = 4
+        record = table + failing_index * 0x20
+        container[record + 8:record + 12] = be32(0x1234)
+        container[record + 12:record + 16] = be32(0x5678)
+        container[record + 16:record + 20] = be32(table)
+        container[0x20:0x28] = be64(table)
+        container[0x28:0x30] = be64(len(container) - table)
+        write_pkg(self.source, cnt=container)
+        info = self.inspect()
+        self.assertEqual(info["format"], "PS5 finalized PKG")
+        self.assertEqual(info["state"], "unsupported")
+        self.assertEqual(info["titleId"], TITLE_ID)
+        self.assertEqual(info["contentId"], CONTENT_ID)
+        self.assertEqual(info["contentClass"], "base-game")
+        self.assertEqual(info["version"], "")
+        self.assertEqual(info["declaredEntryCount"], 5)
+        self.assertEqual(info["parsedEntryCount"], 4)
+        self.assertEqual(info["entries"], 4)
+        detail = info["entryDiagnostic"]
+        self.assertEqual(detail["declaredCount"], 5)
+        self.assertEqual(detail["parsedCount"], 4)
+        self.assertEqual(detail["index"], failing_index)
+        self.assertEqual(detail["id"], 0x1004)
+        self.assertEqual(detail["flags1"], 0x1234)
+        self.assertEqual(detail["flags2"], 0x5678)
+        self.assertEqual(detail["entryOffset"], table)
+        self.assertEqual(detail["cntOffset"], 0x11000)
+        self.assertEqual(detail["tableStart"], 0x11000 + table)
+        self.assertGreater(detail["tableEnd"], detail["tableStart"])
+        self.assertEqual(detail["absoluteStart"], 0x11000 + table)
+        self.assertIn("declared_body=[0x", info["diagnostic"])
+        self.assertIn("declared_entries=5", info["diagnostic"])
+        self.assertIn("successfully_parsed_entries=4", info["diagnostic"])
+        self.assertIn("failing_index_0_based=4", info["diagnostic"])
+        self.assertIn("entry_id=0x1004", info["diagnostic"])
+        self.assertIn("flags1=0x1234", info["diagnostic"])
+        self.assertIn("flags2=0x5678", info["diagnostic"])
+        self.assertIn("structural semantics", info["diagnostic"])
+
+    def test_cnt_entry_offset_must_be_relative_to_cnt_base(self):
+        container = bytearray(build_cnt())
+        table = 0x5A0
+        original = int.from_bytes(container[table + 0x20 + 16:table + 0x20 + 20], "big")
+        container[table + 0x20 + 16:table + 0x20 + 20] = be32(0x11000 + original)
+        write_pkg(self.source, cnt=container)
+        info = self.inspect()
+        self.assertEqual(info["state"], "incomplete")
+        self.assertEqual(info["declaredEntryCount"], 2)
+        self.assertEqual(info["parsedEntryCount"], 1)
+        self.assertEqual(info["entryDiagnostic"]["index"], 1)
+        self.assertIn("extends beyond the selected package file", info["diagnostic"])
+
+    def test_invalid_name_table_range_reports_the_failing_structural_record(self):
+        container = bytearray(build_cnt())
+        table = 0x5A0
+        container[table + 16:table + 20] = be32(len(container) + 0x1000)
+        write_pkg(self.source, cnt=container)
+        info = self.inspect()
+        self.assertEqual(info["state"], "incomplete")
+        self.assertEqual(info["entryDiagnostic"]["index"], 0)
+        self.assertEqual(info["entryDiagnostic"]["id"], 0x0200)
+        self.assertIn("CNT entry-name table", info["entryDiagnostic"]["classification"])
+        self.assertIn("computed entry range extends beyond", info["entryDiagnostic"]["rule"])
+
+    def test_overlapping_metadata_payload_records_remain_malformed(self):
+        container = bytearray(build_cnt(files={"a.bin": b"1234", "b.bin": b"56"}))
+        table = 0x5A0
+        first_offset = int.from_bytes(container[table + 0x20 + 16:table + 0x20 + 20], "big")
+        container[table + 2 * 0x20 + 16:table + 2 * 0x20 + 20] = be32(first_offset + 1)
+        write_pkg(self.source, cnt=container)
+        info = self.inspect()
+        self.assertEqual(info["state"], "malformed")
+        self.assertEqual(info["parsedEntryCount"], 3)
+        self.assertEqual(info["entryDiagnostic"]["index"], 2)
+        self.assertEqual(info["entryDiagnostic"]["id"], 0x1002)
+        self.assertIn("must not overlap one another", info["entryDiagnostic"]["rule"])
 
     def test_patch_segment_overflow_and_truncation_are_distinguished(self):
         header = bytearray(80)

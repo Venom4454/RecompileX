@@ -289,14 +289,15 @@ static std::atomic_bool inspectionCancelled{false};
                         NSString* version = [NSString stringWithUTF8String:result.version.c_str()] ?: @"unavailable";
                         NSString* diagnostic = [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic";
                         const auto bytes = static_cast<unsigned long long>(result.fileBytes);
-                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Metadata: %@. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %lu. %@. Metadata inspection does not establish payload conversion readiness.",
+                        summary = [NSString stringWithFormat:@"Package: %@ (%llu bytes). State: %@. Metadata: %@. Payload: %@. Signature mode: 0x%02x. Content: %@. Title ID: %@. Content ID: %@. Version: %@. Entries: %u declared, %u successfully parsed. %@. Metadata inspection does not establish payload conversion readiness.",
                             [NSString stringWithUTF8String:RxPkg::FormatName(result.format).c_str()], bytes,
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.state).c_str()],
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.metadata).c_str()],
                             [NSString stringWithUTF8String:RxPkg::AccessName(result.payload).c_str()], result.signatureMode,
                             [NSString stringWithUTF8String:RxPkg::ContentClassName(result.contentClass).c_str()],
                             titleId.length ? titleId : @"unavailable", contentId.length ? contentId : @"unavailable",
-                            version.length ? version : @"unavailable", static_cast<unsigned long>(result.entries.size()), diagnostic];
+                            version.length ? version : @"unavailable", static_cast<unsigned int>(result.declaredEntryCount),
+                            static_cast<unsigned int>(result.parsedEntryCount), diagnostic];
                     } catch (const std::exception& error) {
                         NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown inspection error";
                         summary = [@"Package inspection stopped: " stringByAppendingString:message];

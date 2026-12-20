@@ -28,7 +28,26 @@ void Print(const RxPkg::Inspection& value) {
               << ",\"contentClass\":" << Quote(RxPkg::ContentClassName(value.contentClass)) << ",\"signatureMode\":" << static_cast<unsigned>(value.signatureMode)
               << ",\"titleId\":" << Quote(value.titleId)
               << ",\"contentId\":" << Quote(value.contentId) << ",\"version\":" << Quote(value.version)
-              << ",\"entries\":" << value.entries.size() << ",\"diagnostic\":" << Quote(value.diagnostic) << "}\n";
+              << ",\"entries\":" << value.entries.size()
+              << ",\"declaredEntryCount\":" << value.declaredEntryCount
+              << ",\"parsedEntryCount\":" << value.parsedEntryCount
+              << ",\"entryDiagnostic\":";
+    if (!value.entryDiagnostic.present) {
+        std::cout << "null";
+    } else {
+        const auto& entry = value.entryDiagnostic;
+        std::cout << "{\"declaredCount\":" << entry.declaredCount << ",\"parsedCount\":" << entry.parsedCount
+                  << ",\"index\":" << entry.index << ",\"id\":" << entry.id
+                  << ",\"nameOffset\":" << entry.nameOffset << ",\"flags1\":" << entry.flags1 << ",\"flags2\":" << entry.flags2
+                  << ",\"cntOffset\":" << entry.cntOffset << ",\"tableStart\":" << entry.tableStart << ",\"tableEnd\":" << entry.tableEnd
+                  << ",\"entryOffset\":" << entry.entryOffset << ",\"entrySize\":" << entry.entrySize
+                  << ",\"storedSize\":" << entry.storedSize << ",\"absoluteRangeValid\":" << (entry.absoluteRangeValid ? "true" : "false")
+                  << ",\"absoluteStart\":" << entry.absoluteStart << ",\"absoluteEnd\":" << entry.absoluteEnd
+                  << ",\"bodyDeclared\":" << (entry.bodyDeclared ? "true" : "false")
+                  << ",\"bodyStart\":" << entry.bodyStart << ",\"bodyEnd\":" << entry.bodyEnd
+                  << ",\"classification\":" << Quote(entry.classification) << ",\"rule\":" << Quote(entry.rule) << "}";
+    }
+    std::cout << ",\"diagnostic\":" << Quote(value.diagnostic) << "}\n";
 }
 
 std::size_t OpenDescriptorCount() {

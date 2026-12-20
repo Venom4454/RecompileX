@@ -1,10 +1,11 @@
 # RecompileX development status
 
-**2026-12-20 · Phase E final pre-build hardening host-validated · Dreaming Sarah gameplay remains physically validated; no PKG or iOS build claim**
+**Phase E CNT diagnostics updated after user-reported physical PKG inspection · no Apple build or payload-access claim**
 
 ## Current development objectives
 
-- **Current P0 — Phase E PS5 package inspection and limited plaintext metadata extraction (final local pre-build hardening).** Inspection uses content signatures and checked 64-bit FIH/LIH/CNT ranges; declared LIH segments are checked against the outer header, one another, PFS and the parsed CNT extent. It distinguishes reviewed PS4 types and common archive signatures from unknown, incomplete, malformed and unsupported inputs, and reports metadata and payload independently. PFS and full-game extraction remain unsupported. `PackageSource::State` now owns its descriptor through RAII, so constructor exceptions, destruction and repeated move assignment close each descriptor; the host regression counts descriptors for moves and failed construction. Source identity is rechecked through the retained descriptor. Extraction revalidates source, parent and staging identities immediately before atomic no-replace promotion; cancellation is checked during directory syncing, and staging cleanup leaves a replaced unrelated directory intact. A parent `fsync` error after rename is reported explicitly as published with durability unconfirmed; pre-rename errors remain unpublished failures. Output-tree synchronization rejects symlinks and non-regular entries. `ValidateGameDirectory` now performs a 64 KiB bounded SELF/x86-64 ELF header scan with no whole-file allocation; “candidate” means header candidate only. Full `UnwrapSelf` segment validation remains in the existing conversion route, and `SelfUnwrap.cpp` is compiled only into `rx_convert`, not the no-toolchain package-inspection target. Above the 512 MiB scan ceiling validation says “not checked” and leaves the authoritative conversion path to decide. `UnwrapSelf` still buffers the complete executable and may hold zero-fill, temporary segment and output vectors; its actual conversion peak is size-dependent and is not bounded by the directory preflight. The existing `7. Convert Game` route is unchanged. RxProbe reports inspection duration and system-reported process-available memory before/after, with coordinated Files reads, balanced security scope and serialized/cancellable operations. The dedicated suite passes 40 cases; GCC strict conversion warnings pass; ASan/UBSan passes the 40 cases with LeakSanitizer disabled because its runtime fails under this task’s ptrace environment. The complete host suite passes 242 cases with 12 existing skips. Apple SDK compilation/linking, `renameatx_np(RENAME_EXCL)`, directory `fsync` semantics, `os_proc_available_memory` on the device, iOS provider behavior and physical PKG access are unverified because this workspace has no Xcode/iOS SDK. The smallest next target, after independent review and explicit authorization, is Codemagic `rxprobe-unsigned-ipa` (CMake iOS/arm64, iOS 18.0, Xcode 26.6, no `RX_LLVM_IOS_PREFIX`); the 120-minute toolchain build is unnecessary. No provider run is approved. PRAGMATA details (`PPSA02530`, ~33 GB main, ~1.1 MB DLC and reported output folder) remain user-provided but unverified. No decryption, key handling or DRM circumvention was added. Touch controls remain deferred.
+- **Current P0 — Phase E PS5 package inspection and bounded plaintext metadata extraction.** The parser recognizes FIH/LIH/CNT from bytes, checks 64-bit ranges, and reports metadata and payload independently. It does not parse PFS or claim full-game extraction. CNT offsets are interpreted relative to the CNT base; overlapping entry-table data remains rejected. Since reviewed public readers do not establish whether structural records may legally overlap that table, the affected condition is now unsupported/indeterminate, not asserted malformed. Failure output carries declared and successfully parsed counts, record index/ID/flags, CNT/table/body ranges, computed absolute range, structural classification and the failed rule. The existing metadata and title fields survive a later entry failure. `PackageSource` RAII, source identity, bounded reads, cancellation, coordinated Files access, security scope, serialization, safe transaction publication and the unchanged `7. Convert Game` route remain intact. `PkgInspector.cpp` stays in always-built `probe_image`; full-toolchain `rx_convert` and `RxPlayerUpdate` remain enabled through `RX_LLVM_IOS_PREFIX`. Five focused parser regressions were added; strict GCC conversion warnings pass, the 45-case PKG suite passes under GCC and ASan/UBSan (LeakSanitizer disabled), and the full host suite passes 247 tests with 12 existing skips. Physical retesting is required; no iOS compilation or full PKG extraction is claimed.
+- **Physical PKG inspection report (user-provided; date not supplied).** The iPhone opened both selected local files without copying and recognized them as PS5 finalized PKGs. The base `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` was 33,905,156,566 bytes; state and metadata were reported malformed, payload unavailable, signature mode `0x00`, class base-game, Title ID `PPSA02530`, Content ID `UP0102-PPSA02530_00-PRAGMATA00000000`, version unavailable, and 4 entries reported in 0.02 s. Available process memory was 8,573,778,080 bytes before and 8,571,746,464 after; these are point readings, not peak usage. The PRAGMATA DLC (filename not supplied) was 1,124,227 bytes and had the same state, metadata, payload, signature, Title ID and elapsed time; class DLC and Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX`; version unavailable; 4 entries reported. Its available memory readings were 8,574,073,040 before and 8,571,631,800 after. Both emitted “metadata entry overlaps its entry table.” The prior UI counted entries accepted before failure, so the declared CNT entry count is unknown from those reports. Identical failure after four accepted entries across a roughly 30,159× size difference raises a shared parser-semantics hypothesis but does not prove either package is valid or identify the offending record. Neither package reached complete metadata, version or payload access; no extraction, conversion or PRAGMATA gameplay was tested.
 - **Format research and licensing decision.** Inspected Packwright at commit `216d0b18968a1642db8bad326b2da3666bda6455` (`PkgPackage.cs`, `Ps5PkgReader.cs`, `Ps5PkgModels.cs`, `LibraryItem.cs`, and `LICENSE`): GPL-3.0; its package reader depends on LibProsperoPkg and .NET 10, so no source or dependency was reused. Inspected LibProsperoPKG `README.md` and `LICENSE` at `748eabf1b7d17819528cabf367d8e27109d8fce3`: GPL-3.0-or-later; no source/dependency reused. Inspected pkg-viewer `README.md`, `pkgviewer.py` and MIT `LICENSE` at `a52cd3e3cb00fbfb284044112a5a2ce41217d1ca`; it reports PS5 files as view-only and its Python/Tk/Pillow runtime is not used. The independent C++ parser uses published FIH/LIH/CNT layout facts and PS4 `ContentType` facts from `maxton/LibOrbisPkg`'s `PS4PKG.bt` (GPL-3.0-family project) without copying code. RecompileX remains GPL-2.0-only and adds no runtime dependency.
 
 The remaining dated entries preserve what was known at each milestone. Their
@@ -244,13 +245,15 @@ Xcode or iPhoneOS SDK. Actual generated Xcode output, Apple `ditto` behavior,
 provider artifact layout, iOS compilation/linking and LiveContainer execution
 remain unverified.
 
-The smallest next platform check is still the manual **RxProbe unsigned IPA**
-target, capped at 30 minutes; no successful end-to-end duration is measured.
-No remote build has been authorized or started in this turn. After
-independent review and explicit authorization, prioritize that Apple-target
-validation, then the Phase A fresh challenge export, LiveContainer signing and
-native execution. The user reports a 250-minute monthly Codemagic allowance;
-no game files, private logs or credentials may enter provider artifacts.
+The next integrated platform check must be the manual Codemagic
+**`rxprobe-toolchain-ipa`** target, capped at 120 minutes. The user specifically
+requires this full app so PKG inspection extends the accepted converter,
+player-update path and on-device LLVM/Clang/LLD toolchain. The 30-minute
+`rxprobe-unsigned-ipa` target omits accepted integration and is not suitable
+for subsequent integrated development. Independent review and the user's
+manual dispatch are still required; no build was authorized or started here.
+The user's 250-minute monthly Codemagic allowance is conserved. No game files,
+private logs or credentials may enter provider artifacts.
 
 ### First gameplay and official branding milestone
 
@@ -399,8 +402,10 @@ checks and Dreaming Sarah conversion from a local game folder. Earlier
 roadmap notes below this section were written before those milestones; they
 are not current work instructions. The present P0 is Phase E: safely inspect
 original PS5 packages and determine whether a supported plaintext payload
-format can feed the already-working on-device converter. No actual PKG is
-available, and the reported PRAGMATA structure remains unverified.
+format can feed the already-working on-device converter. The user has now
+opened the original PRAGMATA base and DLC locally on iPhone; each is recognized
+as finalized PS5 PKG but both stop at an unresolved CNT table-overlap rule.
+The structures, full metadata and payload accessibility remain unverified.
 
 | Pipeline element | Established implementation | Remaining package-ingestion work |
 | --- | --- | --- |
@@ -420,9 +425,10 @@ metadata entries, with bounded reads and transactional publication. Future
 resumable full-payload work needs a cryptographic source fingerprint and
 per-output revalidation. This workspace has GCC but no CMake, Clang, Xcode or
 Apple SDK, so the generated Xcode target and iOS-specific coordination calls
-remain uncompiled here. The next platform check must be the smallest manual
-RxProbe build containing the updated inspector and `Main.mm`, after
-independent review and explicit user authorization; no build has been started.
+remain uncompiled here. The next integrated platform check must use the full Codemagic
+`rxprobe-toolchain-ipa` workflow after independent review and the user's manual
+dispatch; it must preserve the accepted converter, update, toolchain and player
+features alongside the inspector. No build has been started.
 
 ### Vulkan instance negotiation and physical validation
 

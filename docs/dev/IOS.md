@@ -501,74 +501,45 @@ encryption; PFS remains unsupported because its payload layout and
 accessibility are unverified. CNT entry encryption flags are reported as
 protected only for the entries they mark. It adds no key handling, DRM bypass,
 Python or .NET runtime.
-User-reported PRAGMATA details (`PPSA02530`, a roughly 33 GB main package, a
-roughly 1.1 MB DLC and folder name
-`UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200`) are research leads only.
-No package was supplied or inspected, and no extraction or compatibility
-claim is made for PRAGMATA.
+The user has physically inspected the original PRAGMATA base (`PPSA02530`,
+33,905,156,566 bytes) and DLC (1,124,227 bytes). See the table below for their
+exact content IDs and observed states. Their common CNT entry-table failure is
+still under investigation; no complete metadata, payload extraction, direct
+conversion or PRAGMATA gameplay is validated.
 
-### First physical PKG inspection
+### Physical PKG inspection and required retest
 
-The smallest sufficient target for this check is the manual `rxprobe-unsigned-ipa`
-workflow: CMake iOS ARM64, iOS 18.0, Xcode 26.6, with no
-`RX_LLVM_IOS_PREFIX`. It compiles `PkgInspector.cpp` into `probe_image`, links
-the RxProbe app and embedded `RxReference`, and does not build LLVM/clang/lld
-or the `RXPROBE_CONVERT` integration. `SelfUnwrap.cpp` is now compiled only
-into `rx_convert`, where full conversion calls it; the metadata-inspection
-target no longer compiles or invokes the full-image unwrapping path. The
-120-minute on-device-toolchain
-workflow is unnecessary for package inspection.
+The user has now tested the native inspector on an iPhone with two local PRAGMATA packages. Both files opened without copying, were recognized as finalized PS5 PKGs, and produced base-game/DLC classification, title ID `PPSA02530` and different content IDs in about 0.02 s. Both stopped at the same CNT rule, so the parser correction below must be tested against both inputs before this issue is marked resolved.
 
-The source audit found the expected Apple calls: `renameatx_np` with
-`RENAME_EXCL` is included only under `__APPLE__`, directory/file synchronization
-uses POSIX `fsync`, and the Objective-C++ inspection block holds a weak
-controller reference for the later main-queue UI update. Coordinated reads use
-`NSFileCoordinator`; security-scoped access is stopped on both completion and
-error paths. Inspection has an atomic single-operation guard and cancellation
-checkpoints. `os_proc_available_memory` is used to record the system's
-process-available memory before and after inspection and requires no separate
-framework beyond the system runtime. These calls target iOS 18, but this Linux
-workspace has no Apple SDK, so generated Xcode settings, API declarations,
-ARC/block behavior, `renameatx_np(RENAME_EXCL)` runtime availability and APFS
-directory-`fsync` behavior still require the one Apple-targeted validation.
-If the post-rename parent `fsync` fails, the API reports that publication
-already occurred and its durability is unconfirmed; failures before rename
-leave no published destination.
+| Input | Size | Reported classification and metadata | Prior result |
+| --- | ---: | --- | --- |
+| `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200.pkg` | 33,905,156,566 bytes | base-game; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRAGMATA00000000` | finalized PS5 PKG; malformed state and metadata; payload unavailable; signature mode `0x00`; version unavailable; 4 entries reported; 0.02 s |
+| PRAGMATA DLC (filename not supplied) | 1,124,227 bytes | DLC; Title ID `PPSA02530`; Content ID `UP0102-PPSA02530_00-PRGMATADLCDUPLEX` | finalized PS5 PKG; malformed state and metadata; payload unavailable; signature mode `0x00`; version unavailable; 4 entries reported; 0.02 s |
 
-The next device check is inspection only. It does not test extraction or game
-conversion. After independent review and explicit user authorization, build
-the target above and import its matching LiveContainer ZIP, then keep
-the following user-owned inputs in **On My iPhone**: the original approximately
-33 GB PRAGMATA main PKG, its approximately 1.1 MB DLC PKG, and an ordinary ZIP
-or unsupported local file. Turn on Airplane Mode before inspection and keep
-the selected files local; a cloud-backed Files provider may perform its own
-network activity.
+The first memory values were 8,573,778,080 and 8,574,073,040 bytes available to the process before inspection; the after values were 8,571,746,464 and 8,571,631,800 bytes. These are point samples, not peak-memory measurements. The old UI's “4 entries” counted records accepted before failure; it did not expose the declared CNT record count. The size difference is about 30,159×, while the observed parser failure is identical. That supports a shared parser-semantics hypothesis but does not prove either package is valid or establish the failing record.
 
-For each file, use **Inspect PS5 PKG** and record the format, overall state,
-metadata state, payload state, content class, Title ID, Content ID, version,
-elapsed seconds and system-reported memory available to RxProbe before and
-after inspection. The app reports elapsed time and memory in the result. Do
-not assume either PKG is readable or that a title/content field will be
-present. The ordinary archive should be identified as an ordinary archive or
-unsupported input, never as a PS5 game. Inspection does not extract any entry.
+The reviewed Packwright reader treats CNT entry offsets as relative to the CNT base and identifies record `0x0200` as the entry-name table. It does not prove that records may overlap the entry table, and it is an implementation rather than a normative format specification. The parser keeps all table, header, body and file bounds checks. Where a record intersects the table, the result is now **unsupported/indeterminate**, not asserted corrupt; no overlapping bytes are read or extracted. Other confirmed range failures remain malformed or incomplete. Output now distinguishes declared and successfully parsed counts and includes failing index, entry ID, both flags, name offset, record class, CNT base, table range, declared body range, CNT-relative offset/size, computed absolute range and the exact rule. Previously established title/content/classification fields are retained after an entry failure. No actual package has been used to validate this new diagnostic yet.
 
-For cancellation, select the main PKG and tap **Inspect PS5 PKG** again while
-the progress is still active. The operation checks cancellation at bounded
-read checkpoints and may finish before the second tap; record cancellation as
-not observed if so, rather than treating a completed inspection as a failure.
-Do not rename, overwrite or delete the original packages. Save the on-screen
-diagnostic text and measurements locally for the next review; do not upload
-packages or private device logs.
+The CMake source audit found `PkgInspector.cpp` in `probe_image`, which is always linked into RxProbe. `Inspect PS5 PKG` remains in the app. The full-toolchain target sets `RX_LLVM_IOS_PREFIX`, includes the existing native conversion target and `RxPlayerUpdate`; `Main.mm` still contains **7. Convert Game** and **8. Update RecompileX**. Thus the user-required next integrated build is Codemagic **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”), not the unsigned-only workflow. That workflow also retains the native LLVM/Clang/LLD build, conversion cache, library/player update packaging and prior app controls. This was a source/configuration audit only: no Apple SDK build or workflow run occurred, and this task does not authorize one.
+
+The Apple-specific transaction and UI integration remains unverified here because this workspace has no Xcode or iOS SDK. Source uses `renameatx_np(RENAME_EXCL)` only under `__APPLE__`, POSIX `fsync`, `NSFileCoordinator`, balanced security-scoped access, weak controller capture for main-queue UI updates, one active inspection guard and cancellation checkpoints. `os_proc_available_memory` records before/after available-to-process readings but is not a peak sampler. A subsequent user-dispatched `rxprobe-toolchain-ipa` build and physical test are needed to validate Apple compilation and integration, and successful package metadata parsing still does not establish payload accessibility or conversion readiness.
+
+#### Physical retest procedure
+
+After independent review, the user should manually run the standard `rxprobe-toolchain-ipa` workflow and install/import its matching LiveContainer ZIP. Keep the original base, DLC and an ordinary ZIP/unsupported input in **On My iPhone**. Turn on Airplane Mode. Use **Inspect PS5 PKG** on each file and save the full Copy/Export report. For both PRAGMATA packages, record format, state, metadata and payload state, content class, title/content IDs, version, declared entry count, successfully parsed entry count, failing entry details/ranges, elapsed time and available process-memory samples. The updated report should make the exact CNT entry-table condition reviewable. Do not infer complete metadata success from title/content IDs if later parsing still fails. Inspect the ordinary file to confirm it is not treated as a PS5 package. Request cancellation where practical; if the fast inspection finishes before the second tap, record cancellation as not observed. Do not extract, overwrite, rename, upload or copy the packages. This is an inspection test only, not extraction, direct conversion or PRAGMATA gameplay validation.
 
 ### Format sources and licenses
 
 The implementation is independent C++ and does not copy project code.
-Packwright's `PkgPackage.cs`, `Ps5PkgReader.cs`, `Ps5PkgModels.cs` and
-`LibraryItem.cs` at commit
+Packwright's `PkgPackage.cs`, `PkgContainerCheck.cs`, `Ps5PkgReader.cs`,
+`Ps5PkgModels.cs` and `LibraryItem.cs` at commit
 [`216d0b18968a1642db8bad326b2da3666bda6455`](https://github.com/itsmemac/Packwright/tree/216d0b18968a1642db8bad326b2da3666bda6455)
-were reviewed for FIH/LIH/CNT layout and public content classification. The
-project is GPL-3.0 and its package reader depends on LibProsperoPkg; neither
-its implementation nor dependency was reused. LibProsperoPKG's README and
+were reviewed for FIH/LIH/CNT layout and public content classification. In
+particular, `PkgPackage.cs` adds the parsed entry offset to the CNT base and
+uses record ID `0x0200` for the entry-name table. That reader is not a normative
+format specification and does not establish that entry data can overlap the
+record table. The project is GPL-3.0 and its package reader depends on
+LibProsperoPkg; neither its implementation nor dependency was reused. LibProsperoPKG's README and
 license at commit
 [`748eabf1b7d17819528cabf367d8e27109d8fce3`](https://github.com/SvenGDK/LibProsperoPKG/tree/748eabf1b7d17819528cabf367d8e27109d8fce3)
 were reviewed; it is GPL-3.0-or-later and was not reused. PKG Viewer was
@@ -589,14 +560,16 @@ cleanup. PackageSource move assignment and constructor-failure tests check
 descriptor cleanup. SELF fixtures exercise invalid, truncated,
 unsupported-machine and title-mismatched game inputs; a sparse large-file case
 checks that preliminary validation does not allocate the executable and that
-the 512 MiB ceiling is reported as “not checked.” The dedicated suite passes
-40 cases with strict GCC warnings; the full applicable host suite passes 242
-cases with the existing 12 skips. ASan/UBSan passes all 40 PKG cases with
-LeakSanitizer disabled because this environment's ptrace setup makes its leak
-runtime fail before normal test execution. Descriptor-count regressions still
-run under the sanitizers. Linux tests do not establish Apple compilation,
-Darwin directory-fsync behavior, iOS file-provider behavior, retail package
-access or physical PRAGMATA compatibility.
+the 512 MiB ceiling is reported as “not checked.” Five new parser regressions
+cover table-overlap diagnostics, prior metadata retention, CNT-relative offsets,
+truncated table counts, invalid names-table ranges and continued rejection of
+entry-to-entry overlaps. The dedicated suite passes 45 cases with strict GCC
+warnings; the full applicable host suite passes 247 cases with the existing 12
+skips. ASan/UBSan passes all 45 PKG cases with LeakSanitizer disabled; Clang is
+not installed in this workspace. Descriptor-count and publication-race
+regressions run under the sanitizers. Linux tests do not establish Apple
+compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
+retail package access or physical PRAGMATA compatibility.
 
 On Linux, `convert_host` converted Dreaming Sarah's original `eboot.bin`
 against the RxPlayer base IPA in one process in 3,955 s with two jobs:
@@ -841,9 +814,11 @@ manual RxProbe validation after independent review and explicit authorization.
 
 The previous successful RxProbe build's direct IPA download caused Safari on
 iPhone to invoke the installer. Both Codemagic workflows use the shared
-player/IPA packaging helpers. A user can start **RxProbe unsigned IPA**
-(`rxprobe-unsigned-ipa`) from the Codemagic RecompileX app by clicking **Start
-new build**, selecting branch **main**, and starting the workflow. Download
+player/IPA packaging helpers. For any future integrated RecompileX development build, use **RxProbe with
+on-device toolchain** (`rxprobe-toolchain-ipa`) from the Codemagic RecompileX
+app, branch **main**, after independent review and the user's manual dispatch.
+This full target is required to keep the accepted converter and update actions
+alongside the PKG inspector; do not substitute `rxprobe-unsigned-ipa`. Download
 `RxProbe-unsigned.zip` on iPhone and extract the enclosed IPA;
 `RxProbe-unsigned.ipa` and `RxProbe-unsigned-manifest.json` are separate
 artifacts. The **RecompileX iOS libraries**

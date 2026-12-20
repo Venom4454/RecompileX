@@ -24,6 +24,31 @@ struct PackageEntry {
     bool encrypted = false;
 };
 
+struct ContainerEntryDiagnostic {
+    bool present = false;
+    bool bodyDeclared = false;
+    bool absoluteRangeValid = false;
+    std::uint32_t declaredCount = 0;
+    std::uint32_t parsedCount = 0;
+    std::uint32_t index = 0;
+    std::uint32_t id = 0;
+    std::uint32_t nameOffset = 0;
+    std::uint32_t flags1 = 0;
+    std::uint32_t flags2 = 0;
+    std::uint64_t cntOffset = 0;
+    std::uint64_t tableStart = 0;
+    std::uint64_t tableEnd = 0;
+    std::uint64_t entryOffset = 0;
+    std::uint64_t entrySize = 0;
+    std::uint64_t storedSize = 0;
+    std::uint64_t absoluteStart = 0;
+    std::uint64_t absoluteEnd = 0;
+    std::uint64_t bodyStart = 0;
+    std::uint64_t bodyEnd = 0;
+    std::string classification;
+    std::string rule;
+};
+
 struct Inspection {
     PackageFormat format = PackageFormat::Unknown;
     AccessState state = AccessState::Unsupported;
@@ -38,10 +63,13 @@ struct Inspection {
     std::uint32_t contentFlags = 0;
     std::uint8_t signatureMode = 0;
     std::uint16_t formatVersion = 0;
+    std::uint32_t declaredEntryCount = 0;
+    std::uint32_t parsedEntryCount = 0;
     std::string titleId;
     std::string contentId;
     std::string version;
     std::string diagnostic;
+    ContainerEntryDiagnostic entryDiagnostic;
     std::vector<PackageEntry> entries;
 };
 

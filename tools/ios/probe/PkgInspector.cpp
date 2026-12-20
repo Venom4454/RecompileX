@@ -7,9 +7,11 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <sstream>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -83,6 +85,53 @@ class CancelledInput final : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+class IndeterminateContainerSemantics final : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+std::string HexValue(std::uint64_t value) {
+    std::ostringstream output;
+    output << "0x" << std::uppercase << std::hex << value;
+    return output.str();
+}
+
+std::string ContainerRecordClass(std::uint32_t id) {
+    if (id == 0x0200) return "CNT entry-name table (record ID 0x0200)";
+    if (id == 0x0001 || id == 0x0010 || id == 0x0020 || id == 0x0080 || id == 0x0100 || id == 0x040a)
+        return "recognized CNT system-record ID " + HexValue(id) + " (record-specific semantics unverified)";
+    return "CNT record with unverified structural semantics";
+}
+
+std::string FormatEntryDiagnostic(const ContainerEntryDiagnostic& entry) {
+    std::ostringstream output;
+    output << "CNT entry validation failed: rule=\"" << entry.rule << "\""
+           << "; declared_entries=" << entry.declaredCount
+           << "; successfully_parsed_entries=" << entry.parsedCount
+           << "; failing_index_0_based=" << entry.index
+           << "; entry_id=" << HexValue(entry.id)
+           << "; flags1=" << HexValue(entry.flags1)
+           << "; flags2=" << HexValue(entry.flags2)
+           << "; name_offset=" << entry.nameOffset
+           << "; record_class=\"" << entry.classification << "\""
+           << "; cnt_base=" << HexValue(entry.cntOffset) << " (" << entry.cntOffset << ")"
+           << "; table=[" << HexValue(entry.tableStart) << "," << HexValue(entry.tableEnd) << ") decimal=["
+           << entry.tableStart << "," << entry.tableEnd << ")"
+           << "; entry_offset_from_cnt=" << HexValue(entry.entryOffset) << " (" << entry.entryOffset << ")"
+           << "; entry_size=" << HexValue(entry.entrySize) << " (" << entry.entrySize << ")"
+           << "; stored_size=" << HexValue(entry.storedSize) << " (" << entry.storedSize << ")";
+    if (entry.absoluteRangeValid)
+        output << "; absolute_entry_range=[" << HexValue(entry.absoluteStart) << "," << HexValue(entry.absoluteEnd) << ")";
+    else
+        output << "; absolute_entry_range=overflow_or_unavailable";
+    if (entry.bodyDeclared)
+        output << "; declared_body=[" << HexValue(entry.bodyStart) << "," << HexValue(entry.bodyEnd) << ") decimal=["
+               << entry.bodyStart << "," << entry.bodyEnd << ")";
+    else
+        output << "; declared_body=not_present";
+    return output.str();
+}
 
 bool Add(std::uint64_t left, std::uint64_t right, std::uint64_t& result) {
     if (right > std::numeric_limits<std::uint64_t>::max() - left) return false;
@@ -388,6 +437,8 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
     if (!(header[0] == 0x7f && header[1] == 'C' && header[2] == 'N' && header[3] == 'T'))
         throw std::runtime_error("metadata container signature is invalid");
     const std::uint32_t count = Be32(header.data() + 0x10);
+    result.declaredEntryCount = count;
+    result.parsedEntryCount = 0;
     const std::uint32_t tableOffset = Be32(header.data() + 0x18);
     const std::uint64_t contentType = Be32(header.data() + 0x74);
     const std::uint64_t contentFlags = Be32(header.data() + 0x78);
@@ -434,38 +485,116 @@ std::uint64_t ParseContainer(PackageSource& input, std::uint64_t fileBytes, std:
     std::vector<std::array<std::uint8_t, CntEntryBytes>> records(count);
     for (std::uint32_t index = 0; index < count; ++index)
         ReadAt(input, tableStart + static_cast<std::uint64_t>(index) * CntEntryBytes, records[index].data(), records[index].size(), limits.cancelled);
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    struct EntryRange {
+        std::uint64_t start;
+        std::uint64_t end;
+        std::uint32_t index;
+        std::uint64_t storedSize;
+    };
+    std::vector<EntryRange> ranges;
     result.entries.reserve(count);
-    for (const auto& record : records) {
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const auto& record = records[index];
         PackageEntry entry;
         entry.id = Be32(record.data());
         const std::uint32_t nameOffset = Be32(record.data() + 4);
-        entry.encrypted = (Be32(record.data() + 8) & 0x80000000u) != 0;
+        const std::uint32_t flags1 = Be32(record.data() + 8);
+        const std::uint32_t flags2 = Be32(record.data() + 12);
+        entry.encrypted = (flags1 & 0x80000000u) != 0;
         entry.offset = Be32(record.data() + 16);
         entry.size = Be32(record.data() + 20);
         std::uint64_t stored = entry.size;
+        auto fail = [&](const std::string& rule) {
+            auto& detail = result.entryDiagnostic;
+            detail.present = true;
+            detail.bodyDeclared = bodySize != 0;
+            detail.declaredCount = count;
+            detail.parsedCount = static_cast<std::uint32_t>(result.entries.size());
+            detail.index = index;
+            detail.id = entry.id;
+            detail.nameOffset = nameOffset;
+            detail.flags1 = flags1;
+            detail.flags2 = flags2;
+            detail.cntOffset = cntOffset;
+            detail.tableStart = tableStart;
+            detail.tableEnd = tableEnd;
+            detail.entryOffset = entry.offset;
+            detail.entrySize = entry.size;
+            detail.storedSize = stored;
+            detail.bodyStart = bodyStart;
+            detail.bodyEnd = bodyEnd;
+            detail.classification = ContainerRecordClass(entry.id);
+            detail.rule = rule;
+            std::uint64_t detailStart = 0;
+            std::uint64_t detailEnd = 0;
+            if (Add(cntOffset, entry.offset, detailStart) && Add(detailStart, stored, detailEnd)) {
+                detail.absoluteRangeValid = true;
+                detail.absoluteStart = detailStart;
+                detail.absoluteEnd = detailEnd;
+            }
+            return FormatEntryDiagnostic(detail);
+        };
         if (entry.encrypted) {
-            if (stored > std::numeric_limits<std::uint64_t>::max() - 15) throw std::runtime_error("encrypted metadata entry size overflows");
+            if (stored > std::numeric_limits<std::uint64_t>::max() - 15)
+                throw std::runtime_error(fail("encrypted entry size cannot be padded without unsigned overflow"));
             stored = (stored + 15) & ~std::uint64_t(15);
         }
         std::uint64_t absolute = 0;
         std::uint64_t end = 0;
-        if (!Add(cntOffset, entry.offset, absolute) || !Add(absolute, stored, end)) throw std::runtime_error("metadata entry range overflows");
-        if (end > fileBytes) throw IncompleteInput("metadata entry extends beyond the package file");
+        if (!Add(cntOffset, entry.offset, absolute) || !Add(absolute, stored, end))
+            throw std::runtime_error(fail("CNT-relative entry range overflows checked 64-bit addition"));
+        if (end > fileBytes)
+            throw IncompleteInput(fail("computed entry range extends beyond the selected package file"));
         containerEnd = std::max(containerEnd, end);
         if (entry.size && bodySize && (absolute < bodyStart || end > bodyEnd))
-            throw std::runtime_error("metadata entry is outside its declared body range");
+            throw std::runtime_error(fail("non-empty entry range is outside the declared CNT body range"));
         std::uint64_t headerEnd = 0;
         if (!Add(cntOffset, CntHeaderBytes, headerEnd) || (entry.size && absolute < headerEnd))
-            throw std::runtime_error("metadata entry overlaps its container header");
-        if (entry.size && (absolute < tableEnd && end > tableStart)) throw std::runtime_error("metadata entry overlaps its entry table");
-        if (entry.size) ranges.emplace_back(absolute, end);
-        if (nameOffset != 0 && nameOffset > metadataLimit) throw std::runtime_error("metadata name offset exceeds the configured limit");
+            throw std::runtime_error(fail("non-empty entry range overlaps the fixed CNT header"));
+        if (entry.size && (absolute < tableEnd && end > tableStart))
+            throw IndeterminateContainerSemantics(fail("entry data range intersects the CNT entry table; record-specific structural overlap semantics are not established"));
+        if (entry.size) ranges.push_back(EntryRange{absolute, end, index, stored});
+        if (nameOffset != 0 && nameOffset > metadataLimit)
+            throw std::runtime_error(fail("entry name offset exceeds the configured metadata limit"));
         result.entries.push_back(std::move(entry));
+        result.parsedEntryCount = static_cast<std::uint32_t>(result.entries.size());
     }
-    std::sort(ranges.begin(), ranges.end());
+    std::sort(ranges.begin(), ranges.end(), [](const EntryRange& left, const EntryRange& right) {
+        return left.start < right.start;
+    });
     for (std::size_t index = 1; index < ranges.size(); ++index)
-        if (ranges[index].first < ranges[index - 1].second) throw std::runtime_error("metadata entry ranges overlap");
+        if (ranges[index].start < ranges[index - 1].end) {
+            const auto recordIndex = ranges[index].index;
+            const auto& record = records[recordIndex];
+            const std::uint64_t entryOffsetFromCnt = Be32(record.data() + 16);
+            const std::uint64_t entrySize = Be32(record.data() + 20);
+            const std::uint32_t flags1 = Be32(record.data() + 8);
+            const std::uint32_t flags2 = Be32(record.data() + 12);
+            result.entryDiagnostic = ContainerEntryDiagnostic{};
+            result.entryDiagnostic.present = true;
+            result.entryDiagnostic.bodyDeclared = bodySize != 0;
+            result.entryDiagnostic.absoluteRangeValid = true;
+            result.entryDiagnostic.declaredCount = count;
+            result.entryDiagnostic.parsedCount = result.parsedEntryCount;
+            result.entryDiagnostic.index = recordIndex;
+            result.entryDiagnostic.id = Be32(record.data());
+            result.entryDiagnostic.nameOffset = Be32(record.data() + 4);
+            result.entryDiagnostic.flags1 = flags1;
+            result.entryDiagnostic.flags2 = flags2;
+            result.entryDiagnostic.cntOffset = cntOffset;
+            result.entryDiagnostic.tableStart = tableStart;
+            result.entryDiagnostic.tableEnd = tableEnd;
+            result.entryDiagnostic.entryOffset = entryOffsetFromCnt;
+            result.entryDiagnostic.entrySize = entrySize;
+            result.entryDiagnostic.storedSize = ranges[index].storedSize;
+            result.entryDiagnostic.absoluteStart = ranges[index].start;
+            result.entryDiagnostic.absoluteEnd = ranges[index].end;
+            result.entryDiagnostic.bodyStart = bodyStart;
+            result.entryDiagnostic.bodyEnd = bodyEnd;
+            result.entryDiagnostic.classification = ContainerRecordClass(result.entryDiagnostic.id);
+            result.entryDiagnostic.rule = "non-empty CNT entry ranges must not overlap one another";
+            throw std::runtime_error(FormatEntryDiagnostic(result.entryDiagnostic));
+        }
     const auto names = std::find_if(result.entries.begin(), result.entries.end(), [](const PackageEntry& entry) { return entry.id == CntNameEntryId; });
     if (names != result.entries.end()) {
         if (std::find_if(std::next(names), result.entries.end(), [](const PackageEntry& entry) { return entry.id == CntNameEntryId; }) != result.entries.end())
@@ -691,6 +820,12 @@ Inspection InspectOpened(PackageSource& source, const InspectLimits& limits) {
             result.payload = AccessState::Unavailable;
             result.diagnostic = exception.what();
             return result;
+        } catch (const IndeterminateContainerSemantics& exception) {
+            result.format = PackageFormat::Ps5MetadataContainer;
+            result.state = result.metadata = AccessState::Unsupported;
+            result.payload = AccessState::Unavailable;
+            result.diagnostic = exception.what();
+            return result;
         } catch (const std::exception& exception) {
             result.format = PackageFormat::Ps5MetadataContainer;
             result.state = result.metadata = AccessState::Malformed;
@@ -824,6 +959,11 @@ Inspection InspectOpened(PackageSource& source, const InspectLimits& limits) {
         return result;
     } catch (const IncompleteInput& exception) {
         result.state = result.metadata = AccessState::Incomplete;
+        result.payload = AccessState::Unavailable;
+        result.diagnostic = exception.what();
+        return result;
+    } catch (const IndeterminateContainerSemantics& exception) {
+        result.state = result.metadata = AccessState::Unsupported;
         result.payload = AccessState::Unavailable;
         result.diagnostic = exception.what();
         return result;
