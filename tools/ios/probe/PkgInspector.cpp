@@ -1,5 +1,4 @@
 #include "PkgInspector.hpp"
-#include "../convert/SelfUnwrap.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -29,9 +28,33 @@
 
 namespace RxPkg {
 
+namespace {
+
+class ScopedDescriptor {
+public:
+    explicit ScopedDescriptor(int descriptor = -1) : descriptor_(descriptor) {}
+    ~ScopedDescriptor() { if (descriptor_ >= 0) ::close(descriptor_); }
+    ScopedDescriptor(const ScopedDescriptor&) = delete;
+    ScopedDescriptor& operator=(const ScopedDescriptor&) = delete;
+    ScopedDescriptor(ScopedDescriptor&& other) noexcept : descriptor_(other.Release()) {}
+    ScopedDescriptor& operator=(ScopedDescriptor&& other) noexcept {
+        if (this != &other) {
+            if (descriptor_ >= 0) ::close(descriptor_);
+            descriptor_ = other.Release();
+        }
+        return *this;
+    }
+    int Get() const { return descriptor_; }
+    int Release() { const int value = descriptor_; descriptor_ = -1; return value; }
+private:
+    int descriptor_;
+};
+
+}
+
 struct PackageSource::State {
     std::filesystem::path path;
-    int descriptor = -1;
+    ScopedDescriptor descriptor;
     std::uint64_t device = 0;
     std::uint64_t inode = 0;
     std::uint64_t size = 0;
@@ -519,15 +542,15 @@ PackageSource::PackageSource(const std::filesystem::path& path) : state_(std::ma
     std::error_code error;
     state_->path = std::filesystem::absolute(path, error).lexically_normal();
     if (error) throw std::runtime_error("cannot resolve package input path: " + error.message());
-    state_->descriptor = ::open(state_->path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (state_->descriptor < 0) throw std::runtime_error("cannot open package input without following symlinks: " + std::string(std::strerror(errno)));
+    state_->descriptor = ScopedDescriptor(::open(state_->path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    if (state_->descriptor.Get() < 0) throw std::runtime_error("cannot open package input without following symlinks: " + std::string(std::strerror(errno)));
     struct stat status {};
-    if (::fstat(state_->descriptor, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size < 0) {
+    if (::fstat(state_->descriptor.Get(), &status) != 0) {
         const int saved = errno;
-        ::close(state_->descriptor);
-        state_->descriptor = -1;
-        throw std::runtime_error("package input must be a readable regular file" +
-                                 (saved ? ": " + std::string(std::strerror(saved)) : std::string()));
+        throw std::runtime_error("cannot inspect opened package input: " + std::string(std::strerror(saved)));
+    }
+    if (!S_ISREG(status.st_mode) || status.st_size < 0) {
+        throw std::runtime_error("package input must be a readable regular file");
     }
     state_->device = static_cast<std::uint64_t>(status.st_dev);
     state_->inode = static_cast<std::uint64_t>(status.st_ino);
@@ -546,9 +569,7 @@ PackageSource::PackageSource(const std::filesystem::path& path) : state_(std::ma
     VerifyUnchanged();
 }
 
-PackageSource::~PackageSource() {
-    if (state_ && state_->descriptor >= 0) ::close(state_->descriptor);
-}
+PackageSource::~PackageSource() = default;
 
 PackageSource::PackageSource(PackageSource&&) noexcept = default;
 
@@ -560,10 +581,10 @@ std::uint64_t PackageSource::Size() const {
 }
 
 void PackageSource::VerifyUnchanged() const {
-    if (!state_ || state_->descriptor < 0) throw std::runtime_error("package source is not open");
+    if (!state_ || state_->descriptor.Get() < 0) throw std::runtime_error("package source is not open");
     struct stat descriptorStatus {};
     struct stat pathStatus {};
-    if (::fstat(state_->descriptor, &descriptorStatus) != 0)
+    if (::fstat(state_->descriptor.Get(), &descriptorStatus) != 0)
         throw std::runtime_error("cannot revalidate the open package source: " + std::string(std::strerror(errno)));
     if (!S_ISREG(descriptorStatus.st_mode) || descriptorStatus.st_size < 0 ||
         ::fstatat(AT_FDCWD, state_->path.c_str(), &pathStatus, AT_SYMLINK_NOFOLLOW) != 0)
@@ -603,7 +624,7 @@ void PackageSource::ReadAt(std::uint64_t offset, std::uint8_t* bytes, std::size_
         const auto remaining = size - completed;
         const auto request = std::min<std::size_t>(remaining, static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()));
         const auto absolute = offset + completed;
-        const ssize_t amount = ::pread(state_->descriptor, bytes + completed, request, static_cast<off_t>(absolute));
+        const ssize_t amount = ::pread(state_->descriptor.Get(), bytes + completed, request, static_cast<off_t>(absolute));
         if (amount < 0 && errno == EINTR) continue;
         if (amount < 0) throw std::runtime_error("package source read failed: " + std::string(std::strerror(errno)));
         if (amount == 0) throw std::runtime_error("package source was truncated inside a declared range");
@@ -814,26 +835,6 @@ Inspection InspectOpened(PackageSource& source, const InspectLimits& limits) {
     }
 }
 
-class ScopedDescriptor {
-public:
-    explicit ScopedDescriptor(int descriptor = -1) : descriptor_(descriptor) {}
-    ~ScopedDescriptor() { if (descriptor_ >= 0) ::close(descriptor_); }
-    ScopedDescriptor(const ScopedDescriptor&) = delete;
-    ScopedDescriptor& operator=(const ScopedDescriptor&) = delete;
-    ScopedDescriptor(ScopedDescriptor&& other) noexcept : descriptor_(other.Release()) {}
-    ScopedDescriptor& operator=(ScopedDescriptor&& other) noexcept {
-        if (this != &other) {
-            if (descriptor_ >= 0) ::close(descriptor_);
-            descriptor_ = other.Release();
-        }
-        return *this;
-    }
-    int Get() const { return descriptor_; }
-    int Release() { const int value = descriptor_; descriptor_ = -1; return value; }
-private:
-    int descriptor_;
-};
-
 struct PinnedDirectory {
     ScopedDescriptor descriptor;
     std::filesystem::path path;
@@ -976,20 +977,150 @@ void RemoveTreeAt(int parentDescriptor, const char* name) noexcept {
     }
 }
 
-void SyncDirectoryTree(int descriptor) {
-    DIR* listing = ::fdopendir(::dup(descriptor));
-    if (!listing) throw std::runtime_error("cannot enumerate extraction directories before publication");
-    errno = 0;
-    while (dirent* item = ::readdir(listing)) {
-        if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
-        ScopedDescriptor child(::openat(descriptor, item->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (child.Get() >= 0) SyncDirectoryTree(child.Get());
-        errno = 0;
+struct DirectoryCloser {
+    void operator()(DIR* directory) const noexcept { if (directory) static_cast<void>(::closedir(directory)); }
+};
+
+void RemoveStageAt(int parentDescriptor, const char* name, std::uint64_t expectedDevice,
+                   std::uint64_t expectedInode) noexcept {
+    ScopedDescriptor directory(::openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (directory.Get() < 0) return;
+    struct stat opened {};
+    if (::fstat(directory.Get(), &opened) != 0 || static_cast<std::uint64_t>(opened.st_dev) != expectedDevice ||
+        static_cast<std::uint64_t>(opened.st_ino) != expectedInode) return;
+    DIR* rawListing = ::fdopendir(::dup(directory.Get()));
+    if (rawListing) {
+        std::unique_ptr<DIR, DirectoryCloser> listing(rawListing);
+        while (dirent* item = ::readdir(listing.get())) {
+            if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
+            RemoveTreeAt(directory.Get(), item->d_name);
+        }
     }
-    const int readError = errno;
-    ::closedir(listing);
-    if (readError) throw std::runtime_error("cannot finish enumerating extraction directories before publication");
+    struct stat named {};
+    if (::fstatat(parentDescriptor, name, &named, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(named.st_mode) &&
+        static_cast<std::uint64_t>(named.st_dev) == expectedDevice && static_cast<std::uint64_t>(named.st_ino) == expectedInode)
+        static_cast<void>(::unlinkat(parentDescriptor, name, AT_REMOVEDIR));
+}
+
+void SyncDirectoryTree(int descriptor, const std::atomic_bool* cancelled) {
+    CheckCancelled(cancelled);
+    DIR* rawListing = ::fdopendir(::dup(descriptor));
+    if (!rawListing) throw std::runtime_error("cannot enumerate extraction directories before publication");
+    std::unique_ptr<DIR, DirectoryCloser> listing(rawListing);
+    for (;;) {
+        CheckCancelled(cancelled);
+        errno = 0;
+        dirent* item = ::readdir(listing.get());
+        if (!item) {
+            if (errno) throw std::runtime_error("cannot finish enumerating extraction directories before publication");
+            break;
+        }
+        if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
+        struct stat named {};
+        if (::fstatat(descriptor, item->d_name, &named, AT_SYMLINK_NOFOLLOW) != 0)
+            throw std::runtime_error("cannot inspect an extraction entry before publication");
+        if (S_ISDIR(named.st_mode)) {
+            ScopedDescriptor child(::openat(descriptor, item->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+            struct stat opened {};
+            if (child.Get() < 0 || ::fstat(child.Get(), &opened) != 0 || opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
+                throw std::runtime_error("extraction directory changed before publication");
+            SyncDirectoryTree(child.Get(), cancelled);
+        } else if (S_ISREG(named.st_mode)) {
+            ScopedDescriptor file(::openat(descriptor, item->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+            struct stat opened {};
+            if (file.Get() < 0 || ::fstat(file.Get(), &opened) != 0 || !S_ISREG(opened.st_mode) ||
+                opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
+                throw std::runtime_error("extraction file changed before publication");
+        } else {
+            throw std::runtime_error("extraction contains a symlink or unsupported filesystem entry");
+        }
+    }
+    CheckCancelled(cancelled);
     if (::fsync(descriptor) != 0) throw std::runtime_error("cannot flush extraction directory entries: " + std::string(std::strerror(errno)));
+}
+
+void VerifyStageDirectory(int parentDescriptor, const std::string& name, int descriptor,
+                          std::uint64_t expectedDevice, std::uint64_t expectedInode) {
+    struct stat opened {};
+    struct stat named {};
+    if (::fstat(descriptor, &opened) != 0 || ::fstatat(parentDescriptor, name.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISDIR(opened.st_mode) || !S_ISDIR(named.st_mode) ||
+        static_cast<std::uint64_t>(opened.st_dev) != expectedDevice ||
+        static_cast<std::uint64_t>(opened.st_ino) != expectedInode || named.st_dev != opened.st_dev || named.st_ino != opened.st_ino)
+        throw std::runtime_error("extraction staging directory changed during the transaction");
+}
+
+bool PreliminarySelfCandidate(PackageSource& source, bool& unsupported, std::string& diagnostic) {
+    unsupported = false;
+    if (source.Size() < 4) {
+        diagnostic = "eboot.bin is truncated before its SELF signature";
+        return false;
+    }
+    std::array<std::uint8_t, 4> selfMagic{};
+    source.ReadAt(0, selfMagic.data(), selfMagic.size());
+    if (selfMagic != std::array<std::uint8_t, 4>{0x4f, 0x15, 0x3d, 0x1d}) {
+        diagnostic = "eboot.bin does not have the supported SELF header signature";
+        return false;
+    }
+    constexpr std::size_t ChunkBytes = 64u << 10;
+    constexpr std::uint64_t HeaderBytes = 64;
+    std::array<std::uint8_t, ChunkBytes + 3> chunk{};
+    std::uint64_t nextRead = 0;
+    std::uint64_t lastScanned = 0;
+    bool foundElf = false;
+    std::string firstFailure;
+    while (nextRead < source.Size()) {
+        const std::uint64_t readStart = nextRead == 0 ? 0 : nextRead - std::min<std::uint64_t>(3, nextRead);
+        const auto amount = static_cast<std::size_t>(std::min<std::uint64_t>(chunk.size(), source.Size() - readStart));
+        source.ReadAt(readStart, chunk.data(), amount);
+        const std::uint64_t scanEnd = readStart + amount;
+        for (std::size_t index = 0; index + 4 <= amount; ++index) {
+            const std::uint64_t candidateOffset = readStart + index;
+            if (candidateOffset < lastScanned) continue;
+            if (chunk[index] != 0x7f || chunk[index + 1] != 'E' || chunk[index + 2] != 'L' || chunk[index + 3] != 'F') continue;
+            foundElf = true;
+            if (candidateOffset > source.Size() || HeaderBytes > source.Size() - candidateOffset) {
+                if (firstFailure.empty()) firstFailure = "inner ELF header is truncated";
+                continue;
+            }
+            std::array<std::uint8_t, HeaderBytes> header{};
+            source.ReadAt(candidateOffset, header.data(), header.size());
+            const auto le16 = [&](std::size_t offset) {
+                return static_cast<std::uint16_t>(header[offset] | (static_cast<std::uint16_t>(header[offset + 1]) << 8));
+            };
+            const auto le32 = [&](std::size_t offset) {
+                return static_cast<std::uint32_t>(header[offset]) | (static_cast<std::uint32_t>(header[offset + 1]) << 8) |
+                       (static_cast<std::uint32_t>(header[offset + 2]) << 16) | (static_cast<std::uint32_t>(header[offset + 3]) << 24);
+            };
+            const auto le64 = [&](std::size_t offset) {
+                return static_cast<std::uint64_t>(le32(offset)) | (static_cast<std::uint64_t>(le32(offset + 4)) << 32);
+            };
+            if (header[4] != 2 || header[5] != 1 || header[6] != 1 || le32(0x14) != 1) {
+                if (firstFailure.empty()) firstFailure = "inner ELF is not version-one ELF64 little-endian";
+                continue;
+            }
+            if (le16(0x12) != 62) {
+                unsupported = true;
+                if (firstFailure.empty()) firstFailure = "unsupported inner ELF machine " + std::to_string(le16(0x12)) + " (expected 62)";
+                continue;
+            }
+            const std::uint64_t programOffset = le64(0x20);
+            const std::uint64_t entrySize = le16(0x36);
+            const std::uint64_t count = le16(0x38);
+            const std::uint64_t tableBytes = entrySize * count;
+            if (le16(0x34) != 64 || entrySize != 56 || count == 0 || programOffset < 64 ||
+                programOffset > source.Size() - candidateOffset || tableBytes > source.Size() - candidateOffset - programOffset) {
+                if (firstFailure.empty()) firstFailure = "inner ELF header or program-header table is truncated or malformed";
+                continue;
+            }
+            source.VerifyUnchanged();
+            return true;
+        }
+        lastScanned = scanEnd > 3 ? scanEnd - 3 : 0;
+        nextRead = scanEnd;
+    }
+    diagnostic = foundElf ? firstFailure : "SELF contains no inner ELF header";
+    return false;
 }
 
 std::string CreateStage(int parentDescriptor, const std::string& outputName) {
@@ -1103,24 +1234,22 @@ GameDirectoryValidation ValidateGameDirectoryInternal(const std::filesystem::pat
             result.diagnostic = "eboot.bin is empty";
             return result;
         }
-        if (source.Size() > MaxValidationBytes || source.Size() > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
-            result.executable = ExecutableCompatibility::Unsupported;
-            result.diagnostic = "eboot.bin exceeds the bounded SELF validation size of 512 MiB";
+        if (source.Size() > MaxValidationBytes) {
+            result.executable = ExecutableCompatibility::NotChecked;
+            result.diagnostic = "eboot.bin exceeds the 512 MiB preliminary inspection limit; the existing full conversion validator must decide whether it is supported";
             return result;
         }
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(source.Size()));
-        source.ReadAt(0, bytes.data(), bytes.size());
-        source.VerifyUnchanged();
-        static_cast<void>(RxConvert::UnwrapSelf(bytes, "eboot.bin"));
-        result.executable = ExecutableCompatibility::Compatible;
+        bool unsupported = false;
+        std::string diagnostic;
+        if (!PreliminarySelfCandidate(source, unsupported, diagnostic)) {
+            result.executable = unsupported ? ExecutableCompatibility::Unsupported : ExecutableCompatibility::Invalid;
+            result.diagnostic = "eboot.bin is not a valid preliminary SELF/x86-64 ELF candidate: " + diagnostic;
+            return result;
+        }
+        result.executable = ExecutableCompatibility::Candidate;
         result.gameInputEligible = true;
-        result.diagnostic = "directory structure and SELF/x86-64 ELF checks pass; full conversion readiness is not assessed until player, linker and toolchain inputs are validated";
+        result.diagnostic = "directory structure and bounded SELF/x86-64 ELF header checks pass; full SELF segment validation runs during conversion, and full conversion readiness is not assessed here";
         return result;
-    } catch (const RxConvert::SelfRefused& exception) {
-        const std::string reason = exception.what();
-        result.executable = reason.find("unsupported") == std::string::npos
-            ? ExecutableCompatibility::Invalid : ExecutableCompatibility::Unsupported;
-        result.diagnostic = std::string("eboot.bin is not a supported, valid SELF/x86-64 ELF: ") + exception.what();
     } catch (const std::exception& exception) {
         result.executable = ExecutableCompatibility::Invalid;
         result.diagnostic = std::string("cannot validate eboot.bin: ") + exception.what();
@@ -1205,9 +1334,19 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
         throw std::runtime_error("insufficient free storage for transactional metadata extraction");
     const std::string stageName = CreateStage(parent.descriptor.Get(), parent.outputName);
     bool published = false;
+    bool stageIdentityAvailable = false;
+    std::uint64_t stageDevice = 0;
+    std::uint64_t stageInode = 0;
+    ScopedDescriptor stage;
     try {
-        ScopedDescriptor stage(::openat(parent.descriptor.Get(), stageName.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        stage = ScopedDescriptor(::openat(parent.descriptor.Get(), stageName.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
         if (stage.Get() < 0) throw std::runtime_error("cannot open private extraction staging directory");
+        struct stat stageStatus {};
+        if (::fstat(stage.Get(), &stageStatus) != 0 || !S_ISDIR(stageStatus.st_mode))
+            throw std::runtime_error("cannot establish extraction staging directory identity");
+        stageDevice = static_cast<std::uint64_t>(stageStatus.st_dev);
+        stageInode = static_cast<std::uint64_t>(stageStatus.st_ino);
+        stageIdentityAvailable = true;
         std::vector<std::uint8_t> buffer(limits.chunkBytes);
         std::uint64_t completed = 0;
         for (const auto* entry : entries) {
@@ -1236,12 +1375,19 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
         CheckCancelled(limits.cancelled);
         source.VerifyUnchanged();
         VerifyOutputParent(parent);
-        SyncDirectoryTree(stage.Get());
+        VerifyStageDirectory(parent.descriptor.Get(), stageName, stage.Get(), stageDevice, stageInode);
+        SyncDirectoryTree(stage.Get(), limits.cancelled);
+        CheckCancelled(limits.cancelled);
+        source.VerifyUnchanged();
+        VerifyOutputParent(parent);
+        VerifyStageDirectory(parent.descriptor.Get(), stageName, stage.Get(), stageDevice, stageInode);
+        CheckCancelled(limits.cancelled);
         PromoteNoReplace(parent.descriptor.Get(), stageName, parent.outputName);
         published = true;
         if (::fsync(parent.descriptor.Get()) != 0) throw std::runtime_error("extraction was published but parent-directory durability could not be confirmed");
     } catch (...) {
-        if (!published) RemoveTreeAt(parent.descriptor.Get(), stageName.c_str());
+        if (!published && stageIdentityAvailable)
+            RemoveStageAt(parent.descriptor.Get(), stageName.c_str(), stageDevice, stageInode);
         throw;
     }
     Extraction result;
@@ -1274,6 +1420,7 @@ std::string ExecutableCompatibilityName(ExecutableCompatibility value) {
     switch (value) {
         case ExecutableCompatibility::NotChecked: return "not-checked";
         case ExecutableCompatibility::Missing: return "missing";
+        case ExecutableCompatibility::Candidate: return "candidate";
         case ExecutableCompatibility::Compatible: return "compatible";
         case ExecutableCompatibility::Invalid: return "invalid";
         case ExecutableCompatibility::Unsupported: return "unsupported";

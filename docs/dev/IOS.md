@@ -467,15 +467,26 @@ remain usable. Other symlinked ancestors are rejected. Its hard ceilings are
 Extraction output is metadata, not a game folder.
 
 `ValidateGameDirectory` distinguishes structure checks from executable
-compatibility: a valid non-symlink game root, `sce_sys/param.json` and Title ID
-establish basic directory structure; `eboot.bin` is then reported separately
-as missing, invalid, unsupported or compatible. Compatible means the existing
-`UnwrapSelf` checks accept its SELF and x86-64 ELF within a 512 MiB input
-ceiling. It reports whether the directory is eligible as a game input, while
-full conversion readiness remains unassessed until the player, linker inputs
-and toolchain are checked. Metadata extraction never reports a
+compatibility. A valid non-symlink game root, `sce_sys/param.json` and Title ID
+establish basic directory structure. The preliminary `eboot.bin` check uses a
+64 KiB streaming buffer and scans no more than 512 MiB, without allocating the
+whole executable. It reports a bounded x86-64 SELF/ELF header as a **candidate**,
+not as a fully compatible executable. Inputs above the scan ceiling are
+reported as not checked so this preflight does not claim to reject them; the
+existing conversion route remains authoritative and performs the complete
+`UnwrapSelf` segment validation. A candidate is only eligible for that full
+conversion check. Full conversion readiness remains unassessed until player,
+linker and toolchain inputs are checked. Metadata extraction never reports a
 converter-ready game. The existing **7. Convert Game** folder route remains
 intact and reruns the authoritative unwrap/conversion checks.
+
+`UnwrapSelf` still receives the complete executable during conversion. It
+holds the input and output vectors and may construct zero-fill and temporary
+segment buffers; therefore its peak memory grows with executable and segment
+sizes and is not bounded by the 512 MiB preliminary scan ceiling. Do not read
+that ceiling as a mobile-safe conversion budget. A streaming or explicit
+conversion-memory budget remains future work; the accepted folder conversion
+route is unchanged in this review.
 
 Metadata extraction currently does not resume across app termination because
 the supported CNT metadata containers are small and extraction commits as one
@@ -495,6 +506,59 @@ roughly 1.1 MB DLC and folder name
 `UP0102-PPSA02530_00-PRAGMATA00000000-A01200-V01200`) are research leads only.
 No package was supplied or inspected, and no extraction or compatibility
 claim is made for PRAGMATA.
+
+### First physical PKG inspection
+
+The smallest sufficient target for this check is the manual `rxprobe-unsigned-ipa`
+workflow: CMake iOS ARM64, iOS 18.0, Xcode 26.6, with no
+`RX_LLVM_IOS_PREFIX`. It compiles `PkgInspector.cpp` into `probe_image`, links
+the RxProbe app and embedded `RxReference`, and does not build LLVM/clang/lld
+or the `RXPROBE_CONVERT` integration. `SelfUnwrap.cpp` is now compiled only
+into `rx_convert`, where full conversion calls it; the metadata-inspection
+target no longer compiles or invokes the full-image unwrapping path. The
+120-minute on-device-toolchain
+workflow is unnecessary for package inspection.
+
+The source audit found the expected Apple calls: `renameatx_np` with
+`RENAME_EXCL` is included only under `__APPLE__`, directory/file synchronization
+uses POSIX `fsync`, and the Objective-C++ inspection block holds a weak
+controller reference for the later main-queue UI update. Coordinated reads use
+`NSFileCoordinator`; security-scoped access is stopped on both completion and
+error paths. Inspection has an atomic single-operation guard and cancellation
+checkpoints. `os_proc_available_memory` is used to record the system's
+process-available memory before and after inspection and requires no separate
+framework beyond the system runtime. These calls target iOS 18, but this Linux
+workspace has no Apple SDK, so generated Xcode settings, API declarations,
+ARC/block behavior, `renameatx_np(RENAME_EXCL)` runtime availability and APFS
+directory-`fsync` behavior still require the one Apple-targeted validation.
+If the post-rename parent `fsync` fails, the API reports that publication
+already occurred and its durability is unconfirmed; failures before rename
+leave no published destination.
+
+The next device check is inspection only. It does not test extraction or game
+conversion. After independent review and explicit user authorization, build
+the target above and import its matching LiveContainer ZIP, then keep
+the following user-owned inputs in **On My iPhone**: the original approximately
+33 GB PRAGMATA main PKG, its approximately 1.1 MB DLC PKG, and an ordinary ZIP
+or unsupported local file. Turn on Airplane Mode before inspection and keep
+the selected files local; a cloud-backed Files provider may perform its own
+network activity.
+
+For each file, use **Inspect PS5 PKG** and record the format, overall state,
+metadata state, payload state, content class, Title ID, Content ID, version,
+elapsed seconds and system-reported memory available to RxProbe before and
+after inspection. The app reports elapsed time and memory in the result. Do
+not assume either PKG is readable or that a title/content field will be
+present. The ordinary archive should be identified as an ordinary archive or
+unsupported input, never as a PS5 game. Inspection does not extract any entry.
+
+For cancellation, select the main PKG and tap **Inspect PS5 PKG** again while
+the progress is still active. The operation checks cancellation at bounded
+read checkpoints and may finish before the second tap; record cancellation as
+not observed if so, rather than treating a completed inspection as a failure.
+Do not rename, overwrite or delete the original packages. Save the on-screen
+diagnostic text and measurements locally for the next review; do not upload
+packages or private device logs.
 
 ### Format sources and licenses
 
@@ -520,12 +584,19 @@ Synthetic host fixtures cover PS4, FIH, LIH and CNT, metadata-only and
 per-entry protected states, malformed/truncated and split-like inputs, 64-bit
 sparse offsets above 4 GiB and 32 GiB, range overflow, case-insensitive and
 Unicode path collisions, symlinked ancestors, source replacement/modification,
-destination races, storage preflight and cancellation cleanup. SELF fixtures
-exercise invalid, truncated, unsupported-machine and title-mismatched game
-inputs. The dedicated suite passes 37 cases with strict GCC warnings and
-ASan/UBSan; the complete host suite passes 239 cases with 12 skips. Linux
-tests do not establish Apple compilation, iOS file-provider behavior, retail
-package access or physical PRAGMATA compatibility.
+destination/staging replacement races, storage preflight and cancellation
+cleanup. PackageSource move assignment and constructor-failure tests check
+descriptor cleanup. SELF fixtures exercise invalid, truncated,
+unsupported-machine and title-mismatched game inputs; a sparse large-file case
+checks that preliminary validation does not allocate the executable and that
+the 512 MiB ceiling is reported as “not checked.” The dedicated suite passes
+40 cases with strict GCC warnings; the full applicable host suite passes 242
+cases with the existing 12 skips. ASan/UBSan passes all 40 PKG cases with
+LeakSanitizer disabled because this environment's ptrace setup makes its leak
+runtime fail before normal test execution. Descriptor-count regressions still
+run under the sanitizers. Linux tests do not establish Apple compilation,
+Darwin directory-fsync behavior, iOS file-provider behavior, retail package
+access or physical PRAGMATA compatibility.
 
 On Linux, `convert_host` converted Dreaming Sarah's original `eboot.bin`
 against the RxPlayer base IPA in one process in 3,955 s with two jobs:

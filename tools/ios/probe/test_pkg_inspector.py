@@ -383,12 +383,12 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertTrue(report["directoryStructureValid"])
-        self.assertTrue(report["executableCompatible"])
+        self.assertFalse(report["executableCompatible"])
         self.assertTrue(report["gameInputEligible"])
         self.assertFalse(report["fullConversionReady"])
         validation = json.loads(run("validate-game", self.output, TITLE_ID).stdout)
         self.assertTrue(validation["directoryStructureValid"])
-        self.assertEqual(validation["executable"], "compatible")
+        self.assertEqual(validation["executable"], "candidate")
         self.assertTrue(validation["gameInputEligible"])
         self.assertFalse(validation["fullConversionReady"])
 
@@ -458,6 +458,16 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["state"], "cancelled")
 
+    def test_package_source_moves_and_constructor_failures_close_descriptors(self):
+        self.source.write_bytes(build_cnt())
+        rejected = self.root / "not-a-regular-file"
+        rejected.mkdir()
+        result = run("source-ownership", self.source, rejected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        counts = json.loads(result.stdout)
+        self.assertEqual(counts["baseline"], counts["afterMoves"])
+        self.assertEqual(counts["baseline"], counts["afterConstructorFailures"])
+
     def test_existing_output_is_preserved(self):
         self.source.write_bytes(build_cnt())
         self.output.mkdir()
@@ -506,6 +516,16 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertIn("changed or was replaced", result.stderr)
         self.assertFalse(self.output.exists())
         self.assertEqual(list(self.root.glob("metadata-out.rxpkg-stage-*")), [])
+
+    def test_stage_path_replacement_is_rejected_and_unrelated_directory_is_preserved(self):
+        self.source.write_bytes(build_cnt(files={"data.bin": bytes(20000)}))
+        result = run("extract-stage-replace", self.source, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("staging directory changed", result.stderr)
+        replacements = list(self.root.glob("metadata-out.rxpkg-stage-*/do-not-delete.txt"))
+        self.assertEqual(len(replacements), 1)
+        self.assertEqual(replacements[0].read_text(), "unrelated replacement directory")
+        self.assertFalse(self.output.exists())
 
     def test_output_parent_replaced_by_symlink_during_extraction_aborts(self):
         parent = self.root / "parent"
@@ -557,7 +577,7 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertFalse(invalid["gameInputEligible"])
         (game / "eboot.bin").write_bytes(supported_self())
         compatible = json.loads(run("validate-game", game, TITLE_ID).stdout)
-        self.assertEqual(compatible["executable"], "compatible")
+        self.assertEqual(compatible["executable"], "candidate")
         self.assertTrue(compatible["gameInputEligible"])
         self.assertFalse(compatible["fullConversionReady"])
         mismatch = json.loads(run("validate-game", game, "PPSA99999").stdout)
@@ -583,6 +603,20 @@ class PkgInspectorTests(unittest.TestCase):
         validation = json.loads(run("validate-game", game).stdout)
         self.assertEqual(validation["executable"], "unsupported")
         self.assertIn("expected 62", validation["diagnostic"])
+
+    def test_large_sparse_executable_is_not_allocated_or_misclassified_by_preflight(self):
+        game = self.root / "large-game"
+        game.mkdir()
+        (game / "sce_sys").mkdir()
+        (game / "sce_sys/param.json").write_text('{"titleId":"PPSA02530"}')
+        executable = game / "eboot.bin"
+        with executable.open("wb") as output:
+            output.write(supported_self())
+            output.truncate((512 << 20) + 1)
+        validation = json.loads(run("validate-game", game).stdout)
+        self.assertEqual(validation["executable"], "not-checked")
+        self.assertIn("full conversion validator must decide", validation["diagnostic"])
+        self.assertFalse(validation["gameInputEligible"])
 
     def test_game_directory_validation_requires_original_inputs(self):
         empty = self.root / "game"

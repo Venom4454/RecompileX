@@ -25,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <exception>
+#include <os/proc.h>
 
 #if TARGET_OS_SIMULATOR || !defined(__arm64__)
 #error RxProbe requires a physical ARM64 iOS device
@@ -270,6 +271,8 @@ static std::atomic_bool inspectionCancelled{false};
     __weak RxProbeController* weakController = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       @autoreleasepool {
+        const auto inspectionStart = std::chrono::steady_clock::now();
+        const std::size_t availableMemoryAtStart = os_proc_available_memory();
         __block NSString* summary = nil;
         NSError* coordinationError = nil;
         NSFileCoordinator* coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
@@ -310,6 +313,12 @@ static std::atomic_bool inspectionCancelled{false};
         if (scoped) [selected stopAccessingSecurityScopedResource];
         inspectionInProgress.store(false, std::memory_order_release);
         NSString* completedSummary = [summary copy] ?: @"Package inspection ended without a result.";
+        const double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - inspectionStart).count();
+        const std::size_t availableMemoryAtEnd = os_proc_available_memory();
+        completedSummary = [completedSummary stringByAppendingFormat:
+            @" Elapsed: %.2f s. System-reported memory available to RxProbe: %llu bytes before and %llu bytes after inspection.",
+            elapsedSeconds, static_cast<unsigned long long>(availableMemoryAtStart),
+            static_cast<unsigned long long>(availableMemoryAtEnd)];
         dispatch_async(dispatch_get_main_queue(), ^{
             RxProbeController* controller = weakController;
             if (controller) [controller report:completedSummary];

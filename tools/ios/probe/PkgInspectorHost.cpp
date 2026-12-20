@@ -1,10 +1,12 @@
 #include "PkgInspector.hpp"
 #include <atomic>
+#include <dirent.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -27,6 +29,17 @@ void Print(const RxPkg::Inspection& value) {
               << ",\"titleId\":" << Quote(value.titleId)
               << ",\"contentId\":" << Quote(value.contentId) << ",\"version\":" << Quote(value.version)
               << ",\"entries\":" << value.entries.size() << ",\"diagnostic\":" << Quote(value.diagnostic) << "}\n";
+}
+
+std::size_t OpenDescriptorCount() {
+    DIR* listing = ::opendir("/dev/fd");
+    if (!listing) throw std::runtime_error("cannot enumerate open descriptors for ownership regression");
+    std::size_t count = 0;
+    while (dirent* item = ::readdir(listing)) {
+        if (item->d_name[0] >= '0' && item->d_name[0] <= '9') ++count;
+    }
+    if (::closedir(listing) != 0) throw std::runtime_error("cannot close descriptor enumeration handle");
+    return count;
 }
 
 }
@@ -76,7 +89,33 @@ int main(int argc, char** argv) {
             RxPkg::ExtractPlaintextMetadata(argv[2], argv[3], limits);
             return 3;
         }
+        if (mode == "source-ownership" && argc == 4) {
+            const std::size_t baseline = OpenDescriptorCount();
+            {
+                RxPkg::PackageSource owner(argv[2]);
+                for (unsigned iteration = 0; iteration < 64; ++iteration) {
+                    RxPkg::PackageSource next(argv[2]);
+                    owner = std::move(next);
+                    if (owner.Size() == 0) throw std::runtime_error("moved package source lost its file state");
+                }
+            }
+            const std::size_t afterMoves = OpenDescriptorCount();
+            for (unsigned iteration = 0; iteration < 64; ++iteration) {
+                try {
+                    RxPkg::PackageSource invalid(argv[3]);
+                    static_cast<void>(invalid.Size());
+                    throw std::runtime_error("directory unexpectedly opened as a package source");
+                } catch (const std::runtime_error& error) {
+                    if (std::string(error.what()).find("must be a readable regular file") == std::string::npos) throw;
+                }
+            }
+            const std::size_t afterFailures = OpenDescriptorCount();
+            std::cout << "{\"baseline\":" << baseline << ",\"afterMoves\":" << afterMoves
+                      << ",\"afterConstructorFailures\":" << afterFailures << "}\n";
+            return baseline == afterMoves && baseline == afterFailures ? 0 : 1;
+        }
         if ((mode == "extract-destination-race" || mode == "extract-source-replace" || mode == "extract-source-modify" ||
+             mode == "extract-stage-replace" ||
              mode == "extract-parent-symlink-race") && argc == 4) {
             bool changed = false;
             RxPkg::ExtractLimits limits;
@@ -99,9 +138,21 @@ int main(int argc, char** argv) {
                     std::filesystem::rename(source, backup);
                     std::ofstream replacement(source, std::ios::binary);
                     replacement << "replacement source";
-                } else {
+                } else if (mode == "extract-source-modify") {
                     std::ofstream modified(argv[2], std::ios::binary | std::ios::trunc);
                     modified << "modified source";
+                } else {
+                    const auto parent = std::filesystem::path(argv[3]).parent_path();
+                    const std::string prefix = std::filesystem::path(argv[3]).filename().string() + ".rxpkg-stage-";
+                    std::filesystem::path stage;
+                    for (const auto& entry : std::filesystem::directory_iterator(parent)) {
+                        if (entry.path().filename().string().starts_with(prefix)) { stage = entry.path(); break; }
+                    }
+                    if (stage.empty()) throw std::runtime_error("cannot locate extraction stage for replacement regression");
+                    std::filesystem::remove_all(stage);
+                    std::filesystem::create_directory(stage);
+                    std::ofstream sentinel(stage / "do-not-delete.txt");
+                    sentinel << "unrelated replacement directory";
                 }
             };
             static_cast<void>(RxPkg::ExtractPlaintextMetadata(argv[2], argv[3], limits));

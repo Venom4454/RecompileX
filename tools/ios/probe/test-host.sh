@@ -22,7 +22,7 @@ common=( -std=c++20 -Wall -Wextra -Werror -O2 )
 strict=( -std=c++20 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -fsyntax-only )
 includes=( -I"$repo_root/core/relinker/domain/include" -I"$repo_root/core/relinker/elfpatcher/include" )
 signature="$repo_root/core/relinker/elfpatcher/src/macos/MacOsCodeSignature.cpp"
-probe_sources=( "$script_dir/Probe.cpp" "$script_dir/Signature.cpp" "$script_dir/IpaArchive.cpp" "$script_dir/GamePackage.cpp" "$script_dir/LinkInputs.cpp" "$script_dir/PkgInspector.cpp" "$repo_root/tools/ios/convert/SelfUnwrap.cpp" "$signature" )
+probe_sources=( "$script_dir/Probe.cpp" "$script_dir/Signature.cpp" "$script_dir/IpaArchive.cpp" "$script_dir/GamePackage.cpp" "$script_dir/LinkInputs.cpp" "$script_dir/PkgInspector.cpp" "$signature" )
 
 for shell_script in \
     "$repo_root/tools/ios/build-rx-probe.sh" \
@@ -63,7 +63,7 @@ python3 "$script_dir/test_game_package.py" "$build_dir/game_package_host"
 "$cxx" "${common[@]}" "$script_dir/IpaArchive.cpp" "$script_dir/GamePackage.cpp" "$script_dir/LinkInputs.cpp" "$script_dir/LinkInputsHost.cpp" -lz -o "$build_dir/link_inputs_host"
 python3 "$script_dir/test_link_inputs.py" "$build_dir/link_inputs_host"
 
-"$cxx" "${common[@]}" "$script_dir/PkgInspector.cpp" "$repo_root/tools/ios/convert/SelfUnwrap.cpp" "$script_dir/PkgInspectorHost.cpp" -o "$build_dir/pkg_inspector_host"
+"$cxx" "${common[@]}" "$script_dir/PkgInspector.cpp" "$script_dir/PkgInspectorHost.cpp" -o "$build_dir/pkg_inspector_host"
 python3 "$script_dir/test_pkg_inspector.py" "$build_dir/pkg_inspector_host"
 
 "$cxx" "${common[@]}" "$repo_root/tools/ios/convert/SelfUnwrap.cpp" "$repo_root/tools/ios/convert/SelfUnwrapHost.cpp" -o "$build_dir/unwrap_self_host"

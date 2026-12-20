@@ -72,7 +72,7 @@ struct Extraction {
     std::string diagnostic;
 };
 
-enum class ExecutableCompatibility { NotChecked, Missing, Compatible, Invalid, Unsupported };
+enum class ExecutableCompatibility { NotChecked, Missing, Candidate, Compatible, Invalid, Unsupported };
 
 struct GameDirectoryValidation {
     bool directoryStructureValid = false;
