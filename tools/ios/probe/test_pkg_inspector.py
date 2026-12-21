@@ -214,7 +214,95 @@ class PkgInspectorTests(unittest.TestCase):
             self.assertFalse(report["fullConversionReady"])
             self.assertTrue(report["cleanupSucceeded"])
             self.assertEqual(report["actualSourceSHA256"], generated["fixtureSha256"])
+            self.assertEqual({item["path"] for item in report["files"]}, {
+                "eboot.bin", "fixture/chunked.bin", "fixture/readme.txt", "sce_sys/param.json"
+            })
             self.assertFalse(any(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*")))
+
+    def test_descriptor_anchored_extraction_supports_temporary_and_documents_roots_repeatedly(self):
+        generate_self_test_fixture(self.source)
+        roots = (self.root / "temporary-root", self.root / "Documents")
+        for root in roots:
+            root.mkdir()
+            for iteration in range(2):
+                name = f"extraction-{iteration}"
+                result = run("extract-anchor", self.source, root, name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["files"], 4)
+                self.assertTrue(report["directoryStructureValid"])
+                self.assertFalse(report["fullConversionReady"])
+                self.assertEqual(report["output"], str(root / name))
+                self.assertEqual(report["descriptorCountBefore"], report["descriptorCountAfter"])
+                self.assertTrue((root / name / "sce_sys/param.json").is_file())
+
+    def test_descriptor_anchor_succeeds_when_strict_ancestor_walk_rejects_alias(self):
+        self.source.write_bytes(build_cnt(files={"sce_sys/param.json": b'{"titleId":"PPSA02530"}', "payload.txt": b"safe"}))
+        managed = self.root / "managed"
+        managed.mkdir()
+        alias = self.root / "trusted-system-alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        aliased_root = alias / "managed"
+        strict = run("extract", self.source, aliased_root / "strict-output")
+        self.assertNotEqual(strict.returncode, 0)
+        self.assertIn("symbolic-link component", strict.stderr)
+        anchored = run("extract-anchor", self.source, aliased_root, "anchored-output")
+        self.assertEqual(anchored.returncode, 0, anchored.stderr)
+        self.assertEqual((managed / "anchored-output/payload.txt").read_bytes(), b"safe")
+
+    def test_descriptor_anchor_rejects_untrusted_symlink_and_identity_mismatch(self):
+        self.source.write_bytes(build_cnt(files={"data.bin": b"safe"}))
+        first = self.root / "first-root"
+        second = self.root / "second-root"
+        first.mkdir()
+        second.mkdir()
+        linked = self.root / "linked-root"
+        linked.symlink_to(first, target_is_directory=True)
+        symlink = run("extract-anchor", self.source, first, "out", "mismatch", linked)
+        self.assertNotEqual(symlink.returncode, 0)
+        self.assertIn("open OS-provided application directory directly", symlink.stderr)
+        self.assertIn("trusted application anchor established=no", symlink.stderr)
+        mismatch = run("extract-anchor", self.source, first, "out", "mismatch", second)
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn("identity does not match", mismatch.stderr)
+        self.assertIn("trusted application anchor established=no", mismatch.stderr)
+        self.assertFalse((first / "out").exists())
+        self.assertFalse((second / "out").exists())
+
+    def test_descriptor_anchor_replacement_aborts_and_cleans_only_pinned_directory(self):
+        self.source.write_bytes(build_cnt(files={"large.bin": bytes(20000)}))
+        root = self.root / "Documents"
+        root.mkdir()
+        result = run("extract-anchor", self.source, root, "new-output", "replace")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("extraction stage source and output identity verification", result.stderr)
+        self.assertIn("application directory no longer names the retained directory", result.stderr)
+        self.assertIn("trusted application anchor established=yes", result.stderr)
+        self.assertFalse((root / "new-output").exists())
+        backup = self.root / "Documents.original"
+        self.assertTrue(backup.is_dir())
+        self.assertEqual(list(backup.glob("*.rxpkg-stage-*")), [])
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_descriptor_anchor_preserves_racing_destination_and_cleans_stage(self):
+        self.source.write_bytes(build_cnt(files={"large.bin": bytes(20000)}))
+        root = self.root / "Documents"
+        root.mkdir()
+        result = run("extract-anchor", self.source, root, "raced-output", "destination")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("without replacing", result.stderr)
+        self.assertEqual((root / "raced-output/preserve.txt").read_text(), "preserve")
+        self.assertEqual(list(root.glob("*.rxpkg-stage-*")), [])
+
+    def test_descriptor_anchor_cancellation_cleans_stage(self):
+        self.source.write_bytes(build_cnt(files={"large.bin": bytes(20000)}))
+        root = self.root / "temporary"
+        root.mkdir()
+        result = run("extract-anchor", self.source, root, "cancelled", "cancel")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cancel", result.stderr)
+        self.assertFalse((root / "cancelled").exists())
+        self.assertEqual(list(root.glob("*.rxpkg-stage-*")), [])
 
     def test_offline_plaintext_self_test_rejects_corrupted_source_and_cleans_output(self):
         fixture = self.root / "self-test.cnt"

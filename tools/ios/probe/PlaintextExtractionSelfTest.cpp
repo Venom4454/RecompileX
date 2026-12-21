@@ -1,16 +1,20 @@
 #include "PlaintextExtractionSelfTest.hpp"
 #include "GamePackage.hpp"
+#include "SandboxPath.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <dirent.h>
 #include <fstream>
+#include <fcntl.h>
 #include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace RxPkg {
@@ -23,6 +27,17 @@ constexpr std::uint32_t ExpectedEntryCount = 6;
 constexpr std::uint32_t ExpectedFileCount = 4;
 constexpr std::uint32_t MaxSelfTestChunkBytes = 4u << 20;
 
+class SelfTestDescriptor {
+public:
+    explicit SelfTestDescriptor(int descriptor = -1) : descriptor_(descriptor) {}
+    ~SelfTestDescriptor() { if (descriptor_ >= 0) static_cast<void>(::close(descriptor_)); }
+    SelfTestDescriptor(const SelfTestDescriptor&) = delete;
+    SelfTestDescriptor& operator=(const SelfTestDescriptor&) = delete;
+    int Get() const { return descriptor_; }
+private:
+    int descriptor_;
+};
+
 struct SelfTestManifest {
     std::string sourceSHA256;
     std::map<std::string, std::string> files;
@@ -30,10 +45,52 @@ struct SelfTestManifest {
 
 struct PrivateDirectory {
     std::filesystem::path path;
+    std::string name;
+    int parentDescriptor = -1;
+    int descriptor = -1;
+    dev_t parentDevice = 0;
+    ino_t parentInode = 0;
     dev_t device = 0;
     ino_t inode = 0;
     bool created = false;
+
+    PrivateDirectory() = default;
+    PrivateDirectory(const PrivateDirectory&) = delete;
+    PrivateDirectory& operator=(const PrivateDirectory&) = delete;
+    PrivateDirectory(PrivateDirectory&& other) noexcept
+        : path(std::move(other.path)), name(std::move(other.name)), parentDescriptor(other.parentDescriptor),
+          descriptor(other.descriptor), parentDevice(other.parentDevice), parentInode(other.parentInode),
+          device(other.device), inode(other.inode), created(other.created) {
+        other.parentDescriptor = -1;
+        other.descriptor = -1;
+        other.created = false;
+    }
+    PrivateDirectory& operator=(PrivateDirectory&& other) noexcept {
+        if (this != &other) {
+            if (descriptor >= 0) static_cast<void>(::close(descriptor));
+            if (parentDescriptor >= 0) static_cast<void>(::close(parentDescriptor));
+            path = std::move(other.path);
+            name = std::move(other.name);
+            parentDescriptor = other.parentDescriptor;
+            descriptor = other.descriptor;
+            parentDevice = other.parentDevice;
+            parentInode = other.parentInode;
+            device = other.device;
+            inode = other.inode;
+            created = other.created;
+            other.parentDescriptor = -1;
+            other.descriptor = -1;
+            other.created = false;
+        }
+        return *this;
+    }
+    ~PrivateDirectory() {
+        if (descriptor >= 0) static_cast<void>(::close(descriptor));
+        if (parentDescriptor >= 0) static_cast<void>(::close(parentDescriptor));
+    }
 };
+
+std::atomic<std::uint64_t> privateDirectorySequence{0};
 
 bool IsSHA256(const std::string& value) {
     if (value.size() != 64) return false;
@@ -109,45 +166,161 @@ std::string HashRetainedSource(PackageSource& source, const std::atomic_bool* ca
     return hash.HexDigest();
 }
 
-PrivateDirectory CreatePrivateDirectory(const std::filesystem::path& parent) {
-    std::error_code error;
-    if (!std::filesystem::is_directory(parent, error) || error)
-        throw std::runtime_error("self-test temporary parent is not an accessible directory");
-    std::string pattern = (parent / "RecompileX-Plaintext-CNT-SelfTest-XXXXXX").string();
-    std::vector<char> mutablePattern(pattern.begin(), pattern.end());
-    mutablePattern.push_back('\0');
-    char* created = ::mkdtemp(mutablePattern.data());
-    if (!created) throw std::runtime_error("cannot create private self-test temporary directory: " + std::string(std::strerror(errno)));
+PrivateDirectory CreatePrivateDirectory(int parentDescriptor, const std::filesystem::path& parentIdentityPath) {
+    if (parentDescriptor < 0 || parentIdentityPath.empty() || !parentIdentityPath.is_absolute())
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "validate application-provided temporary root", "<trusted root>", EINVAL, false));
     PrivateDirectory directory;
-    directory.path = created;
-    struct stat status {};
-    if (::lstat(created, &status) != 0 || !S_ISDIR(status.st_mode) || S_ISLNK(status.st_mode)) {
-        static_cast<void>(::rmdir(created));
-        throw std::runtime_error("cannot establish private self-test temporary directory identity");
+    directory.parentDescriptor = ::dup(parentDescriptor);
+    if (directory.parentDescriptor < 0)
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "retain temporary root descriptor", "<trusted root>", errno, false));
+    if (::fcntl(directory.parentDescriptor, F_SETFD, FD_CLOEXEC) != 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "mark temporary root descriptor close-on-exec", "<trusted root>", error, false));
     }
+    struct stat parentStatus {};
+    if (::fstat(directory.parentDescriptor, &parentStatus) != 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "inspect retained temporary root", "<trusted root>", error, false));
+    }
+    if (!S_ISDIR(parentStatus.st_mode))
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "temporary root descriptor is not a directory", "<trusted root>", ENOTDIR, false));
+    SelfTestDescriptor named(::open(parentIdentityPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (named.Get() < 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "open OS-provided temporary root directly", "<trusted root>", error, false));
+    }
+    struct stat namedStatus {};
+    if (::fstat(named.Get(), &namedStatus) != 0) {
+        const int error = errno;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "inspect reopened temporary root", "<trusted root>", error, false));
+    }
+    if (namedStatus.st_dev != parentStatus.st_dev || namedStatus.st_ino != parentStatus.st_ino)
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test temporary anchor establishment", "temporary root identity does not match its OS-provided path",
+            "<trusted root>", ESTALE, false));
+    directory.parentDevice = parentStatus.st_dev;
+    directory.parentInode = parentStatus.st_ino;
+    for (unsigned attempt = 0; attempt < 1024; ++attempt) {
+        directory.name = "RecompileX-Plaintext-CNT-SelfTest-" + std::to_string(static_cast<unsigned long long>(::getpid())) +
+            "-" + std::to_string(privateDirectorySequence.fetch_add(1, std::memory_order_relaxed));
+        if (::mkdirat(directory.parentDescriptor, directory.name.c_str(), 0700) == 0) break;
+        if (errno != EEXIST) {
+            const int error = errno;
+            throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+                "self-test scratch creation", "create private scratch directory relative to temporary root", directory.name, error, true));
+        }
+        directory.name.clear();
+    }
+    if (directory.name.empty()) throw std::runtime_error("self-test cannot allocate a unique private temporary directory");
+    directory.descriptor = ::openat(directory.parentDescriptor, directory.name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (directory.descriptor < 0) {
+        const int error = errno;
+        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test scratch identity", "open private scratch directory without following symlinks", directory.name, error, true));
+    }
+    struct stat status {};
+    struct stat namedDirectory {};
+    if (::fstat(directory.descriptor, &status) != 0) {
+        const int error = errno;
+        static_cast<void>(::close(directory.descriptor));
+        directory.descriptor = -1;
+        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test scratch identity", "inspect private scratch directory", directory.name, error, true));
+    }
+    if (::fstatat(directory.parentDescriptor, directory.name.c_str(), &namedDirectory, AT_SYMLINK_NOFOLLOW) != 0) {
+        const int error = errno;
+        if (directory.descriptor >= 0) static_cast<void>(::close(directory.descriptor));
+        directory.descriptor = -1;
+        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test scratch identity", "revalidate private scratch directory entry", directory.name, error, true));
+    }
+    if (!S_ISDIR(status.st_mode) || !S_ISDIR(namedDirectory.st_mode) || status.st_dev != namedDirectory.st_dev ||
+        status.st_ino != namedDirectory.st_ino) {
+        if (directory.descriptor >= 0) static_cast<void>(::close(directory.descriptor));
+        directory.descriptor = -1;
+        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test scratch identity", "private scratch directory identity changed", directory.name, ESTALE, true));
+    }
+    directory.path = parentIdentityPath / directory.name;
     directory.device = status.st_dev;
     directory.inode = status.st_ino;
     directory.created = true;
     return directory;
 }
 
+bool RemovePrivateContents(int descriptor) noexcept {
+    DIR* raw = ::fdopendir(::dup(descriptor));
+    if (!raw) return false;
+    bool success = true;
+    for (;;) {
+        errno = 0;
+        dirent* item = ::readdir(raw);
+        if (!item) {
+            if (errno != 0) success = false;
+            break;
+        }
+        if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
+        struct stat named {};
+        if (::fstatat(descriptor, item->d_name, &named, AT_SYMLINK_NOFOLLOW) != 0) {
+            success = false;
+            continue;
+        }
+        if (S_ISDIR(named.st_mode)) {
+            SelfTestDescriptor child(::openat(descriptor, item->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+            struct stat opened {};
+            if (child.Get() < 0 || ::fstat(child.Get(), &opened) != 0 || opened.st_dev != named.st_dev || opened.st_ino != named.st_ino ||
+                !RemovePrivateContents(child.Get())) {
+                success = false;
+                continue;
+            }
+            struct stat current {};
+            if (::fstatat(descriptor, item->d_name, &current, AT_SYMLINK_NOFOLLOW) != 0 || current.st_dev != named.st_dev ||
+                current.st_ino != named.st_ino || ::unlinkat(descriptor, item->d_name, AT_REMOVEDIR) != 0) success = false;
+        } else if (::unlinkat(descriptor, item->d_name, 0) != 0) {
+            success = false;
+        }
+    }
+    if (::closedir(raw) != 0) success = false;
+    return success;
+}
+
 bool RemovePrivateDirectory(const PrivateDirectory& directory) noexcept {
     if (!directory.created) return true;
-    struct stat status {};
-    if (::lstat(directory.path.c_str(), &status) != 0) return errno == ENOENT;
-    if (!S_ISDIR(status.st_mode) || S_ISLNK(status.st_mode) || status.st_dev != directory.device || status.st_ino != directory.inode)
+    struct stat parentStatus {};
+    struct stat opened {};
+    struct stat named {};
+    if (directory.parentDescriptor < 0 || directory.descriptor < 0 ||
+        ::fstat(directory.parentDescriptor, &parentStatus) != 0 || parentStatus.st_dev != directory.parentDevice ||
+        parentStatus.st_ino != directory.parentInode || ::fstat(directory.descriptor, &opened) != 0 ||
+        opened.st_dev != directory.device || opened.st_ino != directory.inode ||
+        ::fstatat(directory.parentDescriptor, directory.name.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISDIR(named.st_mode) || named.st_dev != directory.device || named.st_ino != directory.inode)
         return false;
-    std::error_code error;
-    std::filesystem::remove_all(directory.path, error);
-    return !error && !std::filesystem::exists(directory.path, error) && !error;
+    if (!RemovePrivateContents(directory.descriptor)) return false;
+    struct stat current {};
+    return ::fstatat(directory.parentDescriptor, directory.name.c_str(), &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISDIR(current.st_mode) && current.st_dev == directory.device && current.st_ino == directory.inode &&
+        ::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR) == 0;
 }
 
 }
 
-PlaintextSelfTestResult RunPlaintextExtractionSelfTest(const std::filesystem::path& fixture,
-                                                        const std::filesystem::path& manifestPath,
-                                                        const std::filesystem::path& temporaryParent,
-                                                        const PlaintextSelfTestLimits& limits) {
+PlaintextSelfTestResult RunPlaintextExtractionSelfTestAt(const std::filesystem::path& fixture,
+                                                          const std::filesystem::path& manifestPath,
+                                                          int trustedTemporaryParentDescriptor,
+                                                          const std::filesystem::path& trustedTemporaryParentIdentityPath,
+                                                          const PlaintextSelfTestLimits& limits) {
     PlaintextSelfTestResult result;
     PrivateDirectory temporary;
     std::string failure;
@@ -175,13 +348,13 @@ PlaintextSelfTestResult RunPlaintextExtractionSelfTest(const std::filesystem::pa
             inspection.declaredEntryCount != ExpectedEntryCount || inspection.parsedEntryCount != ExpectedEntryCount ||
             inspection.parsedProtectedEntryCount != 0 || !inspection.entryTableValidated || inspection.titleId != ExpectedTitleId)
             throw std::runtime_error("embedded self-test CNT inspection assertions failed: " + inspection.diagnostic);
-        temporary = CreatePrivateDirectory(temporaryParent);
+        temporary = CreatePrivateDirectory(trustedTemporaryParentDescriptor, trustedTemporaryParentIdentityPath);
         const auto output = temporary.path / "extracted";
         ExtractLimits extractLimits;
         extractLimits.chunkBytes = limits.chunkBytes;
         extractLimits.cancelled = limits.cancelled;
         extractLimits.progress = limits.progress;
-        const Extraction extraction = ExtractPlaintextMetadata(source, output, extractLimits);
+        const Extraction extraction = ExtractPlaintextMetadataAt(source, temporary.descriptor, temporary.path, "extracted", extractLimits);
         result.extractedFileCount = extraction.files;
         result.directoryStructureValid = extraction.directoryStructureValid;
         result.gameInputEligible = extraction.gameInputEligible;
@@ -219,6 +392,23 @@ PlaintextSelfTestResult RunPlaintextExtractionSelfTest(const std::filesystem::pa
     if (result.passed) result.diagnostic = "all embedded plaintext extraction self-test assertions passed";
     else if (!result.cleanupSucceeded) result.diagnostic = failure.empty() ? "self-test temporary output cleanup failed" : failure + "; self-test temporary output cleanup failed";
     else result.diagnostic = failure.empty() ? "one or more embedded plaintext extraction self-test assertions failed" : failure;
+    return result;
+}
+
+PlaintextSelfTestResult RunPlaintextExtractionSelfTest(const std::filesystem::path& fixture,
+                                                        const std::filesystem::path& manifestPath,
+                                                        const std::filesystem::path& temporaryParent,
+                                                        const PlaintextSelfTestLimits& limits) {
+    const int descriptor = ::open(temporaryParent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (descriptor < 0) {
+        PlaintextSelfTestResult result;
+        result.cleanupSucceeded = true;
+        result.diagnostic = Internal::FormatApplicationAnchorDiagnostic(
+            "self-test anchor establishment", "open OS-provided temporary directory directly", "<trusted root>", errno, false);
+        return result;
+    }
+    const auto result = RunPlaintextExtractionSelfTestAt(fixture, manifestPath, descriptor, temporaryParent, limits);
+    static_cast<void>(::close(descriptor));
     return result;
 }
 

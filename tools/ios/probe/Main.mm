@@ -8,6 +8,7 @@
 #include "GamePackage.hpp"
 #include "PkgInspector.hpp"
 #include "PlaintextExtractionSelfTest.hpp"
+#include "SandboxPath.hpp"
 #if defined(RXPROBE_TOOLCHAIN)
 #include "Toolchain.hpp"
 #endif
@@ -20,17 +21,31 @@
 #include <exception>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <chrono>
 #include <filesystem>
+#include <fcntl.h>
 #include <memory>
 #include <optional>
 #include <exception>
 #include <os/proc.h>
+#include <unistd.h>
 
 #if TARGET_OS_SIMULATOR || !defined(__arm64__)
 #error RxProbe requires a physical ARM64 iOS device
 #endif
+
+class RxProbeScopedDescriptor {
+public:
+    explicit RxProbeScopedDescriptor(int descriptor = -1) : descriptor_(descriptor) {}
+    ~RxProbeScopedDescriptor() { if (descriptor_ >= 0) static_cast<void>(::close(descriptor_)); }
+    RxProbeScopedDescriptor(const RxProbeScopedDescriptor&) = delete;
+    RxProbeScopedDescriptor& operator=(const RxProbeScopedDescriptor&) = delete;
+    int Get() const { return descriptor_; }
+private:
+    int descriptor_;
+};
 
 static NSString* appendRecord(NSString* stage) {
     NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
@@ -339,8 +354,14 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
                     if (controller) [controller report:progressText];
                 });
             };
-            const auto result = RxPkg::RunPlaintextExtractionSelfTest(fixture.fileSystemRepresentation,
-                manifest.fileSystemRepresentation, NSTemporaryDirectory().fileSystemRepresentation, limits);
+            NSString* temporaryPath = NSTemporaryDirectory();
+            RxProbeScopedDescriptor temporaryParent(::open(temporaryPath.fileSystemRepresentation,
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+            if (temporaryParent.Get() < 0)
+                throw std::runtime_error(RxPkg::Internal::FormatApplicationAnchorDiagnostic(
+                    "self-test anchor establishment", "open OS-provided temporary directory directly", "<trusted root>", errno, false));
+            const auto result = RxPkg::RunPlaintextExtractionSelfTestAt(fixture.fileSystemRepresentation,
+                manifest.fileSystemRepresentation, temporaryParent.Get(), temporaryPath.fileSystemRepresentation, limits);
             NSMutableString* details = [NSMutableString stringWithFormat:
                 @"%@ · Plaintext extraction self-test. Declared records: %u. Successfully parsed: %u. Extracted files: %u. Source SHA-256: %@ (%@). Manifest SHA-256: %@ (%@). Directory structure: %@. Preliminary executable candidacy: %@. Existing folder-input eligibility: %@. Full conversion readiness: %@. Temporary output cleanup: %@.",
                 result.passed ? @"PASS" : @"FAIL", static_cast<unsigned int>(result.declaredEntryCount),
@@ -484,7 +505,6 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
         return;
     }
     NSString* folderName = [@"RecompileX-Plaintext-CNT-" stringByAppendingString:NSUUID.UUID.UUIDString];
-    NSURL* output = [documents URLByAppendingPathComponent:folderName isDirectory:YES];
     __weak RxProbeController* weakController = self;
     [self report:[NSString stringWithFormat:@"Extracting named unprotected CNT files into Files > On My iPhone > RxProbe > %@. Tap Extract Plaintext CNT again to cancel at a checkpoint.", folderName]];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -510,7 +530,14 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
                                 if (controller) [controller report:progressText];
                             });
                         };
-                        const auto result = RxPkg::ExtractPlaintextMetadata(source, output.fileSystemRepresentation, limits);
+                        RxProbeScopedDescriptor documentsDescriptor(::open(documents.fileSystemRepresentation,
+                            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+                        if (documentsDescriptor.Get() < 0)
+                            throw std::runtime_error(RxPkg::Internal::FormatApplicationAnchorDiagnostic(
+                                "manual Documents extraction anchor establishment", "open OS-provided Documents directory directly",
+                                "<trusted root>", errno, false));
+                        const auto result = RxPkg::ExtractPlaintextMetadataAt(source, documentsDescriptor.Get(),
+                            documents.fileSystemRepresentation, std::string(folderName.UTF8String ?: ""), limits);
                         NSString* structure = result.directoryStructureValid ? @"valid" : @"not established";
                         NSString* eligible = result.gameInputEligible ? @"candidate for the existing folder route" : @"not established";
                         NSString* conversion = result.fullConversionReady ? @"validated" : @"not established";

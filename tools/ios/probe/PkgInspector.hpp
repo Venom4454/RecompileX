@@ -140,6 +140,9 @@ Extraction ExtractPlaintextMetadata(const std::filesystem::path& path, const std
                                     const ExtractLimits& limits = {});
 Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem::path& output,
                                     const ExtractLimits& limits = {});
+Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
+                                      const std::filesystem::path& trustedParentIdentityPath,
+                                      const std::string& outputName, const ExtractLimits& limits = {});
 GameDirectoryValidation ValidateGameDirectory(const std::filesystem::path& path, const std::string& expectedTitleId = {});
 std::string FormatName(PackageFormat format);
 std::string AccessName(AccessState state);

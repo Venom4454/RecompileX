@@ -144,11 +144,11 @@ synthetic CNT resource generation is exercised by the host regression. This
 checks Linux host behavior only; it does not simulate Darwin filesystem
 semantics, AppleClang, Xcode or iPhoneOS linking.
 
-At the current preflight revision, the complete host suite passed 272 cases:
-260 passed and 12 existing skips, including 62/62 dedicated PKG tests. GCC
-conversion-warning checks passed, and the dedicated PKG tests passed ASan and
-UBSan with LeakSanitizer disabled. This Linux workspace has no `clang++`,
-CMake, Xcode or Apple SDK, so no Apple-specific result is claimed.
+At the current revision, the complete host suite passed 278 cases: 266 passed
+and 12 existing skips, including 68/68 dedicated PKG tests. GCC conversion-
+warning checks passed, and all 68 PKG cases passed ASan/UBSan with
+LeakSanitizer disabled. This Linux workspace has no `clang++`, CMake, Xcode or
+Apple SDK, so no Apple-specific result is claimed.
 
 On a Mac mini with Xcode 26.6, Command Line Tools, CMake, Ninja, Python 3,
 Git, `zip`, `unzip`, `ditto`, `rsync` and `ccache` available, use this local
@@ -532,35 +532,38 @@ entry files from an accessible standalone CNT metadata container. It uses
 checked offsets, bounded chunks, free-space preflight, cancellation/progress,
 case-insensitive collision checks and fd-relative no-follow output traversal.
 All non-ASCII entry names are conservatively refused so Unicode-normalization
-collisions cannot reach the filesystem. A retained descriptor and dev/inode,
-size, modification-time and change-time checks bind inspection to extraction;
-source replacement, truncation or modification aborts publication. Staging is
-private, output files and directories are flushed, and atomic no-replace
-promotion ensures a concurrently created destination is preserved. The
-output parent is re-walked without following symlinks before publication. On
-Apple systems, only exact root alias targets `/var` → `private/var` or
-`/private/var`, `/tmp` → `private/tmp` or `/private/tmp`, and `/tmp` →
-`private/var/tmp` or `/private/var/tmp` are normalized. This covers the
-documented filesystem spellings considered for sandbox Documents and
-temporary locations without trusting a caller-provided target. Every
-remaining component is opened descriptor-relative with `O_NOFOLLOW`; other
-symlinked ancestors are rejected. Path failures identify the failing
-component, errno and description, classified cause and whether a trusted
-root alias was resolved. UUID-shaped sandbox components are redacted. Its
-hard ceilings are
+collisions cannot reach the filesystem. A retained source descriptor and
+dev/inode, size, modification-time and change-time checks bind inspection to
+extraction; source replacement, truncation or modification aborts
+publication. Staging is private, output files and directories are flushed,
+and atomic no-replace promotion ensures a concurrently created destination is
+preserved. Existing path-based host calls keep their strict component-by-
+component no-follow parent walk. The two iOS routes use a separate trusted
+application-anchor call: `Main.mm` opens the Foundation-provided temporary or
+Documents directory directly with `O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW`, then
+passes that retained descriptor and the OS-provided directory identity path
+to C++. The extractor does not open `/` and walk restricted application
+sandbox ancestors. It directly reopens the trusted root to compare dev/inode
+before publication; all descendants, staging and cleanup remain relative to
+the retained descriptor with `O_NOFOLLOW`. This trust applies only to the
+application-selected root, never package-provided paths. Anchor diagnostics
+identify the extraction stage and operation, errno and description, and
+whether the trusted application anchor was established, without printing its
+private absolute path. Its hard ceilings are
 65,536 entries, 64 MiB of parsed metadata and 4 MiB per streaming chunk. The
 standalone CNT API does not read the finalized PKG PFS. Its named entries may
 form a basic game directory if they include `sce_sys/param.json` and an
 `eboot.bin` candidate; this does not mean the container is a supported retail
 game package or that conversion is ready.
 
-RxProbe's **Extract Plaintext CNT** action now calls the same API on a locally
-selected standalone CNT. It writes a new UUID-named folder under RxProbe's
-Documents directory, which the app exposes in Files using
-`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`. Existing output
-is never replaced. The action runs asynchronously, coordinates the source
-read, balances security-scoped access, shows bounded byte-progress updates and
-can be cancelled at extraction checkpoints. The output summary distinguishes
+RxProbe's **Extract Plaintext CNT** action calls the same transaction engine
+on a locally selected standalone CNT. It directly opens the Foundation-
+provided Documents directory and writes a new UUID-named child relative to
+that descriptor. The app exposes Documents in Files using `UIFileSharingEnabled`
+and `LSSupportsOpeningDocumentsInPlace`. Existing output is never replaced.
+The action runs asynchronously, coordinates the source read, balances
+security-scoped access, shows bounded byte-progress updates and can be
+cancelled at extraction checkpoints. The output summary distinguishes
 directory structure, preliminary game-input eligibility and full conversion
 readiness. An eligible folder can be selected through the existing **7.
 Convert Game** folder route; that route still runs its authoritative SELF
@@ -693,11 +696,27 @@ placed in fixtures.
 
 #### Validation and integration status
 
-`bash tools/ios/probe/test-host.sh` passed all 272 host cases: 260 passed and
-12 existing skips. The dedicated CNT/PKG suite has 62 cases; all 62 also passed
-ASan/UBSan with LeakSanitizer disabled. It compiled and
-ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
-syntax checks. The user separately reports Xcode 26.6 / iPhoneOS SDK 26.5 successfully compiled and linked the integrated Objective-C++ app before the earlier flat-resource verifier failure. The later physical self-test confirmed the flat bundle resources and pinned digests and parsed 6/6 records, but extracted 0 files because output-parent validation failed. The old diagnostic omitted the component and errno; this workspace cannot establish the physical cause. Host tests cover trusted relative/absolute Apple alias forms, untrusted targets, safe extraction/digests, missing and non-directory components, symlink refusal, cancellation, cleanup and races. This Linux workspace has no Apple SDK or xcodebuild; the current C++ correction has not been Apple-compiled or physically retested.
+`bash tools/ios/probe/test-host.sh` passed 278 host cases: 266 passed and 12
+existing skips. The dedicated CNT/PKG suite now has 68 passing cases. All 68
+also passed ASan/UBSan with LeakSanitizer disabled. GCC strict
+`-Wconversion -Wsign-conversion -Werror` checks passed. New fixtures cover
+direct directory descriptors, temporary/Documents-style roots, an aliased
+ancestor rejected by the strict path API but accepted through a retained
+trusted descriptor, anchor/path identity mismatch and replacement, untrusted
+final symlinks, concurrent destination creation, cancellation and cleanup.
+The deterministic alias fixture is not a simulation of iOS EPERM.
+
+On December 21, 2026 at 02:13:11 UTC, the user reported a physical iOS 27.3
+LiveContainer self-test: source and manifest hashes matched, 6/6 entries
+parsed, 0 files extracted, and cleanup passed. The exact failure was
+`component[0] private`, EPERM / errno 1 during the old root-to-leaf parent
+walk. Available-process-memory samples were 8,571,877,584 before and
+8,570,910,928 after; they are point samples, not peak memory. The new iOS
+flows directly open the OS-provided application directory and pass its
+retained descriptor into the shared transaction engine. This Linux workspace
+cannot compile Objective-C++ for iPhoneOS or establish whether the direct
+Foundation path opens and revalidates successfully under LiveContainer. No
+physical extraction acceptance is claimed.
 
 CMake keeps `PkgInspector.cpp` and the native self-test implementation in
 always-built `probe_image`. The full-toolchain configuration still includes
@@ -705,11 +724,13 @@ always-built `probe_image`. The full-toolchain configuration still includes
 **8. Update RecompileX**, **Inspect PS5 PKG** and **Extract Plaintext CNT**, and
 adds **Test Plaintext Extraction**. The standard integrated workflow remains
 Codemagic **`rxprobe-toolchain-ipa`** (“RxProbe with on-device toolchain”).
-No build or workflow dispatch was initiated. A manual integrated build is
-justified because it can validate the new extraction and Files handoff on
-iPhone, not merely reporting changes. The corrected parser was physically
-accepted for both packages; finalized PFS access and conversion remain
-unsupported.
+No build or workflow dispatch was initiated. A future full integrated build
+may be needed for physical validation, but it is not recommended from Linux
+host success alone. First run the local Mac preflight and build procedure in
+the section above, review its Apple-target settings and package output, then
+reassess the smallest user-authorized validation. The workflow must remain
+`rxprobe-toolchain-ipa`. The corrected parser was physically accepted for both
+packages; finalized PFS access and conversion remain unsupported.
 
 #### Self-contained offline plaintext extraction self-test
 
@@ -732,24 +753,27 @@ matches, verified fixture and manifest hashes, a valid basic directory, and a
 preliminary executable candidate. The report must say full conversion
 readiness is **not established**, output cleanup passed, and include elapsed
 time plus before/after system-reported available-process-memory point samples
-(not peak memory). The self-test extracts only beneath its unique app-private
-temporary directory and removes it on every outcome. It can be run repeatedly.
+(not peak memory). The self-test directly opens the Foundation-provided app temporary directory,
+creates a unique private scratch directory relative to its retained
+descriptor, extracts beneath a second retained scratch descriptor, and
+removes only that identity-verified scratch directory on every outcome. It
+can be run repeatedly.
 Tap the action again while it is active to request cancellation; the test may
 finish before a cancellation tap can be observed. Host tests exercise the
 cancellation path and cleanup.
 
-The first user-reported physical run on December 20, 2026 confirmed the flat
-bundle resource lookup and both pinned resource SHA-256 values, then parsed all
-six CNT records. It failed before extracting any files with the old generic
-destination-parent error; cleanup passed. Directory validation, executable
-candidacy and conversion readiness were not established. The log did not
-include the failing path component or errno, so the exact physical cause is
-unknown. Rejection of an absolute system alias target is a plausible cause,
-which the native resolver now handles narrowly, but this remains a hypothesis
-until an integrated build is physically retested. Available-memory values in
-that report (8,569,059,440 bytes before; 8,567,519,344 after) are point
-samples, not peak-memory measurements. Do not mark extraction accepted until
-the self-test and manual Documents extraction route are retested.
+The December 20, 2026 physical run confirmed the flat bundle resource lookup
+and pinned hashes, parsed all six records, then failed before extracting any
+files with a generic parent error; cleanup passed. Its component and errno
+were unavailable. A December 21 follow-up supplied the exact failure:
+`openat` of absolute-path component `[0] private` returned EPERM / errno 1;
+6/6 records and both resource hashes still verified, 0 files were written,
+and cleanup passed. This confirms the component-by-component ancestor walk as
+the immediate failure. Available-memory samples (8,571,877,584 before and
+8,570,910,928 after) are not peak measurements. The new descriptor-anchored
+path has host regression coverage but has not been Apple-compiled or
+physically retested. Do not mark extraction accepted until both the self-test
+and manual Documents route are retested on the device.
 
 Artifact verification requires both embedded resources at the exact flat
 bundle paths, checks their fixed hashes and size bounds, and checks the final
@@ -835,13 +859,16 @@ partial descriptors, >32 GiB absolute offsets, truncated input and extraction
 exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
 entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases.
-The current full applicable host suite
-reports 272 cases: 260 passed and 12 existing skips; the dedicated CNT/PKG
-suite has 62 cases, all of which passed ASan/UBSan with LeakSanitizer disabled. `clang++` is not installed in this workspace. The
-Linux tests do not establish Apple
-compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
-retail package access or physical PRAGMATA PFS/extraction compatibility. The
-user-reported CNT table and public metadata results are recorded above.
+The current full applicable host suite reports 278 cases: 266 passed and 12
+existing skips; the dedicated CNT/PKG suite has 68 cases, and all 68 passed
+ASan/UBSan with LeakSanitizer disabled. GCC strict conversion warnings passed;
+`clang++` is not installed in this workspace. The Linux tests do not establish
+Apple compilation, Darwin directory-fsync behavior, iOS file-provider
+behavior, or successful direct opening/revalidation of Foundation-provided
+temporary and Documents roots. They also do not establish retail package
+access or PRAGMATA PFS/extraction compatibility. The exact physical
+`/private`/EPERM report and the descriptor-anchor correction are recorded
+above.
 The supported unprotected metadata extraction path is covered end to end with
 original synthetic fixtures, including rejection of malformed tables and
 protected entries before publication; no authorized real unprotected CNT input

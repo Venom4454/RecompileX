@@ -4,13 +4,27 @@
 #include <atomic>
 #include <dirent.h>
 #include <filesystem>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 namespace {
+
+class HostDescriptor {
+public:
+    explicit HostDescriptor(int descriptor = -1) : descriptor_(descriptor) {}
+    ~HostDescriptor() { if (descriptor_ >= 0) static_cast<void>(::close(descriptor_)); }
+    HostDescriptor(const HostDescriptor&) = delete;
+    HostDescriptor& operator=(const HostDescriptor&) = delete;
+    int Get() const { return descriptor_; }
+private:
+    int descriptor_;
+};
 
 std::string Quote(const std::string& value) {
     std::string result = "\"";
@@ -138,6 +152,53 @@ int main(int argc, char** argv) {
                       << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")
                       << ",\"fullConversionReady\":" << (result.fullConversionReady ? "true" : "false")
                       << ",\"titleId\":" << Quote(result.titleId) << ",\"diagnostic\":" << Quote(result.diagnostic) << "}\n";
+            return 0;
+        }
+        if (mode == "extract-anchor" && argc >= 5 && argc <= 7) {
+            const std::filesystem::path root = argv[3];
+            const std::string outputName = argv[4];
+            const std::string race = argc >= 6 ? argv[5] : "none";
+            const std::filesystem::path identityPath = argc == 7 ? argv[6] : root;
+            HostDescriptor descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+            if (descriptor.Get() < 0) throw std::runtime_error("host test could not open trusted directory anchor");
+            RxPkg::PackageSource source(argv[2]);
+            RxPkg::ExtractLimits limits;
+            limits.chunkBytes = 4096;
+            std::atomic_bool cancelled{false};
+            bool injected = false;
+            if (race == "cancel") {
+                limits.cancelled = &cancelled;
+                limits.progress = [&](std::uint64_t, std::uint64_t) { cancelled.store(true, std::memory_order_release); };
+            } else if (race != "none" && race != "mismatch") {
+                limits.progress = [&](std::uint64_t, std::uint64_t) {
+                    if (injected) return;
+                    injected = true;
+                    if (race == "destination") {
+                        if (::mkdirat(descriptor.Get(), outputName.c_str(), 0700) != 0)
+                            throw std::runtime_error("test could not create a racing extraction destination");
+                        HostDescriptor marker(::openat(descriptor.Get(), (outputName + "/preserve.txt").c_str(),
+                            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+                        if (marker.Get() < 0) throw std::runtime_error("test could not create the racing destination marker");
+                        const char markerBytes[] = "preserve";
+                        if (::write(marker.Get(), markerBytes, sizeof(markerBytes) - 1) != static_cast<ssize_t>(sizeof(markerBytes) - 1))
+                            throw std::runtime_error("test could not write the racing destination marker");
+                    } else if (race == "replace") {
+                        const auto backup = root.string() + ".original";
+                        if (::rename(root.c_str(), backup.c_str()) != 0 || ::mkdir(root.c_str(), 0700) != 0)
+                            throw std::runtime_error("test could not replace the trusted anchor path");
+                    }
+                };
+            }
+            const std::size_t descriptorsBefore = OpenDescriptorCount();
+            const auto result = RxPkg::ExtractPlaintextMetadataAt(source, descriptor.Get(), identityPath, outputName, limits);
+            const std::size_t descriptorsAfter = OpenDescriptorCount();
+            std::cout << "{\"files\":" << result.files << ",\"bytes\":" << result.bytes
+                      << ",\"directoryStructureValid\":" << (result.directoryStructureValid ? "true" : "false")
+                      << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")
+                      << ",\"fullConversionReady\":" << (result.fullConversionReady ? "true" : "false")
+                      << ",\"descriptorCountBefore\":" << descriptorsBefore
+                      << ",\"descriptorCountAfter\":" << descriptorsAfter
+                      << ",\"output\":" << Quote(result.directory.string()) << "}\n";
             return 0;
         }
         if (mode == "resolve-sandbox-alias" && argc == 5) {

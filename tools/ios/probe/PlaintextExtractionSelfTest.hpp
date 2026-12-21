@@ -51,6 +51,11 @@ PlaintextSelfTestResult RunPlaintextExtractionSelfTest(const std::filesystem::pa
                                                         const std::filesystem::path& manifest,
                                                         const std::filesystem::path& temporaryParent,
                                                         const PlaintextSelfTestLimits& limits = {});
+PlaintextSelfTestResult RunPlaintextExtractionSelfTestAt(const std::filesystem::path& fixture,
+                                                          const std::filesystem::path& manifest,
+                                                          int trustedTemporaryParentDescriptor,
+                                                          const std::filesystem::path& trustedTemporaryParentIdentityPath,
+                                                          const PlaintextSelfTestLimits& limits = {});
 
 }
 

@@ -73,6 +73,22 @@ inline std::string FormatOutputTraversalDiagnostic(std::string_view action, std:
         (trustedAliasResolved ? "yes" : "no");
 }
 
+inline std::string FormatApplicationAnchorDiagnostic(std::string_view stage, std::string_view action,
+                                                      std::string_view component, int error,
+                                                      bool anchorEstablished) {
+    std::string safeName;
+    safeName.reserve(component.size());
+    for (char character : component) {
+        const auto value = static_cast<unsigned char>(character);
+        if (value >= 0x20 && value <= 0x7e && value != '\'' && value != '\\') safeName.push_back(static_cast<char>(value));
+        else safeName.push_back('?');
+    }
+    if (safeName.size() > 72) safeName = safeName.substr(0, 72) + "...";
+    return "extraction stage " + std::string(stage) + ": " + std::string(action) + " at component '" + safeName +
+        "' (errno " + std::to_string(error) + ": " + std::strerror(error) +"); trusted application anchor established=" +
+        (anchorEstablished ? "yes" : "no");
+}
+
 }
 
 #endif
