@@ -144,9 +144,9 @@ synthetic CNT resource generation is exercised by the host regression. This
 checks Linux host behavior only; it does not simulate Darwin filesystem
 semantics, AppleClang, Xcode or iPhoneOS linking.
 
-At the current revision, the complete host suite passed 278 cases: 266 passed
-and 12 existing skips, including 68/68 dedicated PKG tests. GCC conversion-
-warning checks passed, and all 68 PKG cases passed ASan/UBSan with
+At the current revision, the complete host suite passed 280 cases: 268 passed
+and 12 existing skips, including 70/70 dedicated PKG tests. GCC conversion-
+warning checks passed, and all 70 PKG cases passed ASan/UBSan with
 LeakSanitizer disabled. This Linux workspace has no `clang++`, CMake, Xcode or
 Apple SDK, so no Apple-specific result is claimed.
 
@@ -696,8 +696,8 @@ placed in fixtures.
 
 #### Validation and integration status
 
-`bash tools/ios/probe/test-host.sh` passed 278 host cases: 266 passed and 12
-existing skips. The dedicated CNT/PKG suite now has 68 passing cases. All 68
+`bash tools/ios/probe/test-host.sh` passed 280 host cases: 268 passed and 12
+existing skips. The dedicated CNT/PKG suite now has 70 passing cases. All 70
 also passed ASan/UBSan with LeakSanitizer disabled. GCC strict
 `-Wconversion -Wsign-conversion -Werror` checks passed. New fixtures cover
 direct directory descriptors, temporary/Documents-style roots, an aliased
@@ -746,35 +746,57 @@ on-device test is native C++ and does not need Python, a separate fixture,
 Files selection, or network access.
 
 After a user-authorized build of the full `rxprobe-toolchain-ipa` workflow is
-installed through its matching LiveContainer ZIP, turn on Airplane Mode and
-tap **Test Plaintext Extraction**. Expect `PASS`, six declared and six parsed
-CNT records, four extracted files, four individual expected/actual SHA-256
-matches, verified fixture and manifest hashes, a valid basic directory, and a
-preliminary executable candidate. The report must say full conversion
-readiness is **not established**, output cleanup passed, and include elapsed
-time plus before/after system-reported available-process-memory point samples
-(not peak memory). The self-test directly opens the Foundation-provided app temporary directory,
-creates a unique private scratch directory relative to its retained
-descriptor, extracts beneath a second retained scratch descriptor, and
-removes only that identity-verified scratch directory on every outcome. It
-can be run repeatedly.
-Tap the action again while it is active to request cancellation; the test may
-finish before a cancellation tap can be observed. Host tests exercise the
-cancellation path and cleanup.
+installed through its matching LiveContainer ZIP, turn on Airplane Mode and tap
+**Test Plaintext Extraction**. Expect `PASS`, six declared and six parsed CNT
+records, four extracted files, four individual expected/actual SHA-256 matches,
+verified fixture and manifest hashes, valid basic directory structure, and a
+preliminary executable candidate. The report must say full conversion readiness
+is **not established**, output cleanup passed, and include elapsed time plus
+before/after system-reported available-process-memory point samples (not peak
+memory). The self-test directly opens the Foundation-provided app temporary
+directory, creates a unique private scratch directory relative to its retained
+descriptor, extracts beneath a second retained scratch descriptor, and removes
+only that identity-verified scratch directory on every outcome. It can be run
+repeatedly. Tap the action again while active to request cancellation; the test
+may finish before a cancellation tap can be observed. Host tests exercise
+cancellation and cleanup.
 
-The December 20, 2026 physical run confirmed the flat bundle resource lookup
-and pinned hashes, parsed all six records, then failed before extracting any
-files with a generic parent error; cleanup passed. Its component and errno
-were unavailable. A December 21 follow-up supplied the exact failure:
-`openat` of absolute-path component `[0] private` returned EPERM / errno 1;
-6/6 records and both resource hashes still verified, 0 files were written,
-and cleanup passed. This confirms the component-by-component ancestor walk as
-the immediate failure. Available-memory samples (8,571,877,584 before and
-8,570,910,928 after) are not peak measurements. The new descriptor-anchored
-path has host regression coverage but has not been Apple-compiled or
-physically retested. Do not mark extraction accepted until both the self-test
-and manual Documents route are retested on the device.
+The user reports that the December 21, 2026 02:13 run verified both embedded
+resource digests and parsed all six records, but extracted zero bytes because
+opening `/private` during root-to-leaf traversal failed with `EPERM`. The
+December 21, 04:17 run physically exercised the descriptor-anchored correction:
+it extracted four files and reported 264,955/264,955 bytes, verified the source
+and manifest digests, and passed directory-structure validation. It then failed
+the self-test because extraction reported folder-input eligibility false while
+a subsequent validation reported a preliminary candidate. The report did not
+include individual extracted-file hashes. Cleanup passed in 0.01 s. The
+reported available-process-memory samples (8,572,139,728 before and
+8,570,452,176 after) are point samples, not peak measurements.
 
+Source review found both validation calls use the same directory validator and
+the same output. Extraction supplied the CNT-inspected title ID; the later
+self-test supplied the pinned synthetic `PPSA00000`, already checked during
+inspection. The validator sets preliminary candidate and eligibility together,
+so no deterministic code branch explains the device disagreement. A visibility
+or timing difference after publication is possible but unconfirmed. The self-
+test now carries one authoritative validation result from extraction, including
+the executable classification, eligibility bit, and detailed validation
+message; it no longer repeats the check. It attempts all four member hashes
+after extraction before evaluating eligibility assertions, and reports each
+hash result and the failed assertion. A host regression forces a title mismatch
+to verify all four file digests are still reported while overall status remains
+FAIL. The existing **7. Convert Game** route passes its selected directory to
+`RxConvert::ConvertGame`; the preliminary candidacy check is not its full SELF
+or conversion validator. Full conversion readiness remains unestablished.
+
+The self-test extraction and directory-eligibility correction has not been
+Apple-compiled or physically retested. Retest both **Test Plaintext Extraction**
+and manual **Extract Plaintext CNT** under LiveContainer before marking the
+self-test accepted. For the manual route, select an original authorized
+unprotected standalone CNT and verify the new Documents folder and its files;
+never use the protected PRAGMATA packages as extraction fixtures. The old
+December 20 generic ancestor report and December 21 `/private`/EPERM report
+remain historical evidence.
 Artifact verification requires both embedded resources at the exact flat
 bundle paths, checks their fixed hashes and size bounds, and checks the final
 IPA's app file inventory, bytes and permissions against the built `.app`. The
@@ -859,8 +881,8 @@ partial descriptors, >32 GiB absolute offsets, truncated input and extraction
 exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
 entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases.
-The current full applicable host suite reports 278 cases: 266 passed and 12
-existing skips; the dedicated CNT/PKG suite has 68 cases, and all 68 passed
+The current full applicable host suite reports 280 cases: 268 passed and 12
+existing skips; the dedicated CNT/PKG suite has 70 cases, and all 70 passed
 ASan/UBSan with LeakSanitizer disabled. GCC strict conversion warnings passed;
 `clang++` is not installed in this workspace. The Linux tests do not establish
 Apple compilation, Darwin directory-fsync behavior, iOS file-provider

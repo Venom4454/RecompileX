@@ -92,6 +92,24 @@ struct PrivateDirectory {
 
 std::atomic<std::uint64_t> privateDirectorySequence{0};
 
+bool RemoveEmptyDirectoryAt(int parentDescriptor, const std::string& name, dev_t device, ino_t inode) noexcept {
+    struct stat named {};
+    if (::fstatat(parentDescriptor, name.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(named.st_mode) ||
+        named.st_dev != device || named.st_ino != inode) return false;
+    struct stat current {};
+    if (::fstatat(parentDescriptor, name.c_str(), &current, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(current.st_mode) ||
+        current.st_dev != device || current.st_ino != inode) return false;
+    return ::unlinkat(parentDescriptor, name.c_str(), AT_REMOVEDIR) == 0;
+}
+
+DIR* OpenDirectoryStream(int descriptor) noexcept {
+    const int duplicate = ::dup(descriptor);
+    if (duplicate < 0) return nullptr;
+    DIR* listing = ::fdopendir(duplicate);
+    if (!listing) static_cast<void>(::close(duplicate));
+    return listing;
+}
+
 bool IsSHA256(const std::string& value) {
     if (value.size() != 64) return false;
     for (char character : value)
@@ -166,11 +184,12 @@ std::string HashRetainedSource(PackageSource& source, const std::atomic_bool* ca
     return hash.HexDigest();
 }
 
-PrivateDirectory CreatePrivateDirectory(int parentDescriptor, const std::filesystem::path& parentIdentityPath) {
+void CreatePrivateDirectory(PrivateDirectory& directory, int parentDescriptor,
+                            const std::filesystem::path& parentIdentityPath,
+                            const std::function<void(const std::filesystem::path&)>& afterIdentityRecorded) {
     if (parentDescriptor < 0 || parentIdentityPath.empty() || !parentIdentityPath.is_absolute())
         throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
             "self-test temporary anchor establishment", "validate application-provided temporary root", "<trusted root>", EINVAL, false));
-    PrivateDirectory directory;
     directory.parentDescriptor = ::dup(parentDescriptor);
     if (directory.parentDescriptor < 0)
         throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
@@ -207,10 +226,15 @@ PrivateDirectory CreatePrivateDirectory(int parentDescriptor, const std::filesys
             "<trusted root>", ESTALE, false));
     directory.parentDevice = parentStatus.st_dev;
     directory.parentInode = parentStatus.st_ino;
+    bool created = false;
     for (unsigned attempt = 0; attempt < 1024; ++attempt) {
         directory.name = "RecompileX-Plaintext-CNT-SelfTest-" + std::to_string(static_cast<unsigned long long>(::getpid())) +
             "-" + std::to_string(privateDirectorySequence.fetch_add(1, std::memory_order_relaxed));
-        if (::mkdirat(directory.parentDescriptor, directory.name.c_str(), 0700) == 0) break;
+        if (::mkdirat(directory.parentDescriptor, directory.name.c_str(), 0700) == 0) {
+            created = true;
+            directory.created = true;
+            break;
+        }
         if (errno != EEXIST) {
             const int error = errno;
             throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
@@ -218,11 +242,24 @@ PrivateDirectory CreatePrivateDirectory(int parentDescriptor, const std::filesys
         }
         directory.name.clear();
     }
-    if (directory.name.empty()) throw std::runtime_error("self-test cannot allocate a unique private temporary directory");
+    if (!created) throw std::runtime_error("self-test cannot allocate a unique private temporary directory");
+    struct stat createdStatus {};
+    const int identityResult = ::fstatat(directory.parentDescriptor, directory.name.c_str(), &createdStatus, AT_SYMLINK_NOFOLLOW);
+    if (identityResult != 0 || !S_ISDIR(createdStatus.st_mode)) {
+        const int error = identityResult != 0 ? errno : ENOTDIR;
+        if (identityResult != 0 && error == ENOENT) directory.created = false;
+        throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
+            "self-test scratch identity", "record newly created scratch directory identity", directory.name, error, true));
+    }
+    directory.device = createdStatus.st_dev;
+    directory.inode = createdStatus.st_ino;
+    directory.path = parentIdentityPath / directory.name;
+    if (afterIdentityRecorded) afterIdentityRecorded(directory.path);
     directory.descriptor = ::openat(directory.parentDescriptor, directory.name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (directory.descriptor < 0) {
         const int error = errno;
-        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        if (RemoveEmptyDirectoryAt(directory.parentDescriptor, directory.name, directory.device, directory.inode))
+            directory.created = false;
         throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
             "self-test scratch identity", "open private scratch directory without following symlinks", directory.name, error, true));
     }
@@ -232,7 +269,8 @@ PrivateDirectory CreatePrivateDirectory(int parentDescriptor, const std::filesys
         const int error = errno;
         static_cast<void>(::close(directory.descriptor));
         directory.descriptor = -1;
-        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        if (RemoveEmptyDirectoryAt(directory.parentDescriptor, directory.name, directory.device, directory.inode))
+            directory.created = false;
         throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
             "self-test scratch identity", "inspect private scratch directory", directory.name, error, true));
     }
@@ -240,27 +278,26 @@ PrivateDirectory CreatePrivateDirectory(int parentDescriptor, const std::filesys
         const int error = errno;
         if (directory.descriptor >= 0) static_cast<void>(::close(directory.descriptor));
         directory.descriptor = -1;
-        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        if (RemoveEmptyDirectoryAt(directory.parentDescriptor, directory.name, directory.device, directory.inode))
+            directory.created = false;
         throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
             "self-test scratch identity", "revalidate private scratch directory entry", directory.name, error, true));
     }
-    if (!S_ISDIR(status.st_mode) || !S_ISDIR(namedDirectory.st_mode) || status.st_dev != namedDirectory.st_dev ||
-        status.st_ino != namedDirectory.st_ino) {
+    if (!S_ISDIR(status.st_mode) || !S_ISDIR(namedDirectory.st_mode) || status.st_dev != directory.device ||
+        status.st_ino != directory.inode || namedDirectory.st_dev != directory.device || namedDirectory.st_ino != directory.inode) {
         if (directory.descriptor >= 0) static_cast<void>(::close(directory.descriptor));
         directory.descriptor = -1;
-        static_cast<void>(::unlinkat(directory.parentDescriptor, directory.name.c_str(), AT_REMOVEDIR));
+        if (RemoveEmptyDirectoryAt(directory.parentDescriptor, directory.name, directory.device, directory.inode))
+            directory.created = false;
         throw std::runtime_error(Internal::FormatApplicationAnchorDiagnostic(
             "self-test scratch identity", "private scratch directory identity changed", directory.name, ESTALE, true));
     }
-    directory.path = parentIdentityPath / directory.name;
     directory.device = status.st_dev;
     directory.inode = status.st_ino;
-    directory.created = true;
-    return directory;
 }
 
 bool RemovePrivateContents(int descriptor) noexcept {
-    DIR* raw = ::fdopendir(::dup(descriptor));
+    DIR* raw = OpenDirectoryStream(descriptor);
     if (!raw) return false;
     bool success = true;
     for (;;) {
@@ -324,6 +361,7 @@ PlaintextSelfTestResult RunPlaintextExtractionSelfTestAt(const std::filesystem::
     PlaintextSelfTestResult result;
     PrivateDirectory temporary;
     std::string failure;
+    std::vector<std::string> failedAssertions;
     try {
         if (limits.chunkBytes == 0 || limits.chunkBytes > MaxSelfTestChunkBytes)
             throw std::runtime_error("self-test extraction chunk size must be between 1 byte and 4 MiB");
@@ -348,37 +386,62 @@ PlaintextSelfTestResult RunPlaintextExtractionSelfTestAt(const std::filesystem::
             inspection.declaredEntryCount != ExpectedEntryCount || inspection.parsedEntryCount != ExpectedEntryCount ||
             inspection.parsedProtectedEntryCount != 0 || !inspection.entryTableValidated || inspection.titleId != ExpectedTitleId)
             throw std::runtime_error("embedded self-test CNT inspection assertions failed: " + inspection.diagnostic);
-        temporary = CreatePrivateDirectory(trustedTemporaryParentDescriptor, trustedTemporaryParentIdentityPath);
+        CreatePrivateDirectory(temporary, trustedTemporaryParentDescriptor, trustedTemporaryParentIdentityPath,
+                               limits.afterScratchIdentityRecorded);
         const auto output = temporary.path / "extracted";
         ExtractLimits extractLimits;
         extractLimits.chunkBytes = limits.chunkBytes;
         extractLimits.cancelled = limits.cancelled;
         extractLimits.progress = limits.progress;
-        const Extraction extraction = ExtractPlaintextMetadataAt(source, temporary.descriptor, temporary.path, "extracted", extractLimits);
+        const std::string expectedTitleId = limits.expectedTitleId.empty() ? ExpectedTitleId : limits.expectedTitleId;
+        const Extraction extraction = ExtractPlaintextMetadataAt(
+            source, temporary.descriptor, temporary.path, "extracted", expectedTitleId, extractLimits);
         result.extractedFileCount = extraction.files;
         result.directoryStructureValid = extraction.directoryStructureValid;
+        result.preliminaryExecutableCandidate = extraction.preliminaryExecutableCandidate;
         result.gameInputEligible = extraction.gameInputEligible;
+        result.eligibilityConsistent = result.gameInputEligible ==
+            (extraction.executable == ExecutableCompatibility::Candidate);
         result.fullConversionReady = extraction.fullConversionReady;
-        const GameDirectoryValidation directory = ValidateGameDirectory(output, ExpectedTitleId);
-        result.preliminaryExecutableCandidate = directory.executable == ExecutableCompatibility::Candidate;
-        if (extraction.files != ExpectedFileCount || !extraction.directoryStructureValid || !result.preliminaryExecutableCandidate ||
-            !extraction.gameInputEligible || extraction.fullConversionReady || directory.fullConversionReady)
-            throw std::runtime_error("self-test extracted directory validation assertions failed: " + directory.diagnostic);
+        result.executableCompatibility = ExecutableCompatibilityName(extraction.executable);
+        result.directoryValidationDiagnostic = extraction.directoryValidationDiagnostic;
+        if (extraction.files != ExpectedFileCount) failedAssertions.emplace_back("extracted file count");
+        if (!extraction.directoryStructureValid) failedAssertions.emplace_back("directory structure");
+        if (!result.preliminaryExecutableCandidate) failedAssertions.emplace_back("preliminary executable candidacy");
+        if (!extraction.gameInputEligible) failedAssertions.emplace_back("folder-input eligibility");
+        if (!result.eligibilityConsistent) failedAssertions.emplace_back("eligibility consistency");
+        if (extraction.fullConversionReady) failedAssertions.emplace_back("full conversion readiness must remain unestablished");
         for (const auto& [path, digest] : expected.files) {
             const auto member = output / std::filesystem::path(path);
-            std::error_code error;
-            const auto status = std::filesystem::symlink_status(member, error);
-            if (error || !std::filesystem::is_regular_file(status) || std::filesystem::is_symlink(status))
-                throw std::runtime_error("self-test extracted member is missing or unsafe: " + path);
-            RxIpa::StreamLimits hashLimits;
-            hashLimits.cancelled = limits.cancelled;
-            const std::string actual = RxIpa::FileSha256(member, hashLimits);
-            result.files.push_back({path, digest, actual, actual == digest});
-            if (actual != digest) throw std::runtime_error("self-test extracted member SHA-256 mismatch: " + path);
+            PlaintextSelfTestFile verification{path, digest, {}, false, {}};
+            try {
+                std::error_code error;
+                const auto status = std::filesystem::symlink_status(member, error);
+                if (error || !std::filesystem::is_regular_file(status) || std::filesystem::is_symlink(status)) {
+                    verification.diagnostic = "extracted member is missing or unsafe";
+                } else {
+                    RxIpa::StreamLimits hashLimits;
+                    hashLimits.cancelled = limits.cancelled;
+                    verification.actualSHA256 = RxIpa::FileSha256(member, hashLimits);
+                    verification.verified = verification.actualSHA256 == digest;
+                    if (!verification.verified) verification.diagnostic = "SHA-256 mismatch";
+                }
+            } catch (const std::exception& error) {
+                verification.diagnostic = error.what();
+                result.cancelled = limits.cancelled && limits.cancelled->load(std::memory_order_acquire);
+            }
+            if (!verification.verified) failedAssertions.emplace_back("file SHA-256 " + path);
+            result.files.push_back(std::move(verification));
         }
-        result.sourceIntegrity = result.sourceIntegrity && HashRetainedSource(source, limits.cancelled) == expected.sourceSHA256;
-        if (!result.sourceIntegrity) throw std::runtime_error("self-test source changed during extraction");
-        if (result.files.size() != ExpectedFileCount) throw std::runtime_error("self-test did not verify all expected extracted files");
+        try {
+            result.sourceIntegrity = result.sourceIntegrity && HashRetainedSource(source, limits.cancelled) == expected.sourceSHA256;
+        } catch (const std::exception& error) {
+            result.sourceIntegrity = false;
+            failedAssertions.emplace_back(std::string("source integrity recheck: ") + error.what());
+            result.cancelled = limits.cancelled && limits.cancelled->load(std::memory_order_acquire);
+        }
+        if (!result.sourceIntegrity) failedAssertions.emplace_back("source integrity after extraction");
+        if (result.files.size() != ExpectedFileCount) failedAssertions.emplace_back("expected file verification count");
     } catch (const std::exception& error) {
         failure = error.what();
         result.cancelled = limits.cancelled && limits.cancelled->load(std::memory_order_acquire);
@@ -388,10 +451,19 @@ PlaintextSelfTestResult RunPlaintextExtractionSelfTestAt(const std::filesystem::
         result.declaredEntryCount == ExpectedEntryCount && result.parsedEntryCount == ExpectedEntryCount &&
         result.parsedProtectedEntryCount == 0 && result.extractedFileCount == ExpectedFileCount &&
         result.directoryStructureValid && result.preliminaryExecutableCandidate && result.gameInputEligible &&
+        result.eligibilityConsistent &&
         !result.fullConversionReady && result.files.size() == ExpectedFileCount && result.cleanupSucceeded;
     if (result.passed) result.diagnostic = "all embedded plaintext extraction self-test assertions passed";
     else if (!result.cleanupSucceeded) result.diagnostic = failure.empty() ? "self-test temporary output cleanup failed" : failure + "; self-test temporary output cleanup failed";
-    else result.diagnostic = failure.empty() ? "one or more embedded plaintext extraction self-test assertions failed" : failure;
+    else if (!failure.empty()) result.diagnostic = failure;
+    else {
+        result.diagnostic = "self-test assertions failed";
+        for (const auto& assertion : failedAssertions) result.diagnostic += "; " + assertion;
+        if (!result.directoryValidationDiagnostic.empty())
+            result.diagnostic += "; authoritative directory validation: " + result.directoryValidationDiagnostic;
+        for (const auto& file : result.files)
+            if (!file.verified && !file.diagnostic.empty()) result.diagnostic += "; " + file.path + ": " + file.diagnostic;
+    }
     return result;
 }
 

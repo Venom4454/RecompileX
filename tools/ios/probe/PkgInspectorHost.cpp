@@ -78,6 +78,7 @@ void Print(const RxPkg::PlaintextSelfTestResult& value) {
               << ",\"directoryStructureValid\":" << (value.directoryStructureValid ? "true" : "false")
               << ",\"preliminaryExecutableCandidate\":" << (value.preliminaryExecutableCandidate ? "true" : "false")
               << ",\"gameInputEligible\":" << (value.gameInputEligible ? "true" : "false")
+              << ",\"eligibilityConsistent\":" << (value.eligibilityConsistent ? "true" : "false")
               << ",\"fullConversionReady\":" << (value.fullConversionReady ? "true" : "false")
               << ",\"cleanupSucceeded\":" << (value.cleanupSucceeded ? "true" : "false")
               << ",\"declaredEntryCount\":" << value.declaredEntryCount
@@ -87,13 +88,17 @@ void Print(const RxPkg::PlaintextSelfTestResult& value) {
               << ",\"expectedSourceSHA256\":" << Quote(value.expectedSourceSHA256)
               << ",\"actualSourceSHA256\":" << Quote(value.actualSourceSHA256)
               << ",\"actualManifestSHA256\":" << Quote(value.actualManifestSHA256)
-              << ",\"titleId\":" << Quote(value.titleId) << ",\"files\":[";
+              << ",\"titleId\":" << Quote(value.titleId)
+              << ",\"executableCompatibility\":" << Quote(value.executableCompatibility)
+              << ",\"directoryValidationDiagnostic\":" << Quote(value.directoryValidationDiagnostic)
+              << ",\"files\":[";
     for (std::size_t index = 0; index < value.files.size(); ++index) {
         if (index != 0) std::cout << ',';
         const auto& file = value.files[index];
         std::cout << "{\"path\":" << Quote(file.path) << ",\"expectedSHA256\":" << Quote(file.expectedSHA256)
                   << ",\"actualSHA256\":" << Quote(file.actualSHA256)
-                  << ",\"verified\":" << (file.verified ? "true" : "false") << '}';
+                  << ",\"verified\":" << (file.verified ? "true" : "false")
+                  << ",\"diagnostic\":" << Quote(file.diagnostic) << '}';
     }
     std::cout << "],\"diagnostic\":" << Quote(value.diagnostic) << "}\n";
 }
@@ -125,13 +130,29 @@ int main(int argc, char** argv) {
             Print(RxPkg::InspectPackage(argv[2], limits));
             return 0;
         }
-        if ((mode == "self-test" || mode == "self-test-cancel") && argc == 5) {
+        if ((mode == "self-test" || mode == "self-test-cancel" || mode == "self-test-title-mismatch" ||
+             mode == "self-test-scratch-replacement") && argc == 5) {
             std::atomic_bool cancelled{false};
             RxPkg::PlaintextSelfTestLimits limits;
             if (mode == "self-test-cancel") {
                 limits.chunkBytes = 4096;
                 limits.cancelled = &cancelled;
                 limits.progress = [&](std::uint64_t, std::uint64_t) { cancelled.store(true, std::memory_order_release); };
+            }
+            if (mode == "self-test-title-mismatch") limits.expectedTitleId = "PPSA99999";
+            if (mode == "self-test-scratch-replacement") {
+                limits.afterScratchIdentityRecorded = [](const std::filesystem::path& scratch) {
+                    auto moved = scratch;
+                    moved += ".moved";
+                    std::error_code error;
+                    std::filesystem::rename(scratch, moved, error);
+                    if (error) throw std::runtime_error("test could not move the created self-test scratch directory");
+                    if (!std::filesystem::create_directory(scratch, error) || error)
+                        throw std::runtime_error("test could not create a replacement self-test scratch directory");
+                    std::ofstream marker(scratch / "replacement.txt", std::ios::binary);
+                    if (!marker || !(marker << "preserve"))
+                        throw std::runtime_error("test could not write a self-test scratch replacement marker");
+                };
             }
             const auto result = RxPkg::RunPlaintextExtractionSelfTest(argv[2], argv[3], argv[4], limits);
             Print(result);
@@ -148,10 +169,14 @@ int main(int argc, char** argv) {
             std::cout << "{\"files\":" << result.files << ",\"bytes\":" << result.bytes
                       << ",\"chunkBytes\":" << limits.chunkBytes << ",\"progressCalls\":" << progressCalls
                       << ",\"directoryStructureValid\":" << (result.directoryStructureValid ? "true" : "false")
+                      << ",\"executableCompatibility\":" << Quote(RxPkg::ExecutableCompatibilityName(result.executable))
+                      << ",\"preliminaryExecutableCandidate\":" << (result.preliminaryExecutableCandidate ? "true" : "false")
                       << ",\"executableCompatible\":" << (result.executableCompatible ? "true" : "false")
                       << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")
                       << ",\"fullConversionReady\":" << (result.fullConversionReady ? "true" : "false")
-                      << ",\"titleId\":" << Quote(result.titleId) << ",\"diagnostic\":" << Quote(result.diagnostic) << "}\n";
+                      << ",\"titleId\":" << Quote(result.titleId)
+                      << ",\"directoryValidationDiagnostic\":" << Quote(result.directoryValidationDiagnostic)
+                      << ",\"diagnostic\":" << Quote(result.diagnostic) << "}\n";
             return 0;
         }
         if (mode == "extract-anchor" && argc >= 5 && argc <= 7) {
@@ -194,8 +219,11 @@ int main(int argc, char** argv) {
             const std::size_t descriptorsAfter = OpenDescriptorCount();
             std::cout << "{\"files\":" << result.files << ",\"bytes\":" << result.bytes
                       << ",\"directoryStructureValid\":" << (result.directoryStructureValid ? "true" : "false")
+                      << ",\"executableCompatibility\":" << Quote(RxPkg::ExecutableCompatibilityName(result.executable))
+                      << ",\"preliminaryExecutableCandidate\":" << (result.preliminaryExecutableCandidate ? "true" : "false")
                       << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")
                       << ",\"fullConversionReady\":" << (result.fullConversionReady ? "true" : "false")
+                      << ",\"directoryValidationDiagnostic\":" << Quote(result.directoryValidationDiagnostic)
                       << ",\"descriptorCountBefore\":" << descriptorsBefore
                       << ",\"descriptorCountAfter\":" << descriptorsAfter
                       << ",\"output\":" << Quote(result.directory.string()) << "}\n";

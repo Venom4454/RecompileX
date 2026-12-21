@@ -211,13 +211,62 @@ class PkgInspectorTests(unittest.TestCase):
             self.assertTrue(report["directoryStructureValid"])
             self.assertTrue(report["preliminaryExecutableCandidate"])
             self.assertTrue(report["gameInputEligible"])
+            self.assertTrue(report["eligibilityConsistent"])
             self.assertFalse(report["fullConversionReady"])
+            self.assertEqual(report["executableCompatibility"], "candidate")
+            self.assertIn("directory structure and bounded SELF/x86-64 ELF header checks pass",
+                          report["directoryValidationDiagnostic"])
             self.assertTrue(report["cleanupSucceeded"])
             self.assertEqual(report["actualSourceSHA256"], generated["fixtureSha256"])
             self.assertEqual({item["path"] for item in report["files"]}, {
                 "eboot.bin", "fixture/chunked.bin", "fixture/readme.txt", "sce_sys/param.json"
             })
             self.assertFalse(any(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*")))
+
+    def test_self_test_verifies_every_file_when_title_eligibility_assertion_fails(self):
+        fixture = self.root / "self-test.cnt"
+        generated = generate_self_test_fixture(fixture)
+        manifest = fixture.with_name(fixture.name + ".selftest-manifest")
+        result = run("self-test-title-mismatch", fixture, manifest, self.root)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["passed"])
+        self.assertTrue(report["sourceIntegrity"])
+        self.assertTrue(report["manifestIntegrity"])
+        self.assertEqual(report["declaredEntryCount"], 6)
+        self.assertEqual(report["parsedEntryCount"], 6)
+        self.assertEqual(report["extractedFileCount"], 4)
+        self.assertTrue(report["directoryStructureValid"])
+        self.assertFalse(report["preliminaryExecutableCandidate"])
+        self.assertFalse(report["gameInputEligible"])
+        self.assertTrue(report["eligibilityConsistent"])
+        self.assertFalse(report["fullConversionReady"])
+        self.assertEqual(report["executableCompatibility"], "not-checked")
+        self.assertIn("game title ID does not match", report["directoryValidationDiagnostic"])
+        self.assertTrue(all(item["verified"] and item["expectedSHA256"] == item["actualSHA256"]
+                            for item in report["files"]))
+        self.assertEqual({item["path"] for item in report["files"]}, set(generated["members"]))
+        self.assertIn("folder-input eligibility", report["diagnostic"])
+        self.assertTrue(report["cleanupSucceeded"])
+        self.assertFalse(any(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*")))
+
+    def test_self_test_scratch_replacement_is_preserved_and_cleanup_is_not_claimed(self):
+        fixture = self.root / "self-test.cnt"
+        generate_self_test_fixture(fixture)
+        manifest = fixture.with_name(fixture.name + ".selftest-manifest")
+        result = run("self-test-scratch-replacement", fixture, manifest, self.root)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["cleanupSucceeded"])
+        self.assertIn("private scratch directory identity changed", report["diagnostic"])
+        replacements = list(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*/replacement.txt"))
+        self.assertEqual(len(replacements), 1)
+        self.assertEqual(replacements[0].read_text(), "preserve")
+        moved = list(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*.moved"))
+        self.assertEqual(len(moved), 1)
+        shutil.rmtree(replacements[0].parent)
+        shutil.rmtree(moved[0])
 
     def test_descriptor_anchored_extraction_supports_temporary_and_documents_roots_repeatedly(self):
         generate_self_test_fixture(self.source)
@@ -947,6 +996,8 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertEqual(report["bytes"], sum(path.stat().st_size for path in self.output.rglob("*") if path.is_file()))
         self.assertTrue(report["directoryStructureValid"])
         self.assertTrue(report["gameInputEligible"])
+        self.assertEqual(report["executableCompatibility"], "candidate")
+        self.assertTrue(report["preliminaryExecutableCandidate"])
         self.assertFalse(report["fullConversionReady"])
         for name, expected_hash in fixture["members"].items():
             extracted = self.output / name
@@ -956,6 +1007,8 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertTrue(validation["directoryStructureValid"])
         self.assertEqual(validation["executable"], "candidate")
         self.assertTrue(validation["gameInputEligible"])
+        self.assertEqual(report["executableCompatibility"], validation["executable"])
+        self.assertEqual(report["gameInputEligible"], validation["gameInputEligible"])
         self.assertFalse(validation["fullConversionReady"])
 
     def test_refuses_encrypted_and_traversal_entries(self):

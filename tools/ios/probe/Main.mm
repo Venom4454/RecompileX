@@ -363,7 +363,7 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
             const auto result = RxPkg::RunPlaintextExtractionSelfTestAt(fixture.fileSystemRepresentation,
                 manifest.fileSystemRepresentation, temporaryParent.Get(), temporaryPath.fileSystemRepresentation, limits);
             NSMutableString* details = [NSMutableString stringWithFormat:
-                @"%@ · Plaintext extraction self-test. Declared records: %u. Successfully parsed: %u. Extracted files: %u. Source SHA-256: %@ (%@). Manifest SHA-256: %@ (%@). Directory structure: %@. Preliminary executable candidacy: %@. Existing folder-input eligibility: %@. Full conversion readiness: %@. Temporary output cleanup: %@.",
+                @"%@ · Plaintext extraction self-test. Declared records: %u. Successfully parsed: %u. Extracted files: %u. Source SHA-256: %@ (%@). Manifest SHA-256: %@ (%@). Directory structure: %@. Executable validation: %@. Preliminary executable candidacy: %@. Existing folder-input eligibility: %@. Eligibility consistency: %@. Full conversion readiness: %@. Temporary output cleanup: %@.",
                 result.passed ? @"PASS" : @"FAIL", static_cast<unsigned int>(result.declaredEntryCount),
                 static_cast<unsigned int>(result.parsedEntryCount), static_cast<unsigned int>(result.extractedFileCount),
                 [NSString stringWithUTF8String:result.actualSourceSHA256.c_str()] ?: @"unavailable",
@@ -371,17 +371,21 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
                 [NSString stringWithUTF8String:result.actualManifestSHA256.c_str()] ?: @"unavailable",
                 result.manifestIntegrity ? @"verified" : @"failed or not established",
                 result.directoryStructureValid ? @"valid" : @"not established",
+                [NSString stringWithUTF8String:result.executableCompatibility.c_str()] ?: @"not checked",
                 result.preliminaryExecutableCandidate ? @"candidate only" : @"not established",
                 result.gameInputEligible ? @"eligible for preliminary folder-input checks" : @"not eligible",
+                result.eligibilityConsistent ? @"passed" : @"FAILED",
                 result.fullConversionReady ? @"validated" : @"not established",
                 result.cleanupSucceeded ? @"passed" : @"FAILED"];
             for (const auto& file : result.files) {
-                [details appendFormat:@"\n%@ · %@ · expected %@ · actual %@",
+                [details appendFormat:@"\n%@ · %@ · expected %@ · actual %@%@",
                     file.verified ? @"SHA-256 verified" : @"SHA-256 FAILED",
                     [NSString stringWithUTF8String:file.path.c_str()] ?: @"unknown member",
                     [NSString stringWithUTF8String:file.expectedSHA256.c_str()] ?: @"unavailable",
-                    [NSString stringWithUTF8String:file.actualSHA256.c_str()] ?: @"unavailable"];
+                    [NSString stringWithUTF8String:file.actualSHA256.c_str()] ?: @"unavailable",
+                    file.diagnostic.empty() ? @"" : [NSString stringWithFormat:@" · %@", [NSString stringWithUTF8String:file.diagnostic.c_str()] ?: @"unavailable"]];
             }
+            [details appendFormat:@"\nDirectory validation: %@", [NSString stringWithUTF8String:result.directoryValidationDiagnostic.c_str()] ?: @"not established"];
             [details appendFormat:@"\nDiagnostic: %@", [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic"];
             summary = details;
         } catch (const std::exception& error) {

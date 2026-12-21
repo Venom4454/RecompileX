@@ -13,7 +13,9 @@ namespace RxPkg {
 
 struct PlaintextSelfTestLimits {
     std::uint32_t chunkBytes = 256u << 10;
+    std::string expectedTitleId;
     const std::atomic_bool* cancelled = nullptr;
+    std::function<void(const std::filesystem::path&)> afterScratchIdentityRecorded;
     std::function<void(std::uint64_t done, std::uint64_t total)> progress;
 };
 
@@ -22,6 +24,7 @@ struct PlaintextSelfTestFile {
     std::string expectedSHA256;
     std::string actualSHA256;
     bool verified = false;
+    std::string diagnostic;
 };
 
 struct PlaintextSelfTestResult {
@@ -33,6 +36,7 @@ struct PlaintextSelfTestResult {
     bool directoryStructureValid = false;
     bool preliminaryExecutableCandidate = false;
     bool gameInputEligible = false;
+    bool eligibilityConsistent = false;
     bool fullConversionReady = false;
     bool cleanupSucceeded = true;
     std::uint32_t declaredEntryCount = 0;
@@ -43,6 +47,8 @@ struct PlaintextSelfTestResult {
     std::string actualSourceSHA256;
     std::string actualManifestSHA256;
     std::string titleId;
+    std::string executableCompatibility;
+    std::string directoryValidationDiagnostic;
     std::string diagnostic;
     std::vector<PlaintextSelfTestFile> files;
 };

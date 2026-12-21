@@ -1244,26 +1244,51 @@ void ValidateOutputPaths(const std::vector<const PackageEntry*>& entries) {
     }
 }
 
-void RemoveTreeAt(int parentDescriptor, const char* name) noexcept {
-    ScopedDescriptor directory(::openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if (directory.Get() >= 0) {
-        DIR* listing = ::fdopendir(::dup(directory.Get()));
-        if (listing) {
-            while (dirent* item = ::readdir(listing)) {
-                if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
-                RemoveTreeAt(directory.Get(), item->d_name);
-            }
-            ::closedir(listing);
-        }
-        ::unlinkat(parentDescriptor, name, AT_REMOVEDIR);
-    } else {
-        ::unlinkat(parentDescriptor, name, 0);
-    }
-}
-
 struct DirectoryCloser {
     void operator()(DIR* directory) const noexcept { if (directory) static_cast<void>(::closedir(directory)); }
 };
+
+DIR* OpenDirectoryStream(int descriptor) noexcept {
+    const int duplicate = ::dup(descriptor);
+    if (duplicate < 0) return nullptr;
+    DIR* listing = ::fdopendir(duplicate);
+    if (!listing) static_cast<void>(::close(duplicate));
+    return listing;
+}
+
+bool RemoveTreeAt(int parentDescriptor, const char* name) noexcept {
+    struct stat original {};
+    if (::fstatat(parentDescriptor, name, &original, AT_SYMLINK_NOFOLLOW) != 0) return false;
+    if (S_ISDIR(original.st_mode)) {
+        ScopedDescriptor directory(::openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        struct stat opened {};
+        if (directory.Get() < 0 || ::fstat(directory.Get(), &opened) != 0 || opened.st_dev != original.st_dev ||
+            opened.st_ino != original.st_ino) return false;
+        DIR* rawListing = OpenDirectoryStream(directory.Get());
+        if (!rawListing) return false;
+        std::unique_ptr<DIR, DirectoryCloser> listing(rawListing);
+        bool success = true;
+        for (;;) {
+            errno = 0;
+            dirent* item = ::readdir(listing.get());
+            if (!item) {
+                if (errno != 0) success = false;
+                break;
+            }
+            if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
+            if (!RemoveTreeAt(directory.Get(), item->d_name)) success = false;
+        }
+        listing.reset();
+        struct stat current {};
+        if (!success || ::fstatat(parentDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISDIR(current.st_mode) || current.st_dev != opened.st_dev || current.st_ino != opened.st_ino) return false;
+        return ::unlinkat(parentDescriptor, name, AT_REMOVEDIR) == 0;
+    }
+    struct stat current {};
+    if (::fstatat(parentDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) != 0 || current.st_dev != original.st_dev ||
+        current.st_ino != original.st_ino || S_ISDIR(current.st_mode)) return false;
+    return ::unlinkat(parentDescriptor, name, 0) == 0;
+}
 
 void RemoveStageAt(int parentDescriptor, const char* name, std::uint64_t expectedDevice,
                    std::uint64_t expectedInode) noexcept {
@@ -1272,12 +1297,12 @@ void RemoveStageAt(int parentDescriptor, const char* name, std::uint64_t expecte
     struct stat opened {};
     if (::fstat(directory.Get(), &opened) != 0 || static_cast<std::uint64_t>(opened.st_dev) != expectedDevice ||
         static_cast<std::uint64_t>(opened.st_ino) != expectedInode) return;
-    DIR* rawListing = ::fdopendir(::dup(directory.Get()));
+    DIR* rawListing = OpenDirectoryStream(directory.Get());
     if (rawListing) {
         std::unique_ptr<DIR, DirectoryCloser> listing(rawListing);
         while (dirent* item = ::readdir(listing.get())) {
             if (std::strcmp(item->d_name, ".") == 0 || std::strcmp(item->d_name, "..") == 0) continue;
-            RemoveTreeAt(directory.Get(), item->d_name);
+            static_cast<void>(RemoveTreeAt(directory.Get(), item->d_name));
         }
     }
     struct stat named {};
@@ -1288,7 +1313,7 @@ void RemoveStageAt(int parentDescriptor, const char* name, std::uint64_t expecte
 
 void SyncDirectoryTree(int descriptor, const std::atomic_bool* cancelled, bool applicationAnchor) {
     CheckCancelled(cancelled);
-    DIR* rawListing = ::fdopendir(::dup(descriptor));
+    DIR* rawListing = OpenDirectoryStream(descriptor);
     if (!rawListing) {
         const int error = errno;
         if (applicationAnchor)
@@ -1683,7 +1708,7 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
 
 static Extraction ExtractPlaintextMetadataPinned(PackageSource& source, const std::filesystem::path& output,
                                                  PinnedDirectory parent, const ExtractLimits& limits,
-                                                 std::string* currentStage) {
+                                                 std::string* currentStage, const std::string& expectedTitleId) {
     if (currentStage) *currentStage = "metadata inspection";
     if (limits.chunkBytes == 0 || limits.chunkBytes > MaxExtractChunkBytes)
         throw std::runtime_error("extraction chunk size must be between 1 byte and 4 MiB");
@@ -1830,13 +1855,18 @@ static Extraction ExtractPlaintextMetadataPinned(PackageSource& source, const st
     result.bytes = total;
     result.titleId = inspection.titleId;
     if (currentStage) *currentStage = "published directory validation";
-    const auto validation = ValidateGameDirectoryInternal(output, inspection.titleId);
+    const auto validation = ValidateGameDirectoryInternal(output, expectedTitleId.empty() ? inspection.titleId : expectedTitleId);
     result.directoryStructureValid = validation.directoryStructureValid;
+    result.executable = validation.executable;
+    result.preliminaryExecutableCandidate = validation.executable == ExecutableCompatibility::Candidate;
     result.executableCompatible = validation.executable == ExecutableCompatibility::Compatible;
     result.gameInputEligible = validation.gameInputEligible;
     result.fullConversionReady = validation.fullConversionReady;
-    result.diagnostic = "metadata extraction completed; game input eligibility is " +
+    result.directoryValidationDiagnostic = validation.diagnostic;
+    result.diagnostic = "metadata extraction completed; preliminary executable status is " +
+        ExecutableCompatibilityName(validation.executable) + "; game input eligibility is " +
         std::string(result.gameInputEligible ? "validated" : "not established") +
+        "; directory validation: " + validation.diagnostic +
         "; full conversion readiness is not assessed by metadata extraction";
     return result;
 }
@@ -1844,17 +1874,24 @@ static Extraction ExtractPlaintextMetadataPinned(PackageSource& source, const st
 Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem::path& output,
                                     const ExtractLimits& limits) {
     PinnedDirectory parent = OpenOutputParent(output);
-    return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, nullptr);
+    return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, nullptr, {});
 }
 
 Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
                                       const std::filesystem::path& trustedParentIdentityPath,
                                       const std::string& outputName, const ExtractLimits& limits) {
+    return ExtractPlaintextMetadataAt(source, trustedParentDescriptor, trustedParentIdentityPath, outputName, {}, limits);
+}
+
+Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
+                                      const std::filesystem::path& trustedParentIdentityPath,
+                                      const std::string& outputName, const std::string& expectedTitleId,
+                                      const ExtractLimits& limits) {
     std::string stage = "anchor establishment";
     try {
         PinnedDirectory parent = OpenOutputParentDescriptor(trustedParentDescriptor, trustedParentIdentityPath, outputName);
         const std::filesystem::path output = trustedParentIdentityPath / outputName;
-        return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, &stage);
+        return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, &stage, expectedTitleId);
     } catch (const std::exception& error) {
         throw std::runtime_error("extraction stage " + stage + " failed; trusted application anchor established=" +
                                  std::string(stage == "anchor establishment" ? "no" : "yes") + "; " + error.what());
