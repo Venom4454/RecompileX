@@ -26,6 +26,9 @@ probe_sources=( "$script_dir/Probe.cpp" "$script_dir/Signature.cpp" "$script_dir
 
 for shell_script in \
     "$repo_root/tools/ios/build-rx-probe.sh" \
+    "$repo_root/tools/ios/preflight-rxprobe.sh" \
+    "$repo_root/tools/ios/build-llvm-ios.sh" \
+    "$repo_root/tools/ios/fetch-llvm-source.sh" \
     "$script_dir/build-directory.sh" \
     "$repo_root/tools/ios/package-rx-probe-app.sh" \
     "$repo_root/tools/ios/package-unsigned-ipa.sh" \

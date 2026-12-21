@@ -47,6 +47,9 @@ jobs:
           RUNNER_LABEL: ${{ inputs.runner }}
         run: bash tools/ios/prepare-hosted-runner.sh "$RUNNER_LABEL"
 
+      - name: Run paid-build preflight before LLVM preparation
+        run: bash tools/ios/preflight-rxprobe.sh --stamp "$RUNNER_TEMP/rxprobe-host-preflight.json" --build-dir "$RUNNER_TEMP/rxprobe-preflight"
+
       - name: Check out Zydis for the on-device converter
         run: git submodule update --init --recursive --depth 1 3rdparty/zydis
 
@@ -90,6 +93,8 @@ jobs:
           key: ccache-${{ steps.keys.outputs.llvm }}-${{ github.sha }}
 
       - name: Build and package unsigned IPA
+        env:
+          RXPROBE_HOST_PREFLIGHT_STAMP: ${{ runner.temp }}/rxprobe-host-preflight.json
         run: bash tools/ios/build-rx-probe.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -118,6 +123,8 @@ jobs:
           name: RxProbe-toolchain-unvalidated-diagnostics
           path: |
             build-llvm-ios/*.log
+            ${{ runner.temp }}/rxprobe-preflight/*.log
+            ${{ runner.temp }}/rxprobe-host-preflight.json
             build-rx-probe/rxprobe-cmake-configure.log
             build-rx-probe/rxprobe-target-settings.log
             build-rx-probe/rxreference-target-settings.log

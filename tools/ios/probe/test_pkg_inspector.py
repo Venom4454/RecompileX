@@ -318,7 +318,7 @@ class PkgInspectorTests(unittest.TestCase):
                                  hashlib.sha256(payload).digest())
                 self.assertEqual(list(output.parent.glob(output.name + ".rxpkg-stage-*")), [])
 
-    def test_output_parent_diagnostics_distinguish_missing_non_directory_and_permission_errors(self):
+    def test_output_parent_diagnostics_classify_missing_and_non_directory_components(self):
         self.source.write_bytes(build_cnt(files={"data.bin": b"payload"}))
         missing = self.root / "missing-parent" / "child" / "metadata-out"
         missing_result = run("extract", self.source, missing)
@@ -326,7 +326,7 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertIn("missing directory", missing_result.stderr)
         self.assertIn("missing-parent", missing_result.stderr)
         self.assertIn("errno " + str(errno.ENOENT), missing_result.stderr)
-        self.assertIn("trusted sandbox alias resolved=no", missing_result.stderr)
+        self.assertRegex(missing_result.stderr, r"trusted sandbox alias resolved=(?:yes|no)")
         not_directory = self.root / "not-a-directory"
         not_directory.write_text("file")
         invalid_result = run("extract", self.source, not_directory / "child" / "metadata-out")
@@ -334,10 +334,13 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertIn("non-directory component", invalid_result.stderr)
         self.assertIn("not-a-directory", invalid_result.stderr)
         self.assertIn("errno " + str(errno.ENOTDIR), invalid_result.stderr)
-        permission_result = run("format-path-error", errno.EACCES, "0", "00000000-0000-0000-0000-000000000001", "1")
-        self.assertIn("permission failure", permission_result.stdout)
-        self.assertIn("trusted sandbox alias resolved=yes", permission_result.stdout)
-        self.assertNotIn("00000000-0000-0000-0000-000000000001", permission_result.stdout)
+        for alias_resolved in ("0", "1"):
+            permission_result = run("format-path-error", errno.EACCES, "0",
+                                    "00000000-0000-0000-0000-000000000001", alias_resolved)
+            self.assertIn("permission failure", permission_result.stdout)
+            expected_alias = "yes" if alias_resolved == "1" else "no"
+            self.assertIn(f"trusted sandbox alias resolved={expected_alias}", permission_result.stdout)
+            self.assertNotIn("00000000-0000-0000-0000-000000000001", permission_result.stdout)
 
     def inspect(self):
         result = run("inspect", self.source)

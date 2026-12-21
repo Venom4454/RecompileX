@@ -46,6 +46,9 @@ for shell_script in \
     "$script_dir/package-rx-probe-app.sh" \
     "$script_dir/package-unsigned-ipa.sh" \
     "$script_dir/probe/test-host.sh" \
+    "$script_dir/preflight-rxprobe.sh" \
+    "$script_dir/build-llvm-ios.sh" \
+    "$script_dir/fetch-llvm-source.sh" \
     "$script_dir/verify-codemagic-build-context.sh" \
     "$script_dir/prepare-hosted-runner.sh"; do
     bash -n "$shell_script"
@@ -57,13 +60,22 @@ if ! command -v "$host_cxx" >/dev/null 2>&1; then
     exit 1
 fi
 printf 'RxProbe portable test compiler: %s\n' "$host_cxx"
-RXPROBE_HOST_CXX="$host_cxx" bash "$script_dir/probe/test-host.sh"
-python3 "$script_dir/probe/preflight.py" --root "$repo_root"
 if [ -n "$(git -C "$repo_root" status --porcelain --untracked-files=all)" ]; then
     echo "RxProbe build requires a clean source checkout so provenance identifies the compiled source" >&2
     exit 1
 fi
 source_revision=$(git -C "$repo_root" rev-parse --verify 'HEAD^{commit}')
+if [ -n "${RXPROBE_HOST_PREFLIGHT_STAMP:-}" ]; then
+    if ! python3 "$script_dir/probe/preflight.py" --root "$repo_root" \
+        --verify-host-preflight-stamp "$RXPROBE_HOST_PREFLIGHT_STAMP"; then
+        echo "RxProbe build cannot reuse the earlier host preflight; rerun tools/ios/preflight-rxprobe.sh" >&2
+        exit 1
+    fi
+    echo "RxProbe build reuses clean source-bound host preflight for $source_revision"
+else
+    RXPROBE_HOST_CXX="$host_cxx" bash "$script_dir/probe/test-host.sh"
+fi
+python3 "$script_dir/probe/preflight.py" --root "$repo_root"
 if [ -e "$build_dir/Release-iphoneos/RxProbe.app" ] || [ -e "$build_dir/rxprobe-app-provenance.json" ] ||
    [ -e "$build_dir/RxProbe-compiled-recovery-not-installable.tar.gz" ]; then
     echo "RxProbe build directory already contains a compiled app or provenance. Repackage it with package-rx-probe-app.sh, or choose a fresh RXPROBE_BUILD_DIR." >&2

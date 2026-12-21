@@ -48,19 +48,23 @@ workflows:
         script: bash tools/ios/verify-codemagic-build-context.sh
       - name: Install native build tools
         script: brew install cmake ninja ccache
+      - name: Run paid-build preflight before LLVM preparation
+        script: bash tools/ios/preflight-rxprobe.sh --stamp "$CM_BUILD_DIR/rxprobe-host-preflight.json" --build-dir "$CM_BUILD_DIR/build-rxprobe-preflight"
       - name: Check out Zydis for the on-device converter
         script: git submodule update --init --recursive --depth 1 3rdparty/zydis
-      - name: Fetch the pinned LLVM sources
+      - name: Fetch the pinned LLVM source needed by RxProbe
         script: bash tools/ios/fetch-llvm-source.sh
       - name: Build LLVM, clang and lld for iOS
         script: CCACHE_DIR="$HOME/Library/Caches/recompilex/codemagic/llvm-ios/ccache" bash tools/ios/build-llvm-ios.sh "$HOME/Library/Caches/recompilex/codemagic/llvm-ios/prefix"
       - name: Build and package unsigned IPA
-        script: RX_LLVM_IOS_PREFIX="$HOME/Library/Caches/recompilex/codemagic/llvm-ios/prefix" bash tools/ios/build-rx-probe.sh "$CM_BUILD_DIR/RxProbe-unsigned.ipa"
+        script: RXPROBE_HOST_PREFLIGHT_STAMP="$CM_BUILD_DIR/rxprobe-host-preflight.json" RX_LLVM_IOS_PREFIX="$HOME/Library/Caches/recompilex/codemagic/llvm-ios/prefix" bash tools/ios/build-rx-probe.sh "$CM_BUILD_DIR/RxProbe-unsigned.ipa"
     artifacts:
       - RxProbe-unsigned.ipa
       - RxProbe-unsigned.zip
       - RxProbe-unsigned-manifest.json
       - build-llvm-ios/*.log
+      - build-rxprobe-preflight/*.log
+      - rxprobe-host-preflight.json
       - build-rx-probe/rxprobe-cmake-configure.log
       - build-rx-probe/rxprobe-target-settings.log
       - build-rx-probe/rxreference-target-settings.log

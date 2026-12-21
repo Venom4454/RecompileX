@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -85,7 +86,9 @@ class RxProbePreflightTests(unittest.TestCase):
                 "tools/ios/probe/build-directory.sh",
                 "tools/ios/probe/test_build_directory.py",
                 "tools/ios/probe/test_recovery_archive.py",
+                "tools/ios/preflight-rxprobe.sh",
                 ".github/workflows/rx-probe.yml",
+                ".github/workflows/rx-probe-toolchain.yml",
                 "codemagic.yaml",
             ):
                 destination = root / relative
@@ -215,6 +218,49 @@ class RxProbePreflightTests(unittest.TestCase):
         self.assertTrue(any("Xcode build failed" in finding for finding in findings))
         self.assertEqual(len(preflight.build_log_advisories(previous_failure)), 1)
         self.assertEqual(preflight.audit_build_log("** BUILD SUCCEEDED **"), [])
+
+    def test_codemagic_preflight_precedes_llvm_and_required_sources_are_fetched(self):
+        workflow = (ROOT / "codemagic.yaml").read_text()
+        self.assertEqual(preflight.codemagic_stage_errors(workflow), [])
+        without_preflight = workflow.replace(
+            '      - name: Run paid-build preflight before LLVM preparation\n'
+            '        script: bash tools/ios/preflight-rxprobe.sh --stamp "$CM_BUILD_DIR/rxprobe-host-preflight.json" --build-dir "$CM_BUILD_DIR/build-rxprobe-preflight"\n',
+            "", 1)
+        errors = preflight.codemagic_stage_errors(without_preflight)
+        self.assertTrue(any("before Zydis and fetch/build LLVM sources" in error for error in errors))
+
+    def test_github_toolchain_preflight_precedes_cache_and_llvm_stages(self):
+        workflow = (ROOT / ".github/workflows/rx-probe-toolchain.yml").read_text()
+        self.assertEqual(preflight.github_toolchain_stage_errors(workflow), [])
+        without_stamp = workflow.replace("RXPROBE_HOST_PREFLIGHT_STAMP: ${{ runner.temp }}/rxprobe-host-preflight.json", "", 1)
+        errors = preflight.github_toolchain_stage_errors(without_stamp)
+        self.assertTrue(any("does not pass its source-bound host preflight stamp" in error for error in errors))
+
+    def test_host_preflight_stamp_is_clean_and_bound_to_exact_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            root.mkdir()
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "RxProbe Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "rxprobe-test@example.invalid"], check=True)
+            source = root / "source.txt"
+            source.write_text("tested source\n")
+            subprocess.run(["git", "-C", str(root), "add", "source.txt"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "--quiet", "-m", "fixture"], check=True)
+            stamp = Path(directory) / "preflight.json"
+            self.assertEqual(preflight.write_host_preflight_stamp(root, stamp), [])
+            self.assertEqual(preflight.verify_host_preflight_stamp(root, stamp), [])
+            source.write_text("changed source\n")
+            self.assertTrue(any("modified source checkout" in error
+                                for error in preflight.verify_host_preflight_stamp(root, stamp)))
+            subprocess.run(["git", "-C", str(root), "checkout", "--", "source.txt"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "--quiet", "--allow-empty", "-m", "new revision"], check=True)
+            self.assertTrue(any("does not match the current source revision" in error
+                                for error in preflight.verify_host_preflight_stamp(root, stamp)))
+            stamp.unlink()
+            stamp.symlink_to(root / ".git/HEAD")
+            self.assertTrue(any("not a regular file" in error
+                                for error in preflight.verify_host_preflight_stamp(root, stamp)))
 
 
 if __name__ == "__main__":

@@ -77,8 +77,11 @@ the tee log. The portable test checks this from a nonexistent nested path.
 This Linux workspace has GCC and system zlib but no AppleClang, CMake, Xcode or
 iOS SDK, so Apple compilation, actual generated-project settings, and the
 provider's artifact layout remain unverified. One manual RxProbe build is the
-smallest platform check, capped at 30 minutes, after independent review and
-explicit authorization.
+smallest platform check, but a paid run is not recommended while the user can
+run the full integrated `rxprobe-toolchain-ipa` procedure locally on a Mac
+mini. Any provider run still requires fresh independent review and explicit
+authorization; the Codemagic workflow's 120-minute setting is a cap, not a
+measured duration.
 
 Run the portable archive and probe entry points from the repository root with:
 
@@ -117,6 +120,81 @@ python3 tools/ios/probe/preflight.py --root . --build-dir build-rx-probe \
 ```
 
 These local checks do not replace an Xcode link or a LiveContainer device test.
+
+#### Paid-build preflight and local Mac mini workflow
+
+The previous Codemagic host-suite failure was a test expectation: the missing
+directory and errno were correctly diagnosed, but the test assumed a temporary
+path could not traverse an Apple `/tmp` or `/var` alias. The test now accepts
+either observed alias flag and separately exercises exact `yes` and `no`
+diagnostics. No security check was relaxed, and this does not confirm the
+cause of the earlier iPhone extraction failure.
+
+On Linux/WSL, run the same reusable gate before requesting any Apple build:
+
+```bash
+cd "$HOME/RecompileX"
+bash tools/ios/preflight-rxprobe.sh
+```
+
+It runs `test-host.sh` with the selected host compiler, all Python/package and
+native fixtures, strict conversion warnings, shell syntax checks, and the
+dedicated PKG suite under ASan/UBSan (LeakSanitizer disabled). Deterministic
+synthetic CNT resource generation is exercised by the host regression. This
+checks Linux host behavior only; it does not simulate Darwin filesystem
+semantics, AppleClang, Xcode or iPhoneOS linking.
+
+At the current preflight revision, the complete host suite passed 272 cases:
+260 passed and 12 existing skips, including 62/62 dedicated PKG tests. GCC
+conversion-warning checks passed, and the dedicated PKG tests passed ASan and
+UBSan with LeakSanitizer disabled. This Linux workspace has no `clang++`,
+CMake, Xcode or Apple SDK, so no Apple-specific result is claimed.
+
+On a Mac mini with Xcode 26.6, Command Line Tools, CMake, Ninja, Python 3,
+Git, `zip`, `unzip`, `ditto`, `rsync` and `ccache` available, use this local
+preflight and integrated build procedure. It keeps LLVM and ccache under the
+user cache, gives each run a new CMake build directory, and leaves the IPA,
+LiveContainer ZIP, manifest, logs and recovery archive separate from any game
+files:
+
+```bash
+cd "$HOME/RecompileX"
+set -euo pipefail
+revision=$(git rev-parse --short HEAD)
+run_id=$(date +%Y%m%d-%H%M%S)
+cache_root="$HOME/Library/Caches/recompilex/rxprobe"
+mkdir -p "$cache_root"
+stamp="$cache_root/host-preflight-$revision.json"
+preflight_build="$cache_root/preflight-$revision-$run_id"
+build_dir="$PWD/build-rx-probe-$revision-$run_id"
+output_ipa="$HOME/Desktop/RxProbe-$revision-unsigned.ipa"
+
+bash tools/ios/preflight-rxprobe.sh --stamp "$stamp" --build-dir "$preflight_build"
+git submodule update --init --recursive --depth 1 3rdparty/zydis
+bash tools/ios/fetch-llvm-source.sh
+RX_LLVM_IOS_WORK="$cache_root/llvm-work" \
+  CCACHE_DIR="$cache_root/ccache" \
+  bash tools/ios/build-llvm-ios.sh "$cache_root/llvm-prefix"
+RXPROBE_HOST_PREFLIGHT_STAMP="$stamp" \
+  RX_LLVM_IOS_PREFIX="$cache_root/llvm-prefix" \
+  RXPROBE_BUILD_DIR="$build_dir" \
+  bash tools/ios/build-rx-probe.sh "$output_ipa"
+```
+
+The preflight selects `xcrun --find clang++`, uses the macOS SDK for host
+tests, runs the host and sanitizer suites, generates a fresh base iOS Xcode
+project, and checks target-scoped Release settings for RxProbe and RxReference
+against `xcrun`'s selected iPhoneOS SDK. It does not compile iOS code. The
+source-bound stamp lets the full build skip only an identical duplicate host
+suite; the full toolchain project still gets its own generated-settings
+check, compilation, unsigned-app checks, app provenance, recovery archive,
+IPA/ZIP integrity verification and manifest creation. `build-llvm-ios.sh`
+reuses a prefix only when its pinned revision, script hash, Xcode version and
+deployment target key matches. The pinned LLVM source-fetch step remains
+necessary even on a prefix-cache hit because the RxProbe app compiles
+`cc1as_main.cpp` from that checkout; the cached prefix does not include it.
+The standalone gate runs before that fetch and before LLVM compilation. No
+paid provider build is implied by these commands.
 
 This script builds in a temporary directory, runs the C++ template/package
 fixtures, checks malformed and streamed ZIP fixtures plus Python ZIP
@@ -615,7 +693,7 @@ placed in fixtures.
 
 #### Validation and integration status
 
-`bash tools/ios/probe/test-host.sh` passed all 269 host cases: 257 passed and
+`bash tools/ios/probe/test-host.sh` passed all 272 host cases: 260 passed and
 12 existing skips. The dedicated CNT/PKG suite has 62 cases; all 62 also passed
 ASan/UBSan with LeakSanitizer disabled. It compiled and
 ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
@@ -758,7 +836,7 @@ exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
 entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases.
 The current full applicable host suite
-reports 269 cases: 257 passed and 12 existing skips; the dedicated CNT/PKG
+reports 272 cases: 260 passed and 12 existing skips; the dedicated CNT/PKG
 suite has 62 cases, all of which passed ASan/UBSan with LeakSanitizer disabled. `clang++` is not installed in this workspace. The
 Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,

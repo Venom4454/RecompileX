@@ -1,7 +1,11 @@
 import argparse
+import json
+import os
 import re
 import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -199,13 +203,15 @@ def audit_project(root):
     build_directory_path = root / "tools/ios/probe/build-directory.sh"
     build_directory_test_path = root / "tools/ios/probe/test_build_directory.py"
     recovery_archive_test_path = root / "tools/ios/probe/test_recovery_archive.py"
+    host_preflight_path = root / "tools/ios/preflight-rxprobe.sh"
     github_workflow_path = root / ".github/workflows/rx-probe.yml"
+    github_toolchain_workflow_path = root / ".github/workflows/rx-probe-toolchain.yml"
     codemagic_path = root / "codemagic.yaml"
     errors = []
     required_paths = (cmake_path, source_path, probe_path, archive_path, build_path, package_path, app_packager_path,
                       host_tests_path, artifact_validator_path, app_provenance_path, recovery_archive_path,
                       build_directory_path, build_directory_test_path, recovery_archive_test_path,
-                      github_workflow_path, codemagic_path)
+                      host_preflight_path, github_workflow_path, github_toolchain_workflow_path, codemagic_path)
     missing = [str(path.relative_to(root)) for path in required_paths if not path.is_file()]
     if missing:
         return ["required RxProbe build source is missing: " + ", ".join(missing)]
@@ -217,6 +223,7 @@ def audit_project(root):
     app_packager = app_packager_path.read_text()
     recovery_archive = recovery_archive_path.read_text()
     github_workflow = github_workflow_path.read_text()
+    github_toolchain_workflow = github_toolchain_workflow_path.read_text()
     codemagic = codemagic_path.read_text()
     app_libraries = linked_libraries(cmake, "RxProbe")
     image_libraries = linked_libraries(cmake, "probe_image")
@@ -259,6 +266,10 @@ def audit_project(root):
         errors.append("RxProbe build defaults do not target ARM64 and iOS 18.0")
     if 'bash "$script_dir/probe/test-host.sh"' not in build:
         errors.append("RxProbe build does not run the portable regression and strict-warning preflight")
+    if "RXPROBE_HOST_PREFLIGHT_STAMP" not in build or "--verify-host-preflight-stamp" not in build:
+        errors.append("RxProbe build does not verify a source-bound host preflight stamp before skipping duplicate host tests")
+    if "--write-host-preflight-stamp" not in host_preflight_path.read_text():
+        errors.append("RxProbe standalone preflight does not issue a source-bound stamp after validation")
     if ("verify_artifacts.py" not in app_packager or "app_provenance.py" not in app_packager or
             "--verify" not in app_packager or "app_provenance.py" not in build or "--record" not in build):
         errors.append("RxProbe build does not validate IPA, ZIP, binary and toolchain provenance")
@@ -290,7 +301,8 @@ def audit_project(root):
     if any(marker not in github_workflow or marker not in codemagic
            for marker in ("rxprobe-target-settings.log", "rxreference-target-settings.log")):
         errors.append("RxProbe workflows do not retain target-scoped Xcode settings diagnostics")
-    for script_name in ("build-rx-probe.sh", "build-directory.sh", "package-rx-probe-app.sh", "package-unsigned-ipa.sh", "probe/test-host.sh"):
+    for script_name in ("build-rx-probe.sh", "build-directory.sh", "package-rx-probe-app.sh", "package-unsigned-ipa.sh",
+                        "probe/test-host.sh", "preflight-rxprobe.sh", "build-llvm-ios.sh", "fetch-llvm-source.sh"):
         if script_name not in build:
             errors.append(f"RxProbe build does not syntax-check {script_name}")
     if "CODE_SIGNING_ALLOWED=NO" not in build or "CODE_SIGNING_REQUIRED=NO" not in build:
@@ -318,6 +330,8 @@ def audit_project(root):
         errors.append("RxProbe macOS host tests do not explicitly select Xcode's Clang compiler")
     if "for shell_script in" not in build or "for shell_script in" not in (root / "tools/ios/probe/test-host.sh").read_text():
         errors.append("RxProbe build does not syntax-check each pipeline script individually")
+    errors.extend(codemagic_stage_errors(codemagic))
+    errors.extend(github_toolchain_stage_errors(github_toolchain_workflow))
     if "--app" not in app_packager or "verify_artifacts.py" not in app_packager:
         errors.append("RxProbe package-only revalidation path is missing")
     if "status --porcelain --untracked-files=all" not in build or "source changed during the build" not in build:
@@ -496,6 +510,93 @@ def build_log_advisories(build_log):
     return [description for pattern, description in ADVISORY_BUILD_DIAGNOSTICS if pattern.search(text)]
 
 
+def repository_revision(root):
+    result = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError("cannot identify the preflight source revision: " + result.stderr.strip())
+    return result.stdout.strip()
+
+
+def repository_is_clean(root):
+    result = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError("cannot verify the preflight source checkout: " + result.stderr.strip())
+    return not result.stdout.strip()
+
+
+def write_host_preflight_stamp(root, stamp_path):
+    root = Path(root).resolve()
+    stamp_path = Path(stamp_path)
+    if not repository_is_clean(root):
+        return ["host preflight stamp requires a clean source checkout"]
+    temporary_path = None
+    try:
+        payload = {"schema": 1, "revision": repository_revision(root)}
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=stamp_path.parent,
+                                         prefix=stamp_path.name + ".", suffix=".tmp", delete=False) as temporary:
+            temporary.write(json.dumps(payload, sort_keys=True) + "\n")
+            temporary_path = Path(temporary.name)
+        os.replace(temporary_path, stamp_path)
+    except (OSError, RuntimeError) as error:
+        return [f"cannot write host preflight stamp: {error}"]
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+    return []
+
+
+def verify_host_preflight_stamp(root, stamp_path):
+    root = Path(root).resolve()
+    stamp_path = Path(stamp_path)
+    try:
+        if stamp_path.is_symlink() or not stamp_path.is_file():
+            return ["host preflight stamp is missing or is not a regular file"]
+        payload = json.loads(stamp_path.read_text(encoding="utf-8"))
+        if payload != {"schema": 1, "revision": repository_revision(root)}:
+            return ["host preflight stamp does not match the current source revision"]
+        if not repository_is_clean(root):
+            return ["host preflight stamp cannot be reused with a modified source checkout"]
+    except (OSError, ValueError, RuntimeError) as error:
+        return [f"cannot verify host preflight stamp: {error}"]
+    return []
+
+
+def codemagic_stage_errors(text):
+    errors = []
+    start = text.find("  rxprobe-toolchain-ipa:")
+    end = text.find("\n  recompilex-ios-libraries:", start + 1) if start >= 0 else -1
+    workflow = text[start:end] if start >= 0 and end > start else ""
+    preflight_position = workflow.find("bash tools/ios/preflight-rxprobe.sh")
+    zydis_position = workflow.find("git submodule update --init --recursive --depth 1 3rdparty/zydis")
+    llvm_fetch_position = workflow.find("bash tools/ios/fetch-llvm-source.sh")
+    llvm_position = workflow.find("bash tools/ios/build-llvm-ios.sh")
+    build_position = workflow.find('bash tools/ios/build-rx-probe.sh "$CM_BUILD_DIR/RxProbe-unsigned.ipa"')
+    if not (0 <= preflight_position < zydis_position < llvm_fetch_position < llvm_position < build_position):
+        errors.append("Codemagic must run RxProbe preflight before Zydis and fetch/build LLVM sources before the app build")
+    if 'RXPROBE_HOST_PREFLIGHT_STAMP="$CM_BUILD_DIR/rxprobe-host-preflight.json"' not in workflow:
+        errors.append("Codemagic integrated workflow does not bind the build to its earlier host preflight stamp")
+    return errors
+
+
+def github_toolchain_stage_errors(text):
+    preflight_position = text.find("bash tools/ios/preflight-rxprobe.sh")
+    zydis_position = text.find("git submodule update --init --recursive --depth 1 3rdparty/zydis")
+    llvm_fetch_position = text.find("bash tools/ios/fetch-llvm-source.sh")
+    llvm_position = text.find("bash tools/ios/build-llvm-ios.sh")
+    build_position = text.find("bash tools/ios/build-rx-probe.sh")
+    errors = []
+    if not (0 <= preflight_position < zydis_position < llvm_fetch_position < llvm_position < build_position):
+        errors.append("GitHub toolchain workflow must preflight before Zydis/LLVM and build RxProbe after LLVM")
+    if "RXPROBE_HOST_PREFLIGHT_STAMP: ${{ runner.temp }}/rxprobe-host-preflight.json" not in text:
+        errors.append("GitHub toolchain workflow does not pass its source-bound host preflight stamp to RxProbe")
+    if '--stamp "$RUNNER_TEMP/rxprobe-host-preflight.json"' not in text:
+        errors.append("GitHub toolchain workflow does not create the host preflight stamp outside the checkout")
+    return errors
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run local RxProbe source and generated-build preflight checks")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[3])
@@ -504,7 +605,11 @@ def main():
     parser.add_argument("--build-settings", type=Path)
     parser.add_argument("--xcode-project", type=Path)
     parser.add_argument("--sdk-version")
+    parser.add_argument("--write-host-preflight-stamp", type=Path)
+    parser.add_argument("--verify-host-preflight-stamp", type=Path)
     arguments = parser.parse_args()
+    if arguments.write_host_preflight_stamp and arguments.verify_host_preflight_stamp:
+        parser.error("choose only one host preflight stamp operation")
     errors = audit_project(arguments.root)
     if arguments.build_dir:
         errors.extend(audit_build_directory(arguments.build_dir))
@@ -518,6 +623,10 @@ def main():
                                            advisories, arguments.sdk_version))
         for advisory in advisories:
             print(f"RxProbe advisory: {advisory}", file=sys.stderr)
+    if arguments.write_host_preflight_stamp:
+        errors.extend(write_host_preflight_stamp(arguments.root, arguments.write_host_preflight_stamp))
+    if arguments.verify_host_preflight_stamp:
+        errors.extend(verify_host_preflight_stamp(arguments.root, arguments.verify_host_preflight_stamp))
     if errors:
         print("RxProbe preflight failed:", file=sys.stderr)
         for error in errors:
