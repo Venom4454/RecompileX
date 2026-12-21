@@ -5,9 +5,10 @@
 #include <algorithm>
 #include <bit>
 #include <cstdio>
+#include <fstream>
 #include <format>
+#include <limits>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -26,10 +27,6 @@ struct Decoded {
     const ZydisDecodedOperand& Op(unsigned index) const { return operands[index]; }
     unsigned Visible() const { return instruction.operand_count_visible; }
 };
-
-std::string Hex(std::uint64_t value) {
-    return std::format("0x{:x}", value);
-}
 
 std::string Literal(std::uint64_t value) {
     return std::format("0x{:x}ull", value);
@@ -134,11 +131,11 @@ std::string LabelName(std::uint64_t address) {
 
 class FunctionEmitter {
 public:
-    FunctionEmitter(const ElfImage& image, const std::set<std::uint64_t>& starts, const ImageSymbol& function, TranslationReport& report,
-                    const JumpImports& jumps)
-        : image_(image), starts_(starts), function_(function), report_(report), jumps_(jumps) {}
+    FunctionEmitter(const ElfImage& image, const std::vector<std::uint64_t>& starts, const ImageSymbol& function, TranslationReport& report,
+                    const JumpImports& jumps, std::ostream& output, const TranslationProgress* progress = nullptr)
+        : image_(image), starts_(starts), function_(function), report_(report), jumps_(jumps), out_(output), progress_(progress) {}
 
-    std::string Emit(const char* linkage = "static ") {
+    void Emit(const char* linkage = "static ") {
         Decode();
         Analyze();
         out_ << linkage << "void " << FunctionName(function_.address) << "(rx::GuestContext* ctx) {\n";
@@ -154,7 +151,7 @@ public:
         });
         if (indirect) out_ << "    std::uint64_t rx_jump_target = 0;\n    std::uint64_t rx_jump_source = 0;\n";
         for (const auto& decoded : instructions_) {
-            if (labels_.contains(decoded.address)) out_ << LabelName(decoded.address) << ":;\n";
+            if (std::binary_search(labels_.begin(), labels_.end(), decoded.address)) out_ << LabelName(decoded.address) << ":;\n";
             EmitInstruction(decoded);
         }
         const std::uint64_t end = instructions_.empty() ? function_.address : instructions_.back().Next();
@@ -173,7 +170,6 @@ public:
             Line("}");
         }
         out_ << "}\n\n";
-        return out_.str();
     }
 
 private:
@@ -181,6 +177,8 @@ private:
         ZydisDecoder decoder;
         ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
         const auto bytes = image_.Bytes(function_.address, function_.size);
+        if (function_.size > std::numeric_limits<std::size_t>::max() || bytes.size() != static_cast<std::size_t>(function_.size))
+            throw std::runtime_error(std::format("function {:#x} is not fully backed by file data in its ELF load segment", function_.address));
         std::uint64_t offset = 0;
         while (offset < bytes.size()) {
             Decoded decoded;
@@ -191,6 +189,8 @@ private:
             }
             offset += decoded.instruction.length;
             instructions_.push_back(decoded);
+            if (progress_ && *progress_ && instructions_.size() % 16384 == 0)
+                (*progress_)(std::format("decoded function {:#x}: {} instructions", function_.address, instructions_.size()));
         }
         report_.instructions += instructions_.size();
     }
@@ -212,9 +212,8 @@ private:
 
     void Analyze() {
         usedGpr_ = writtenGpr_ = 1u << 4;
-        std::set<std::uint64_t> addresses;
-        for (const auto& decoded : instructions_) addresses.insert(decoded.address);
-        for (const auto& decoded : instructions_) {
+        for (std::size_t instructionIndex = 0; instructionIndex < instructions_.size(); ++instructionIndex) {
+            const auto& decoded = instructions_[instructionIndex];
             const bool vex = decoded.instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX;
             for (unsigned index = 0; index < decoded.instruction.operand_count; ++index) {
                 const auto& operand = decoded.Op(index);
@@ -237,11 +236,22 @@ private:
             if ((IsConditionalJump(mnemonic) || mnemonic == ZYDIS_MNEMONIC_JMP) && decoded.Op(0).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                 std::uint64_t target = 0;
                 ZydisCalcAbsoluteAddress(&decoded.instruction, &decoded.Op(0), decoded.address, &target);
-                if (addresses.contains(target)) labels_.insert(target);
+                const auto boundary = std::lower_bound(instructions_.begin(), instructions_.end(), target,
+                    [](const Decoded& instruction, std::uint64_t address) { return instruction.address < address; });
+                if (boundary != instructions_.end() && boundary->address == target) labels_.push_back(target);
             }
             if (mnemonic == ZYDIS_MNEMONIC_JMP && decoded.Op(0).type != ZYDIS_OPERAND_TYPE_IMMEDIATE) indirectJump_ = true;
+            if (progress_ && *progress_ && (instructionIndex + 1) % 16384 == 0)
+                (*progress_)(std::format("analyzed function {:#x}: {} instructions", function_.address, instructionIndex + 1));
         }
-        if (indirectJump_) labels_ = addresses;
+        if (indirectJump_) {
+            labels_.clear();
+            labels_.reserve(instructions_.size());
+            for (const auto& instruction : instructions_) labels_.push_back(instruction.address);
+        } else {
+            std::sort(labels_.begin(), labels_.end());
+            labels_.erase(std::unique(labels_.begin(), labels_.end()), labels_.end());
+        }
         if (undecodable_) usedGpr_ = writtenGpr_ = 0xFFFF;
     }
 
@@ -458,9 +468,9 @@ private:
     }
 
     void EmitTransfer(std::uint64_t source, std::uint64_t target) {
-        if (labels_.contains(target)) {
+        if (std::binary_search(labels_.begin(), labels_.end(), target)) {
             Line("goto " + LabelName(target) + ";");
-        } else if (starts_.contains(target)) {
+        } else if (std::binary_search(starts_.begin(), starts_.end(), target)) {
             Line(std::format("{}{}(ctx); return;", SyncOut(), FunctionName(target)));
         } else if (JumpImportOf(target) == JumpImport::LongJump) {
             EmitJumpImport(JumpImport::LongJump, {});
@@ -482,7 +492,7 @@ private:
                 return;
             }
             Line(std::format("r4 -= 8; rx::Store<std::uint64_t>(r4, {});", returnAddress));
-            if (starts_.contains(target)) {
+            if (std::binary_search(starts_.begin(), starts_.end(), target)) {
                 Line(std::format("{}{}(ctx); {}", SyncOut(), FunctionName(target), SyncIn()));
             } else {
                 Line(std::format("{}rx::Dispatch(ctx, {}, {}); {}", SyncOut(), Address(decoded), TargetOf(target), SyncIn()));
@@ -1853,12 +1863,12 @@ private:
     }
 
     const ElfImage& image_;
-    const std::set<std::uint64_t>& starts_;
+    const std::vector<std::uint64_t>& starts_;
     const ImageSymbol& function_;
     TranslationReport& report_;
     const JumpImports& jumps_;
     std::vector<Decoded> instructions_;
-    std::set<std::uint64_t> labels_;
+    std::vector<std::uint64_t> labels_;
     std::uint32_t usedGpr_ = 0;
     std::uint32_t writtenGpr_ = 0;
     std::uint32_t usedVector_ = 0;
@@ -1867,15 +1877,15 @@ private:
     std::uint32_t writtenUpper_ = 0;
     bool indirectJump_ = false;
     std::uint64_t undecodable_ = 0;
-    std::ostringstream out_;
+    std::ostream& out_;
+    const TranslationProgress* progress_ = nullptr;
 };
 
 }
 
 namespace {
 
-std::string LookupSource(const std::vector<ImageSymbol>& functions, const std::string& qualifier) {
-    std::ostringstream source;
+void WriteLookupSource(std::ostream& source, const std::vector<ImageSymbol>& functions, const std::string& qualifier) {
     source << "static const rx::FunctionEntry rx_functions[] = {\n";
     for (const auto& function : functions) source << "    {" << Literal(function.address) << ", " << qualifier << FunctionName(function.address) << "},\n";
     source << "};\n\n";
@@ -1892,7 +1902,6 @@ std::string LookupSource(const std::vector<ImageSymbol>& functions, const std::s
     source << "    return nullptr;\n";
     source << "}\n\n";
     source << "static const bool rx_module_registered = (rx::RegisterGuestModule(&rx_lookup, &rx_module_base), true);\n";
-    return source.str();
 }
 
 std::string PartName(std::size_t index) {
@@ -1901,9 +1910,18 @@ std::string PartName(std::size_t index) {
     return name;
 }
 
+std::vector<std::uint64_t> FunctionStarts(const std::vector<ImageSymbol>& functions) {
+    std::vector<std::uint64_t> starts;
+    starts.reserve(functions.size());
+    for (const auto& function : functions) starts.push_back(function.address);
+    std::sort(starts.begin(), starts.end());
+    starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+    return starts;
 }
 
-std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions) {
+}
+
+std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions, const TranslationProgress& progress) {
     std::sort(functions.begin(), functions.end(), [](const ImageSymbol& left, const ImageSymbol& right) { return left.address < right.address; });
     const auto covered = [&](std::uint64_t address) {
         auto next = std::upper_bound(functions.begin(), functions.end(), address, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
@@ -1920,9 +1938,12 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
     ZydisDecoder decoder;
     ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     std::vector<ImageSymbol> pending = functions;
+    std::size_t scannedFunctions = 0;
+    std::uint64_t scannedInstructions = 0;
     while (!pending.empty()) {
         std::vector<std::uint64_t> found;
         for (const auto& function : pending) {
+            ++scannedFunctions;
             const auto bytes = image.Bytes(function.address, function.size);
             ZydisDecodedInstruction instruction;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
@@ -1930,6 +1951,9 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
                 if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, bytes.size() - offset, &instruction, operands))) break;
                 const std::uint64_t address = function.address + offset;
                 offset += instruction.length;
+                ++scannedInstructions;
+                if (progress && scannedInstructions % 65536 == 0)
+                    progress(std::format("function discovery scanned {} instructions across {} functions", scannedInstructions, scannedFunctions));
                 const bool transfer = instruction.meta.category == ZYDIS_CATEGORY_CALL || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR ||
                                       instruction.meta.category == ZYDIS_CATEGORY_COND_BR;
                 if (!transfer || operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
@@ -1944,20 +1968,30 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
                                   firstOperands[0].mem.base == ZYDIS_REGISTER_RIP;
                 if (!stub) found.push_back(target);
             }
+            if (progress && scannedFunctions % 1024 == 0)
+                progress(std::format("function discovery scanned {} functions and {} instructions", scannedFunctions, scannedInstructions));
         }
         std::sort(found.begin(), found.end());
         found.erase(std::unique(found.begin(), found.end()), found.end());
-        pending.clear();
+        std::vector<ImageSymbol> additions;
+        additions.reserve(found.size());
         for (const std::uint64_t start : found) {
             if (covered(start)) continue;
+            if (!additions.empty() && start >= additions.back().address && start - additions.back().address < std::max<std::uint64_t>(additions.back().size, 1))
+                continue;
             const auto next = std::upper_bound(functions.begin(), functions.end(), start, [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
             const std::uint64_t end = next == functions.end() ? segmentEnd(start) : std::min(next->address, segmentEnd(start));
             char name[32];
             std::snprintf(name, sizeof(name), "sub_%llx", static_cast<unsigned long long>(start));
-            const ImageSymbol symbol{name, start, end - start};
-            functions.insert(next, symbol);
-            pending.push_back(symbol);
+            additions.push_back({name, start, end - start});
         }
+        pending = additions;
+        std::vector<ImageSymbol> merged;
+        merged.reserve(functions.size() + additions.size());
+        std::merge(std::make_move_iterator(functions.begin()), std::make_move_iterator(functions.end()),
+                   std::make_move_iterator(additions.begin()), std::make_move_iterator(additions.end()), std::back_inserter(merged),
+                   [](const ImageSymbol& left, const ImageSymbol& right) { return left.address < right.address; });
+        functions = std::move(merged);
     }
     return functions;
 }
@@ -1965,15 +1999,17 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
 SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps) {
     if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
     SplitTranslation output;
-    std::set<std::uint64_t> starts;
-    for (const auto& function : functions) starts.insert(function.address);
+    const auto starts = FunctionStarts(functions);
     std::vector<std::string> definitions;
     definitions.reserve(functions.size());
     std::size_t total = 0;
     for (const auto& function : functions) {
-        FunctionEmitter emitter(image, starts, function, output.report, jumps);
-        definitions.push_back(emitter.Emit(""));
+        std::ostringstream definition;
+        FunctionEmitter emitter(image, starts, function, output.report, jumps, definition);
+        emitter.Emit("");
+        definitions.push_back(definition.str());
         total += definitions.back().size();
+        output.report.largestFunctionSourceBytes = std::max(output.report.largestFunctionSourceBytes, definitions.back().size());
         ++output.report.functions;
     }
 
@@ -1990,7 +2026,7 @@ SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSy
     std::ostringstream module;
     module << "#include \"Module.hpp\"\n\n";
     module << "extern \"C\" std::uint64_t rx_module_base = 0;\n\n";
-    module << LookupSource(functions, "rx_guest::");
+    WriteLookupSource(module, functions, "rx_guest::");
     output.files.push_back({"Module.cpp", module.str()});
 
     std::vector<std::ostringstream> sources(parts);
@@ -2014,24 +2050,203 @@ SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSy
         sources[index] << "}\n";
         output.files.push_back({PartName(index), sources[index].str()});
     }
+    for (const auto& file : output.files) {
+        output.report.generatedSourceBytes += file.source.size();
+        output.report.largestCompilationUnitBytes = std::max(output.report.largestCompilationUnitBytes, file.source.size());
+    }
     return output;
+}
+
+namespace {
+
+class CountingBuffer final : public std::streambuf {
+public:
+    std::size_t Count() const { return count_; }
+
+protected:
+    std::streamsize xsputn(const char*, std::streamsize count) override {
+        if (count < 0 || static_cast<std::uintmax_t>(count) > std::numeric_limits<std::size_t>::max() - count_)
+            throw std::length_error("generated translation source exceeds addressable size");
+        count_ += static_cast<std::size_t>(count);
+        return count;
+    }
+
+    int_type overflow(int_type character) override {
+        if (traits_type::eq_int_type(character, traits_type::eof())) return traits_type::not_eof(character);
+        if (count_ == std::numeric_limits<std::size_t>::max()) throw std::length_error("generated translation source exceeds addressable size");
+        ++count_;
+        return character;
+    }
+
+private:
+    std::size_t count_ = 0;
+};
+
+void CheckStream(const std::ofstream& stream, const std::filesystem::path& path) {
+    if (!stream) throw std::runtime_error("cannot write translated source " + path.filename().string());
+}
+
+std::size_t FileSize(const std::filesystem::path& path) {
+    const auto bytes = std::filesystem::file_size(path);
+    if (bytes > std::numeric_limits<std::size_t>::max()) throw std::length_error("generated translation file exceeds addressable size");
+    return static_cast<std::size_t>(bytes);
+}
+
+void AddSourceBytes(std::size_t bytes, std::size_t& total) {
+    if (bytes > std::numeric_limits<std::size_t>::max() - total) throw std::length_error("generated translation source exceeds addressable size");
+    total += bytes;
+}
+
+}
+
+TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts,
+                                            const JumpImports& jumps, const std::filesystem::path& directory,
+                                            const TranslationProgress& progress) {
+    if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
+    const auto starts = FunctionStarts(functions);
+    std::vector<std::size_t> functionSizes;
+    functionSizes.reserve(functions.size());
+    TranslationReport report;
+    std::size_t total = 0;
+    const auto checkpoint = [&](std::string_view operation, std::size_t done) {
+        if (progress && (done == functions.size() || done % 1024 == 0)) {
+            progress(std::string(operation) + " " + std::to_string(done) + "/" + std::to_string(functions.size()));
+        }
+    };
+    for (std::size_t index = 0; index < functions.size(); ++index) {
+        CountingBuffer buffer;
+        std::ostream output(&buffer);
+        FunctionEmitter emitter(image, starts, functions[index], report, jumps, output, &progress);
+        emitter.Emit("");
+        const auto bytes = buffer.Count();
+        AddSourceBytes(bytes, total);
+        functionSizes.push_back(bytes);
+        report.largestFunctionSourceBytes = std::max(report.largestFunctionSourceBytes, bytes);
+        ++report.functions;
+        checkpoint("sized functions", index + 1);
+    }
+    std::filesystem::create_directories(directory);
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        const auto name = entry.path().filename().string();
+        const bool partName = name.starts_with("Part") && name.ends_with(".cpp") && name.size() > 8 &&
+            std::all_of(name.begin() + 4, name.end() - 4, [](char character) { return character >= '0' && character <= '9'; });
+        if (name == "Module.hpp" || name == "Module.cpp" || partName) std::filesystem::remove(entry.path());
+    }
+    std::size_t moduleBytes = 0;
+    {
+        const auto path = directory / "Module.hpp";
+        std::ofstream header(path, std::ios::binary | std::ios::trunc);
+        if (!header) throw std::runtime_error("cannot create translated source Module.hpp");
+        header << "#pragma once\n\n#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n\n";
+        header << "extern \"C\" std::uint64_t rx_module_base;\n\n";
+        header << "#pragma GCC visibility push(hidden)\n";
+        header << "namespace rx_guest {\n\n";
+        for (const auto& function : functions) header << "void " << FunctionName(function.address) << "(rx::GuestContext* ctx);\n";
+        header << "\n}\n";
+        header << "#pragma GCC visibility pop\n";
+        header.flush();
+        CheckStream(header, path);
+        header.close();
+        CheckStream(header, path);
+        const auto bytes = FileSize(path);
+        AddSourceBytes(bytes, moduleBytes);
+        report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, bytes);
+    }
+    {
+        const auto path = directory / "Module.cpp";
+        std::ofstream module(path, std::ios::binary | std::ios::trunc);
+        if (!module) throw std::runtime_error("cannot create translated source Module.cpp");
+        module << "#include \"Module.hpp\"\n\n";
+        module << "extern \"C\" std::uint64_t rx_module_base = 0;\n\n";
+        WriteLookupSource(module, functions, "rx_guest::");
+        module.flush();
+        CheckStream(module, path);
+        module.close();
+        CheckStream(module, path);
+        const auto bytes = FileSize(path);
+        AddSourceBytes(bytes, moduleBytes);
+        report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, bytes);
+    }
+    std::size_t part = 0;
+    std::size_t inPart = 0;
+    std::size_t remaining = total;
+    std::size_t budget = total / parts;
+    std::ofstream source;
+    std::filesystem::path currentPath;
+    const auto openPart = [&](std::size_t index, std::ofstream& output, std::filesystem::path& path) {
+        path = directory / PartName(index);
+        output.open(path, std::ios::binary | std::ios::trunc);
+        if (!output) throw std::runtime_error("cannot create translated source " + path.filename().string());
+        output << "#include \"Module.hpp\"\n\nnamespace rx_guest {\n\n";
+    };
+    openPart(part, source, currentPath);
+    TranslationReport emittedReport;
+    for (std::size_t index = 0; index < functions.size(); ++index) {
+        const auto bytes = functionSizes[index];
+        if (bytes / 2 > std::numeric_limits<std::size_t>::max() - inPart) throw std::length_error("translation part size overflows");
+        if (inPart != 0 && inPart + bytes / 2 > budget && part + 1 < parts) {
+            source << "}\n";
+            source.flush();
+            CheckStream(source, currentPath);
+            source.close();
+            CheckStream(source, currentPath);
+            const auto currentBytes = FileSize(currentPath);
+            report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, currentBytes);
+            ++part;
+            inPart = 0;
+            budget = remaining / (parts - part);
+            openPart(part, source, currentPath);
+        }
+        FunctionEmitter emitter(image, starts, functions[index], emittedReport, jumps, source, &progress);
+        emitter.Emit("");
+        ++emittedReport.functions;
+        CheckStream(source, currentPath);
+        inPart += bytes;
+        remaining -= bytes;
+        checkpoint("emitted functions", index + 1);
+    }
+    source << "}\n";
+    source.flush();
+    CheckStream(source, currentPath);
+    source.close();
+    CheckStream(source, currentPath);
+    auto currentBytes = FileSize(currentPath);
+    report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, currentBytes);
+    while (++part < parts) {
+        openPart(part, source, currentPath);
+        source << "}\n";
+        source.flush();
+        CheckStream(source, currentPath);
+        source.close();
+        CheckStream(source, currentPath);
+        currentBytes = FileSize(currentPath);
+        report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, currentBytes);
+    }
+    if (report.functions != emittedReport.functions || report.instructions != emittedReport.instructions ||
+        report.unsupportedInstructions != emittedReport.unsupportedInstructions || report.traps != emittedReport.traps ||
+        report.unsupported != emittedReport.unsupported)
+        throw std::runtime_error("translation sizing and source emission passes produced different analysis results");
+    report.generatedSourceBytes = moduleBytes;
+    for (std::size_t index = 0; index < parts; ++index) {
+        AddSourceBytes(FileSize(directory / PartName(index)), report.generatedSourceBytes);
+    }
+    return report;
 }
 
 TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps) {
     TranslationOutput output;
-    std::set<std::uint64_t> starts;
-    for (const auto& function : functions) starts.insert(function.address);
+    const auto starts = FunctionStarts(functions);
     std::ostringstream source;
     source << "#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n\n";
     source << "extern \"C\" std::uint64_t rx_module_base = 0;\n\n";
     for (const auto& function : functions) source << "static void " << FunctionName(function.address) << "(rx::GuestContext* ctx);\n";
     source << "\n";
     for (const auto& function : functions) {
-        FunctionEmitter emitter(image, starts, function, output.report, jumps);
-        source << emitter.Emit();
+        FunctionEmitter emitter(image, starts, function, output.report, jumps, source);
+        emitter.Emit();
         ++output.report.functions;
     }
-    source << LookupSource(functions, "");
+    WriteLookupSource(source, functions, "");
     output.source = source.str();
     return output;
 }

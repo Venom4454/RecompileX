@@ -82,10 +82,6 @@ void WriteFile(const std::filesystem::path& path, std::span<const std::uint8_t> 
     if (!file.flush()) throw std::runtime_error("cannot write " + path.filename().string());
 }
 
-void WriteText(const std::filesystem::path& path, const std::string& text) {
-    WriteFile(path, std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
-}
-
 std::uint64_t Read64(std::span<const std::uint8_t> bytes, std::size_t offset) {
     if (offset > bytes.size() || bytes.size() - offset < 8) throw std::runtime_error("truncated ELF field");
     std::uint64_t value = 0;
@@ -241,17 +237,25 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     });
 
     std::vector<std::uint8_t> elf;
+    std::uint64_t guestEntryOffset = 0;
     stage("unwrap", [&] {
+        std::error_code error;
+        const auto inputBytes = std::filesystem::file_size(game / "eboot.bin", error);
+        if (error) throw std::runtime_error("cannot stat eboot.bin: " + error.message());
+        say("unwrap input executable bytes " + std::to_string(inputBytes));
         elf = UnwrapSelf(ReadFile(game / "eboot.bin"), "eboot.bin");
+        guestEntryOffset = Entry(elf);
+        say("unwrapped ELF bytes " + std::to_string(elf.size()));
         std::filesystem::create_directories(root / "source" / "sce_module");
         WriteFile(root / "source" / "eboot.elf", elf);
     });
 
     std::vector<std::uint8_t> application;
+    std::uint64_t guestEntry = 0;
     result.application = root / "app.elf";
     stage("relink", [&] {
         Relinker::ConversionInput input;
-        input.Executable = elf;
+        input.Executable = std::move(elf);
         input.InputPath = root / "source" / "eboot.elf";
         input.OutputPath = result.application;
         input.ModuleRoot = root / "source";
@@ -260,27 +264,57 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         RelinkProgress progress(report);
         application = Relinker::Conversion(progress).Convert(std::move(input), relink).Executable;
         WriteFile(result.application, application);
+        const auto lowestLoad = LowestLoad(application);
+        if (guestEntryOffset > UINT64_MAX - lowestLoad) throw std::runtime_error("relinked ELF entry address overflows");
+        guestEntry = lowestLoad + guestEntryOffset;
+        say("relinked executable bytes " + std::to_string(application.size()));
+        std::vector<std::uint8_t>().swap(application);
     });
 
     const auto translated = root / "translated";
     stage("translate", [&] {
+        std::error_code error;
+        const auto appBytes = std::filesystem::file_size(result.application, error);
+        if (error) throw std::runtime_error("cannot stat relinked executable: " + error.message());
+        say("translation input ELF bytes " + std::to_string(appBytes));
+        say("translation stage loading ELF image");
         const auto image = rx::ElfImage::Load(result.application);
-        const auto functions = rx::DiscoverFunctions(image, image.Functions());
+        const auto segments = image.Segments().size();
+        say("ELF image loaded: file bytes " + std::to_string(image.FileBytes()) + ", file-backed PT_LOAD bytes " + std::to_string(image.MappedBytes()) +
+            ", mapped virtual span bytes " + std::to_string(image.MappedSpanBytes()) + ", executable segment memory bytes " +
+            std::to_string(image.ExecutableBytes()) + ", load segments " + std::to_string(segments) +
+            ", symbol functions " + std::to_string(image.Functions().size()));
+        say("translation stage discovering direct-call functions");
+        const auto functions = rx::DiscoverFunctions(image, image.Functions(), [&](std::string_view checkpoint) {
+            CheckCancelled(cancelled);
+            say("translation checkpoint: " + std::string(checkpoint));
+        });
+        say("function discovery complete: " + std::to_string(functions.size()) + " functions");
         const auto parts = options.parts ? options.parts : std::max<std::size_t>(32, static_cast<std::size_t>(options.jobs) * 4);
-        const auto jumps = rx::FindJumpImports(rx::ReadGuestImage(result.application));
-        const auto translation = rx::TranslateSplit(image, functions, parts, jumps);
-        std::filesystem::create_directory(translated);
-        for (const auto& file : translation.files) WriteText(translated / file.name, file.source);
-        result.functions = translation.report.functions;
-        result.instructions = translation.report.instructions;
-        result.untranslated = translation.report.unsupportedInstructions;
+        say("translation stage reading relocation metadata and resolving jump imports without materializing a guest image copy");
+        const auto jumps = rx::ReadJumpImports(result.application);
+        say("jump imports discovered: " + std::to_string(jumps.size()));
+        say("translation stage sizing and streaming generated C++");
+        const auto translation = rx::TranslateSplitToDirectory(image, functions, parts, jumps, translated, [&](std::string_view checkpoint) {
+            CheckCancelled(cancelled);
+            say("translation checkpoint: " + std::string(checkpoint));
+        });
+        result.functions = translation.functions;
+        result.instructions = translation.instructions;
+        result.untranslated = translation.unsupportedInstructions;
+        result.generatedSourceBytes = translation.generatedSourceBytes;
+        result.largestTranslationUnitBytes = translation.largestCompilationUnitBytes;
+        say("translation complete: " + std::to_string(result.functions) + " functions, " + std::to_string(result.instructions) +
+            " instructions, " + std::to_string(translation.generatedSourceBytes) + " generated source bytes, largest function " +
+            std::to_string(translation.largestFunctionSourceBytes) + " bytes, largest compilation unit " +
+            std::to_string(translation.largestCompilationUnitBytes) + " bytes");
         say("translated " + std::to_string(result.functions) + " functions, " + std::to_string(result.instructions) + " instructions");
     });
 
     const auto imageDirectory = root / "image";
     stage("image", [&] {
         const auto layout = rx::ReadGuestImage(result.application);
-        rx::WriteGuestImage(layout, imageDirectory, rx::ObjectFormat::MachO, LowestLoad(application) + Entry(elf));
+        rx::WriteGuestImage(layout, imageDirectory, rx::ObjectFormat::MachO, guestEntry);
     });
 
     const auto objects = root / "objects";
@@ -295,6 +329,17 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         });
         sources.push_back(imageDirectory / "Image.cpp");
         std::filesystem::create_directory(objects);
+        std::uint64_t sourceBytes = 0;
+        std::uint64_t largestSourceBytes = 0;
+        for (const auto& source : sources) {
+            std::error_code error;
+            const auto bytes = std::filesystem::file_size(source, error);
+            if (error || bytes > UINT64_MAX - sourceBytes) throw std::runtime_error("cannot measure generated compilation-unit sizes");
+            sourceBytes += bytes;
+            largestSourceBytes = std::max(largestSourceBytes, bytes);
+        }
+        say("compilation units " + std::to_string(sources.size()) + ", total generated source bytes " + std::to_string(sourceBytes) +
+            ", largest unit " + std::to_string(largestSourceBytes) + " bytes, requested compiler workers " + std::to_string(options.jobs));
         std::vector<std::vector<std::string>> all;
         std::vector<std::filesystem::path> outputs;
         for (const auto& source : sources) {
@@ -342,6 +387,8 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         }
         if (result.reused)
             say("reusing " + std::to_string(result.reused) + " of " + std::to_string(all.size()) + " compiled files from an earlier conversion of this game");
+        say("native compilation starting: " + std::to_string(commands.size()) + " cache misses, " + std::to_string(result.reused) +
+            " cached objects, at most " + std::to_string(std::max(1u, options.jobs)) + " compiler workers");
         std::mutex saving;
         std::size_t done = 0;
         const auto results = RxToolchain::CompileAll(commands, headers, std::max(1u, options.jobs), cancelled,
@@ -364,6 +411,13 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
             if (!results[index].success)
                 throw std::runtime_error("compiling " + std::filesystem::path(all[positions[index]][all[positions[index]].size() - 3]).filename().string() +
                                          " failed:\n" + results[index].diagnostics);
+        for (const auto& object : outputs) {
+            std::error_code error;
+            const auto bytes = std::filesystem::file_size(object, error);
+            if (error || bytes > UINT64_MAX - result.objectBytes) throw std::runtime_error("cannot measure compiled object sizes");
+            result.objectBytes += bytes;
+        }
+        say("native compilation complete: " + std::to_string(result.objectBytes) + " object bytes");
         if (!cache.empty()) {
             std::set<std::string> used;
             for (const auto& key : keys) if (!key.empty()) used.insert(key + ".o");
@@ -377,6 +431,7 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     stage("link inputs", [&] {
         for (const auto& entry : std::filesystem::directory_iterator(objects)) objectFiles.push_back(entry.path());
         std::sort(objectFiles.begin(), objectFiles.end());
+        say("link input objects: " + std::to_string(objectFiles.size()) + " files, " + std::to_string(result.objectBytes) + " bytes");
         result.link = RxIpa::WriteLinkInputs(base, options.executableName, objectFiles, result.application, root / "link", {},
                                              RxIpa::DeviceSystemLookup());
         if (!result.link.missingSource.empty()) {

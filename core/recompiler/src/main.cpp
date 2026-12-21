@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
         if (input.empty() || output.empty() == directory.empty() || directory.empty() != (parts == 0)) return Usage();
 
         const auto image = rx::ElfImage::Load(input);
-        const auto jumps = rx::FindJumpImports(rx::ReadGuestImage(input));
+        const auto jumps = rx::ReadJumpImports(input);
         std::vector<rx::ImageSymbol> functions;
         if (names.empty()) {
             functions = rx::DiscoverFunctions(image, image.Functions());
@@ -68,20 +68,12 @@ int main(int argc, char** argv) {
             stream << translation.source;
             summary = translation.report;
         } else {
-            const auto translation = rx::TranslateSplit(image, functions, parts, jumps);
-            std::filesystem::create_directories(directory);
-            for (const auto& file : translation.files) {
-                const auto path = std::filesystem::path(directory) / file.name;
-                std::ofstream stream(path, std::ios::binary);
-                if (!stream || !(stream << file.source)) {
-                    std::cerr << "rx: cannot write " << path.string() << "\n";
-                    return 1;
-                }
-            }
-            summary = translation.report;
+            summary = rx::TranslateSplitToDirectory(image, functions, parts, jumps, directory,
+                [](std::string_view checkpoint) { std::cerr << "rx: " << checkpoint << '\n'; });
         }
         std::cout << "rx: " << summary.functions << " functions, " << summary.instructions << " instructions, " << summary.unsupportedInstructions
-                  << " without a translation, " << summary.traps << " traps\n";
+                  << " without a translation, " << summary.traps << " traps, " << summary.generatedSourceBytes << " generated source bytes, "
+                  << summary.largestFunctionSourceBytes << " largest function bytes, " << summary.largestCompilationUnitBytes << " largest compilation unit bytes\n";
         if (report) {
             std::vector<std::pair<std::string, std::size_t>> missing(summary.unsupported.begin(), summary.unsupported.end());
             std::sort(missing.begin(), missing.end(), [](const auto& left, const auto& right) { return left.second > right.second; });

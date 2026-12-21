@@ -1,6 +1,79 @@
 # The static recompiler (rx)
 
-`rx` turns x86-64 machine code into C++ that any C++ compiler can build for ARM64. It runs on the build machine before the game is installed; nothing is translated on the phone, so the iPhone needs no JIT. The code is in `core/recompiler`.
+`rx` turns x86-64 machine code into C++ that any C++ compiler can build for ARM64. The same C++ translator is used by the desktop/Linux reference and, through `tools/ios/convert/Convert.*`, inside RxProbe on iPhone; nothing is JIT-compiled while a game runs. The code is in `core/recompiler`.
+
+## Large executable translation and current limits
+
+The user reports a PRAGMATA `eboot.bin` of about 220 MB. On December 21,
+2026, the physical iPhone conversion completed base-IPA processing, SELF
+unwrapping and relinking, then ended a few seconds after the UI entered
+`translate...`. It reported 1,654 NID references processed, but no translation
+completion, native compilation or native link. The cause has not been
+established. Memory pressure is a hypothesis; a native fault, assertion, stack
+exhaustion, overflow or malformed analysis state remain possible. The reported
+PLT replacement messages are not evidence of title-specific failures.
+
+The large-file path now avoids two unnecessary allocations before translation.
+`ElfImage::Load` maps the ELF file read-only and serves file-backed load
+segments on demand, instead of copying the complete file and allocating a
+zero-filled array spanning every virtual gap. `ReadJumpImports` scans dynamic
+tags, symbol names and relocation records with bounded file reads, without
+constructing a second full `GuestImageLayout` before translation. Function
+discovery uses compact sorted address vectors and batch merges.
+
+The directory-emission API first translates functions to a counting stream to
+measure each function's generated source size. A second pass re-decodes each
+function and writes directly to disk-backed `Part*.cpp` files. It therefore
+does not retain every generated function string and every output-part buffer
+at once. The in-memory `TranslateSplit` API remains for existing callers, but
+the integrated iOS conversion calls `TranslateSplitToDirectory`. The second
+pass checks that function, instruction, unsupported-instruction and trap
+counts match the first pass. The existing generated-source/object cache is
+unchanged: completed objects remain content- and toolchain-keyed. Translation
+does not yet resume from checkpoints.
+
+Measured on this Linux workspace with GCC 14.2 and an equivalent deterministic
+synthetic 16 MiB ELF, 64 KiB executable segment, 512 functions, 63,486 decoded
+instructions and 8 output parts, the previous translator sampled 74,788,864
+bytes maximum RSS in 0.135 s. The mapped/streamed revision sampled 3,293,184
+bytes in 0.072 s. Both generated 971,310 bytes with byte-identical file
+inventories and hashes. RSS was sampled every 5 ms from `/proc`; it is a
+sampled peak, not a kernel-reported peak. A separate fixture with a 220 MiB
+payload setting produced a 230,863,232-byte ELF (about 220.17 MiB) with a 1 MiB
+executable segment and 4,096 small functions; it translated 1,032,190
+instructions into 14,009,110 source bytes in 1.287 s at 5,414,912 sampled
+peak RSS bytes. A 64 KiB-code/512-function matrix used payload settings of 16,
+32, 64, 128, 220 and 256 MiB, giving ELF files from 16,799,616 to
+268,457,856 bytes. Each translated 63,486 instructions into 971,310 source
+bytes in 0.072–0.092 s at 3,252,224–3,391,488 sampled peak RSS bytes. These
+host fixtures
+contain no game data and do not establish physical iPhone scalability or
+PRAGMATA compatibility.
+
+Two substantial memory costs remain. `FunctionEmitter` retains the decoded
+instruction vector for one function while analyzing and emitting it; a
+64 KiB single-function synthetic fixture decoded 65,530 instructions and used
+77,881,344 sampled peak RSS bytes. A single large function is therefore not
+yet bounded independently of its instruction count. After translation,
+`ReadGuestImage` still allocates a
+byte vector spanning the guest image from the lowest aligned `PT_LOAD` address
+to the highest segment end. Large address gaps or a dense guest image can make
+that stage large. Native compiler concurrency, object storage and LLD memory
+have not been measured on a large title. Do not infer from translation
+improvements that these later stages are safe.
+
+RxProbe writes a private per-conversion journal in Documents. It records the
+last durable stage/checkpoint, file and segment sizes, function and instruction
+counts, generated-source and largest-unit bytes, compiler worker count/cache
+results, object bytes, link inputs, resource samples and caught failures. The
+journal is capped at 512 KiB, uses an exclusive no-follow descriptor, redacts
+home paths and flushes checkpoints. Resource labels distinguish current
+physical footprint, kernel-reported peak physical footprint,
+system-reported available process memory and free storage. An incomplete
+journal is offered after a later launch and is not overwritten by the next
+conversion. iOS may still terminate the process without a catchable exception;
+in that case only the last persisted checkpoint is available. Objective-C++
+and Apple API compilation remain unverified in this Linux workspace.
 
 ## How it works
 

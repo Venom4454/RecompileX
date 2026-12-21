@@ -6,13 +6,26 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## P0: native PS5 PKG ingestion, leading to offline on-device conversion
+## Current P0: large-executable translation scalability
 
-Phase E package handling is the current P0. Phases A–D and physical Dreaming
-Sarah gameplay remain completed milestones; the acceptance target is still a
-fresh native ARM64 conversion from the original local game files on iPhone.
-On-screen touch controls are deferred in favor of package handling and
-PRAGMATA compatibility.
+The user now has the PRAGMATA game folder locally on iPhone, so further PKG
+extraction work is temporarily deferred. The user-reported `eboot.bin` is
+about 220 MB. On iOS 27.3 through LiveContainer, folder recognition, base-IPA
+processing, SELF unwrapping and relinking completed; all 1,654 NID references
+were processed. The UI entered `translate...`, then the app ended without a
+translation completion, compilation or native-link result. No new Analytics
+record was observed. The cause is unknown. Memory pressure is only a leading
+hypothesis; native faults, assertions, stack exhaustion, integer overflow and
+malformed analysis state have not been ruled out. The relinker PLT replacement
+messages are not evidence for a title-specific patch.
+
+P0 is general-purpose translation scalability. P1 is ARM64 compilation and
+linking scalability. P2 is PRAGMATA runtime, graphics, shader and gameplay
+compatibility. Preserve Phase E's accepted PKG inspection/extraction code but
+defer further extraction work and the pending self-test eligibility retest.
+Keep on-screen touch controls deferred. Every integrated RxProbe validation
+must use `rxprobe-toolchain-ipa` (“RxProbe with on-device toolchain”), not the
+reduced diagnostic workflow.
 
 The current Dreaming Sarah gameplay milestone used a desktop-generated
 `Game.dylib`; it is not the on-device conversion acceptance test. The required
@@ -27,18 +40,89 @@ launches SELF unwrapping, CMake-built C++ `relinker`, `rx` and `rx_image`,
 route now uses `tools/ios/convert/Convert.*`, the in-process C++ relinker,
 translator and Clang/LLD APIs, plus native IPA/ZIP code. Phases A–D were
 physically exercised on iPhone for the challenge, packaging, compiler/linker
-and local game-folder conversion paths. Phase E is the current remaining
-input boundary: original PS5 package payload extraction is not implemented.
-The generated C++ needs no system headers (see Phase C below).
+and local game-folder conversion paths. The current work is large-executable
+input and translation scalability. Phase E package inspection and supported
+plaintext metadata extraction remain implemented, but protected retail PFS
+payload extraction is unsupported. The generated C++ needs no system headers
+(see Phase C below).
 
-Phases A–D have since implemented and physically exercised the native
-challenge, packaging, in-process compiler/linker and game-folder conversion
-paths. Phase E now addresses the remaining original-PKG input boundary. The
+Phases A–D have implemented and physically exercised the native challenge,
+packaging, in-process compiler/linker and game-folder conversion paths. The
 C++ translator remains the reference backend; validated generic
 player/runtime/PRX assets may be imported locally, while precompiled Dreaming
 Sarah code is excluded from the final acceptance test. Keep the compiler out
 of exported game IPAs. No JIT, interpreter, emulator, remote compile or
 conversion-time network dependency is allowed.
+
+### Local Mac mini preflight for large translation
+
+Run these commands from a clean repository checkout on the user's Mac mini.
+They use Xcode's host Clang explicitly, build only host recompiler tests, run a
+synthetic 220 MiB translation stress case, then run the complete RxProbe host,
+strict-warning, Python/package and PKG sanitizer preflight. The stress fixture
+contains deterministic synthetic data only. On macOS the test samples the
+child's RSS with the system `ps` utility; `/usr/bin/time -l` adds the macOS
+maximum-resident-set summary for the whole stress invocation.
+
+```bash
+cd "$HOME/RecompileX"
+test -z "$(git status --porcelain --untracked-files=all)"
+export RXPROBE_HOST_CXX="$(xcrun --find clang++)"
+TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/recompilex-large-test.XXXXXX")"
+
+cmake -S core/recompiler -B "$TEST_ROOT/recompiler" -G Ninja -DBUILD_TESTING=ON
+cmake --build "$TEST_ROOT/recompiler" --parallel 2
+ctest --test-dir "$TEST_ROOT/recompiler" --output-on-failure
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 220 --executable-kib 1024 \
+  --functions 4096 --parts 32 --repeat 1 \
+  --guest-image-test "$TEST_ROOT/recompiler/rx_guest_image_imports_test"
+
+PREFLIGHT_DIR="$TEST_ROOT/rxprobe-preflight"
+mkdir -p "$PREFLIGHT_DIR"
+bash tools/ios/preflight-rxprobe.sh \
+  --stamp "$PREFLIGHT_DIR/host-preflight.json" \
+  --build-dir "$PREFLIGHT_DIR/xcode-settings"
+```
+
+For the translator sanitizer pass, configure a separate host tree so ordinary
+build products remain intact:
+
+```bash
+cmake -S core/recompiler -B "$TEST_ROOT/recompiler-sanitized" -G Ninja \
+  -DBUILD_TESTING=ON \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined'
+cmake --build "$TEST_ROOT/recompiler-sanitized" --parallel 2
+ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$TEST_ROOT/recompiler-sanitized" --output-on-failure
+```
+
+If the Mac already has a validated embedded iOS LLVM/Clang/LLD prefix, reuse
+it and run the smallest integrated app build after the preflight. This does
+not build the runtime library set or LLVM again. Use fresh output/build paths
+outside the checkout so provenance still sees a clean source tree:
+
+```bash
+export RX_LLVM_IOS_PREFIX="$HOME/Library/Caches/recompilex/llvm-ios/prefix"
+test -d "$RX_LLVM_IOS_PREFIX/include" && test -d "$RX_LLVM_IOS_PREFIX/lib"
+RXPROBE_HOST_PREFLIGHT_STAMP="$PREFLIGHT_DIR/host-preflight.json" \
+RXPROBE_BUILD_DIR="$PREFLIGHT_DIR/integrated-build" \
+bash tools/ios/build-rx-probe.sh "$PREFLIGHT_DIR/RxProbe-unsigned.ipa"
+```
+
+`build-rx-probe.sh` validates the generated Xcode settings, builds the full
+toolchain-enabled `RxProbe` target, checks the ARM64 app/framework and
+unsigned bundle, packages the IPA and LiveContainer ZIP, runs artifact and
+provenance verification, and leaves diagnostic artifacts on failure. If the
+LLVM prefix is absent or fails its existing checks, do not silently rebuild it
+as part of a routine translator test: first run the pinned-source fetch and
+`tools/ios/build-llvm-ios.sh` locally, reusing the configured ccache. The
+provider workflow is not needed for host translation tests. A new physical
+PRAGMATA conversion requires an updated integrated app, but this Linux
+workspace has not compiled the Objective-C++ journal or Apple target. Prefer
+this local Mac path; no provider build or workflow dispatch is authorized by
+this documentation.
 
 Phase A now retains the freshly generated random ARM64 challenge Mach-O and
 implements native IPA packaging in `tools/ios/probe/IpaArchive.*`. RxProbe

@@ -5,6 +5,7 @@
 #include "Toolchain.hpp"
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -36,6 +37,9 @@ struct ConvertReport {
     std::size_t instructions = 0;
     std::size_t untranslated = 0;
     std::size_t sources = 0;
+    std::uint64_t generatedSourceBytes = 0;
+    std::uint64_t largestTranslationUnitBytes = 0;
+    std::uint64_t objectBytes = 0;
     std::size_t reused = 0;
     RxIpa::LinkInputs link;
     RxIpa::GamePackage package;

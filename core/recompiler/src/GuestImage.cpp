@@ -5,7 +5,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
-#include <iterator>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
@@ -67,10 +67,13 @@ struct Rela {
 class ElfFile {
 public:
     explicit ElfFile(const std::filesystem::path& path) {
-        std::ifstream stream(path, std::ios::binary);
-        if (!stream) throw std::runtime_error("cannot open " + path.string());
-        bytes_.assign(std::istreambuf_iterator<char>(stream), {});
-        if (bytes_.size() < 64 || std::memcmp(bytes_.data(), "\x7f" "ELF", 4) != 0 || bytes_[4] != 2 || bytes_[5] != 1)
+        stream_.open(path, std::ios::binary);
+        if (!stream_) throw std::runtime_error("cannot open " + path.string());
+        std::error_code error;
+        const auto size = std::filesystem::file_size(path, error);
+        if (error) throw std::runtime_error("cannot stat " + path.string() + ": " + error.message());
+        size_ = static_cast<std::uint64_t>(size);
+        if (size_ < 64 || std::memcmp(ReadBytes(0, 16).data(), "\x7f" "ELF", 4) != 0 || Read<std::uint8_t>(4) != 2 || Read<std::uint8_t>(5) != 1)
             throw std::runtime_error(path.string() + " is not a little-endian 64-bit ELF file");
         if (Read<std::uint16_t>(18) != 62) throw std::runtime_error(path.string() + " is not an x86-64 ELF file");
         entry_ = Read<std::uint64_t>(24);
@@ -82,9 +85,13 @@ public:
 
     template <typename T>
     T Read(std::uint64_t offset) const {
-        if (offset > bytes_.size() || sizeof(T) > bytes_.size() - offset) throw std::runtime_error("the ELF file is truncated");
+        if (offset > size_ || sizeof(T) > size_ - offset || offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max()))
+            throw std::runtime_error("the ELF file is truncated or its offset exceeds stream limits");
         T value;
-        std::memcpy(&value, bytes_.data() + offset, sizeof(value));
+        stream_.clear();
+        stream_.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+        stream_.read(reinterpret_cast<char*>(&value), static_cast<std::streamsize>(sizeof(value)));
+        if (!stream_) throw std::runtime_error("cannot read the ELF file");
         return value;
     }
 
@@ -100,22 +107,72 @@ public:
     std::string String(std::uint64_t table, std::uint32_t index) const {
         std::uint64_t offset = FileOffset(table + index, 1);
         std::string text;
-        while (offset < bytes_.size() && bytes_[offset] != 0) text.push_back(static_cast<char>(bytes_[offset++]));
+        char buffer[256];
+        while (offset < size_) {
+            const auto count = static_cast<std::streamsize>(std::min<std::uint64_t>(sizeof(buffer), size_ - offset));
+            stream_.clear();
+            stream_.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+            stream_.read(buffer, count);
+            const auto read = stream_.gcount();
+            if (read <= 0) throw std::runtime_error("cannot read an ELF string");
+            const auto* terminator = static_cast<const char*>(std::memchr(buffer, 0, static_cast<std::size_t>(read)));
+            const auto length = terminator ? static_cast<std::size_t>(terminator - buffer) : static_cast<std::size_t>(read);
+            text.append(buffer, length);
+            offset += length;
+            if (terminator) break;
+            if (length == 0) throw std::runtime_error("invalid ELF string table");
+        }
         return text;
     }
 
-    const std::vector<std::uint8_t>& Bytes() const { return bytes_; }
+    std::uint64_t Size() const { return size_; }
+    void ReadInto(std::uint64_t offset, std::uint8_t* destination, std::uint64_t count) const {
+        if (offset > size_ || count > size_ - offset) throw std::runtime_error("ELF segment lies outside the file");
+        constexpr std::uint64_t ChunkBytes = 1024 * 1024;
+        std::uint64_t copied = 0;
+        while (copied < count) {
+            const auto chunk = std::min(ChunkBytes, count - copied);
+            const auto position = offset + copied;
+            if (position > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max())) throw std::runtime_error("ELF file offset exceeds stream limits");
+            stream_.clear();
+            stream_.seekg(static_cast<std::streamoff>(position), std::ios::beg);
+            stream_.read(reinterpret_cast<char*>(destination + static_cast<std::size_t>(copied)), static_cast<std::streamsize>(chunk));
+            if (!stream_) throw std::runtime_error("cannot read ELF load segment");
+            copied += chunk;
+        }
+    }
     const std::vector<ProgramHeader>& Programs() const { return programs_; }
     std::uint64_t Entry() const { return entry_; }
 
 private:
-    std::vector<std::uint8_t> bytes_;
+    std::vector<std::uint8_t> ReadBytes(std::uint64_t offset, std::size_t count) const {
+        if (offset > size_ || count > size_ - offset) throw std::runtime_error("the ELF file is truncated");
+        std::vector<std::uint8_t> bytes(count);
+        if (count) ReadInto(offset, bytes.data(), count);
+        return bytes;
+    }
+
+    mutable std::ifstream stream_;
+    std::uint64_t size_ = 0;
     std::vector<ProgramHeader> programs_;
     std::uint64_t entry_ = 0;
 };
 
 std::string Quoted(const std::string& name, ObjectFormat format) {
     return "\"" + std::string(format == ObjectFormat::MachO ? "_" : "") + name + "\"";
+}
+
+std::optional<JumpImport> JumpImportNamed(const std::string& symbol) {
+    static const std::map<std::string, JumpImport> names{
+        {"gNQ1V2vfXDE", JumpImport::SetJump}, {"sjpkrhugvVI", JumpImport::SetJump}, {"aRo9AhFUXcM", JumpImport::SetJump},
+        {"lKEN2IebgJ0", JumpImport::LongJump}, {"+F+9hhi6k9Q", JumpImport::LongJump}, {"pebqbE5ws8s", JumpImport::LongJump},
+        {"setjmp", JumpImport::SetJump}, {"_setjmp", JumpImport::SetJump}, {"sigsetjmp", JumpImport::SetJump}, {"__sigsetjmp", JumpImport::SetJump},
+        {"longjmp", JumpImport::LongJump}, {"_longjmp", JumpImport::LongJump}, {"siglongjmp", JumpImport::LongJump}, {"__longjmp_chk", JumpImport::LongJump},
+    };
+    const auto name = symbol.substr(0, symbol.find('#'));
+    const auto found = names.find(name);
+    if (found == names.end()) return std::nullopt;
+    return found->second;
 }
 
 std::string Signed(std::int64_t value) {
@@ -140,17 +197,19 @@ GuestImageLayout ReadGuestImage(const std::filesystem::path& input) {
             layout.processParameters = std::pair{program.address, program.fileSize};
         }
         if (program.type != ProgramLoad || program.memorySize == 0) continue;
+        if (program.memorySize > UINT64_MAX - program.address) throw std::runtime_error("ELF load segment address range overflows");
         low = std::min(low, program.address);
         high = std::max(high, program.address + program.memorySize);
     }
     if (low == UINT64_MAX) throw std::runtime_error(input.string() + " has no load segments");
     layout.low = low / PageAlignment * PageAlignment;
     layout.entry = file.Entry();
+    if (high - layout.low > std::numeric_limits<std::size_t>::max()) throw std::runtime_error("guest image exceeds addressable memory");
     layout.bytes.assign(high - layout.low, 0);
     for (const auto& program : file.Programs()) {
         if (program.type != ProgramLoad || program.fileSize == 0) continue;
-        if (program.offset > file.Bytes().size() || program.fileSize > file.Bytes().size() - program.offset) throw std::runtime_error("a load segment runs past the end of the file");
-        std::memcpy(layout.bytes.data() + (program.address - layout.low), file.Bytes().data() + program.offset, program.fileSize);
+        if (program.offset > file.Size() || program.fileSize > file.Size() - program.offset) throw std::runtime_error("a load segment runs past the end of the file");
+        file.ReadInto(program.offset, layout.bytes.data() + static_cast<std::size_t>(program.address - layout.low), program.fileSize);
     }
     if (!dynamic) return layout;
 
@@ -213,18 +272,64 @@ GuestImageLayout ReadGuestImage(const std::filesystem::path& input) {
 }
 
 JumpImports FindJumpImports(const GuestImageLayout& layout) {
-    static const std::map<std::string, JumpImport> names{
-        {"gNQ1V2vfXDE", JumpImport::SetJump}, {"sjpkrhugvVI", JumpImport::SetJump}, {"aRo9AhFUXcM", JumpImport::SetJump},
-        {"lKEN2IebgJ0", JumpImport::LongJump}, {"+F+9hhi6k9Q", JumpImport::LongJump}, {"pebqbE5ws8s", JumpImport::LongJump},
-        {"setjmp", JumpImport::SetJump}, {"_setjmp", JumpImport::SetJump}, {"sigsetjmp", JumpImport::SetJump}, {"__sigsetjmp", JumpImport::SetJump},
-        {"longjmp", JumpImport::LongJump}, {"_longjmp", JumpImport::LongJump}, {"siglongjmp", JumpImport::LongJump}, {"__longjmp_chk", JumpImport::LongJump},
-    };
     JumpImports jumps;
     for (const auto& fixup : layout.fixups) {
         if (fixup.kind != FixupKind::Symbol || fixup.addend != 0) continue;
-        const auto name = fixup.symbol.substr(0, fixup.symbol.find('#'));
-        if (const auto found = names.find(name); found != names.end()) jumps[layout.low + fixup.offset] = found->second;
+        if (const auto kind = JumpImportNamed(fixup.symbol)) jumps[layout.low + fixup.offset] = *kind;
     }
+    return jumps;
+}
+
+JumpImports ReadJumpImports(const std::filesystem::path& input) {
+    const ElfFile file(input);
+    std::uint64_t low = UINT64_MAX;
+    std::uint64_t high = 0;
+    std::optional<std::uint64_t> dynamic;
+    for (const auto& program : file.Programs()) {
+        if (program.type == ProgramDynamic) dynamic = program.offset;
+        if (program.type != ProgramLoad || program.memorySize == 0) continue;
+        if (program.memorySize > UINT64_MAX - program.address) throw std::runtime_error("ELF load segment address range overflows");
+        low = std::min(low, program.address);
+        high = std::max(high, program.address + program.memorySize);
+    }
+    if (!dynamic) return {};
+    if (low == UINT64_MAX) throw std::runtime_error(input.string() + " has no load segments");
+    std::map<std::int64_t, std::uint64_t> tags;
+    for (std::uint64_t offset = *dynamic;; offset += 16) {
+        const auto tag = file.Read<std::int64_t>(offset);
+        if (tag == TagNull) break;
+        tags[tag] = file.Read<std::uint64_t>(offset + 8);
+    }
+    if (tags.contains(TagRelaEntry) && tags[TagRelaEntry] != sizeof(Rela)) throw std::runtime_error("unexpected RELA entry size");
+    if (tags.contains(TagSymbolEntry) && tags[TagSymbolEntry] != sizeof(Symbol)) throw std::runtime_error("unexpected symbol entry size");
+    if (tags.contains(TagPltRelocationType) && tags[TagPltRelocationType] != TagRela) throw std::runtime_error("PLT relocations are not RELA");
+    JumpImports jumps;
+    const auto read = [&](std::int64_t addressTag, std::int64_t sizeTag) {
+        if (!tags.contains(addressTag) || !tags.contains(sizeTag) || tags[sizeTag] == 0) return;
+        const auto byteCount = tags[sizeTag];
+        const auto start = file.FileOffset(tags[addressTag], byteCount);
+        for (std::uint64_t index = 0; index < byteCount / sizeof(Rela); ++index) {
+            const auto rela = file.Read<Rela>(start + index * sizeof(Rela));
+            const auto type = static_cast<std::uint32_t>(rela.info);
+            const auto symbolIndex = static_cast<std::uint32_t>(rela.info >> 32);
+            if (type == RelocationNone) continue;
+            if (rela.offset < low || rela.offset - low > high - low || 8 > high - low - (rela.offset - low))
+                throw std::runtime_error(std::format("relocation at {:#x} is outside the image", rela.offset));
+            if (type == RelocationRelative) continue;
+            if (type == RelocationCopy) throw std::runtime_error(std::format("copy relocation at {:#x} is not supported", rela.offset));
+            if (type != Relocation64 && type != RelocationGlobalData && type != RelocationJumpSlot)
+                throw std::runtime_error(std::format("relocation type {} at {:#x} is not supported", type, rela.offset));
+            if (!tags.contains(TagSymbolTable) || !tags.contains(TagStringTable)) throw std::runtime_error("a symbol relocation without a symbol table");
+            const auto symbol = file.Read<Symbol>(file.FileOffset(tags[TagSymbolTable] + std::uint64_t{symbolIndex} * sizeof(Symbol), sizeof(Symbol)));
+            if ((symbol.info & 0x0F) == TypeTls) throw std::runtime_error(std::format("relocation at {:#x} names a TLS symbol", rela.offset));
+            if (symbol.section != 0) continue;
+            const auto name = file.String(tags[TagStringTable], symbol.name);
+            if (rela.addend == 0 || type != Relocation64)
+                if (const auto kind = JumpImportNamed(name)) jumps[rela.offset] = *kind;
+        }
+    };
+    read(TagRela, TagRelaSize);
+    read(TagJumpRelocations, TagPltRelocationSize);
     return jumps;
 }
 

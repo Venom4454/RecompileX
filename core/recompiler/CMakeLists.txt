@@ -128,6 +128,13 @@ function(rx_differential_test name source)
 endfunction()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(rx_guest_image_imports_test tests/GuestImageImports.cpp src/GuestImage.cpp)
+    target_include_directories(rx_guest_image_imports_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(rx_guest_image_imports_test PRIVATE cxx_std_20)
+    add_test(NAME rx_translation_streaming COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/TranslationStreaming.py" $<TARGET_FILE:rx>
+        --guest-image-test $<TARGET_FILE:rx_guest_image_imports_test>)
     add_executable(rx_display_mode_test tests/DisplayMode.cpp)
     target_compile_features(rx_display_mode_test PRIVATE cxx_std_20)
     add_test(NAME rx_display_mode COMMAND rx_display_mode_test)

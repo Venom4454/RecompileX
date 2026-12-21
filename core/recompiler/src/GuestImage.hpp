@@ -48,6 +48,7 @@ struct GuestImageLayout {
 };
 
 GuestImageLayout ReadGuestImage(const std::filesystem::path& input);
+JumpImports ReadJumpImports(const std::filesystem::path& input);
 JumpImports FindJumpImports(const GuestImageLayout& layout);
 void WriteGuestImage(const GuestImageLayout& layout, const std::filesystem::path& directory, ObjectFormat format, std::uint64_t entry);
 
