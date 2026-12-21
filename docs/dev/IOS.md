@@ -71,7 +71,9 @@ separately and check free disk first. The 220 MiB dense case emitted about
 cd "$HOME/RecompileX"
 test -z "$(git status --porcelain --untracked-files=all)"
 git submodule update --init --recursive --depth 1 3rdparty/zydis
-export RXPROBE_HOST_CXX="$(xcrun --find clang++)"
+export CC="$(xcrun --find clang)"
+export CXX="$(xcrun --find clang++)"
+export RXPROBE_HOST_CXX="$CXX"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/recompilex-large-test.XXXXXX")"
 
 cmake -S core/recompiler -B "$TEST_ROOT/recompiler" -G Ninja -DBUILD_TESTING=ON
