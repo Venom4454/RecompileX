@@ -1,4 +1,5 @@
 #include "PkgInspector.hpp"
+#include "SandboxPath.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -998,6 +999,7 @@ struct PinnedDirectory {
     std::uint64_t device = 0;
     std::uint64_t inode = 0;
     std::string outputName;
+    bool trustedAliasResolved = false;
 };
 
 PinnedDirectory OpenOutputParent(const std::filesystem::path& output) {
@@ -1011,45 +1013,87 @@ PinnedDirectory OpenOutputParent(const std::filesystem::path& output) {
     auto safeParent = absoluteParent;
     const auto relativeParent = absoluteParent.relative_path();
     ScopedDescriptor current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if (current.Get() < 0) throw std::runtime_error("cannot open the filesystem root for safe output traversal");
+    if (current.Get() < 0) {
+        const int openError = errno;
+        throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+            "cannot open filesystem root for output traversal", 0, "/", openError, false));
+    }
+    bool trustedAliasResolved = false;
 #if defined(__APPLE__)
     const auto first = relativeParent.begin();
     if (first != relativeParent.end() && (*first == "var" || *first == "tmp")) {
         const std::string alias = first->string();
-        std::array<char, 64> target{};
+        std::array<char, 256> target{};
         const auto bytes = ::readlinkat(current.Get(), alias.c_str(), target.data(), target.size());
-        const std::string expected = "private/" + alias;
-        if (bytes >= 0 && static_cast<std::size_t>(bytes) == expected.size() &&
-            std::string(target.data(), static_cast<std::size_t>(bytes)) == expected) {
-            safeParent = std::filesystem::path("/private") / alias;
-            for (auto component = std::next(first); component != relativeParent.end(); ++component) safeParent /= *component;
+        if (bytes >= 0 && static_cast<std::size_t>(bytes) < target.size()) {
+            const auto resolution = Internal::ResolveTrustedSystemAliasPath(
+                absoluteParent, std::string_view(target.data(), static_cast<std::size_t>(bytes)));
+            safeParent = resolution.path;
+            trustedAliasResolved = resolution.trustedAliasResolved;
         }
     }
 #endif
+    std::size_t componentIndex = 0;
     for (const auto& part : safeParent.relative_path()) {
         if (part.empty() || part == ".") continue;
         const std::string component = part.string();
         ScopedDescriptor next(::openat(current.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (next.Get() < 0) throw std::runtime_error("extraction output parent contains a missing, non-directory or symlinked ancestor");
+        if (next.Get() < 0) {
+            const int openError = errno;
+            bool symbolicLink = openError == ELOOP;
+            if (openError == ENOTDIR) {
+                struct stat linkStatus {};
+                symbolicLink = ::fstatat(current.Get(), component.c_str(), &linkStatus, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISLNK(linkStatus.st_mode);
+            }
+            throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+                "extraction output parent traversal failed", componentIndex, component, openError,
+                trustedAliasResolved, symbolicLink));
+        }
         current = std::move(next);
+        ++componentIndex;
     }
     struct stat status {};
-    if (::fstat(current.Get(), &status) != 0 || !S_ISDIR(status.st_mode))
-        throw std::runtime_error("extraction output parent is not an accessible directory");
+    if (::fstat(current.Get(), &status) != 0) {
+        const int statError = errno;
+        throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+            "cannot inspect extraction output parent", componentIndex, "<parent>", statError, trustedAliasResolved));
+    }
+    if (!S_ISDIR(status.st_mode))
+        throw std::runtime_error("extraction output parent is not a directory; trusted sandbox alias resolved=" +
+                                 std::string(trustedAliasResolved ? "yes" : "no"));
     PinnedDirectory result{ScopedDescriptor(current.Release()), safeParent, static_cast<std::uint64_t>(status.st_dev),
-                           static_cast<std::uint64_t>(status.st_ino), output.filename().string()};
+                           static_cast<std::uint64_t>(status.st_ino), output.filename().string(), trustedAliasResolved};
     return result;
 }
 
 void VerifyOutputParent(const PinnedDirectory& parent) {
     ScopedDescriptor current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if (current.Get() < 0) throw std::runtime_error("cannot re-open the filesystem root for output validation");
+    if (current.Get() < 0) {
+        const int openError = errno;
+        throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+            "cannot re-open filesystem root for output validation", 0, "/", openError,
+            parent.trustedAliasResolved));
+    }
+    std::size_t componentIndex = 0;
     for (const auto& part : parent.path.relative_path()) {
         if (part.empty() || part == ".") continue;
         const std::string component = part.string();
         ScopedDescriptor next(::openat(current.Get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (next.Get() < 0) throw std::runtime_error("extraction output parent changed or gained a symlinked ancestor");
+        if (next.Get() < 0) {
+            const int openError = errno;
+            bool symbolicLink = openError == ELOOP;
+            if (openError == ENOTDIR) {
+                struct stat linkStatus {};
+                symbolicLink = ::fstatat(current.Get(), component.c_str(), &linkStatus, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISLNK(linkStatus.st_mode);
+            }
+            throw std::runtime_error(Internal::FormatOutputTraversalDiagnostic(
+                "extraction output parent revalidation failed", componentIndex, component, openError,
+                parent.trustedAliasResolved, symbolicLink));
+        }
         current = std::move(next);
+        ++componentIndex;
     }
     struct stat opened {};
     struct stat named {};

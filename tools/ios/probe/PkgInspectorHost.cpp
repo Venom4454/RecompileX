@@ -1,5 +1,6 @@
 #include "PkgInspector.hpp"
 #include "PlaintextExtractionSelfTest.hpp"
+#include "SandboxPath.hpp"
 #include <atomic>
 #include <dirent.h>
 #include <filesystem>
@@ -137,6 +138,30 @@ int main(int argc, char** argv) {
                       << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")
                       << ",\"fullConversionReady\":" << (result.fullConversionReady ? "true" : "false")
                       << ",\"titleId\":" << Quote(result.titleId) << ",\"diagnostic\":" << Quote(result.diagnostic) << "}\n";
+            return 0;
+        }
+        if (mode == "resolve-sandbox-alias" && argc == 5) {
+            const auto resolution = RxPkg::Internal::ResolveTrustedSystemAliasPath(argv[2], argv[3], argv[4]);
+            std::cout << "{\"path\":" << Quote(resolution.path.string())
+                      << ",\"trustedAliasResolved\":" << (resolution.trustedAliasResolved ? "true" : "false") << "}\n";
+            return 0;
+        }
+        if (mode == "extract-sandbox-alias" && argc == 7) {
+            const auto resolution = RxPkg::Internal::ResolveTrustedSystemAliasPath(argv[3], argv[4], argv[5]);
+            if (!resolution.trustedAliasResolved) throw std::runtime_error("test sandbox alias target is not trusted");
+            RxPkg::ExtractLimits limits;
+            limits.chunkBytes = 4096;
+            const auto output = resolution.path / argv[6];
+            const auto result = RxPkg::ExtractPlaintextMetadata(argv[2], output, limits);
+            std::cout << "{\"trustedAliasResolved\":true,\"files\":" << result.files
+                      << ",\"bytes\":" << result.bytes << ",\"output\":" << Quote(output.string()) << "}\n";
+            return 0;
+        }
+        if (mode == "format-path-error" && argc == 6) {
+            const auto result = RxPkg::Internal::FormatOutputTraversalDiagnostic(
+                "output parent traversal failed", 4, argv[4], std::stoi(argv[2]),
+                std::string(argv[5]) == "1", std::string(argv[3]) == "1");
+            std::cout << result << '\n';
             return 0;
         }
         if (mode == "extract-cancel" && argc == 4) {

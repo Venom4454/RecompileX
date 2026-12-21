@@ -459,10 +459,17 @@ size, modification-time and change-time checks bind inspection to extraction;
 source replacement, truncation or modification aborts publication. Staging is
 private, output files and directories are flushed, and atomic no-replace
 promotion ensures a concurrently created destination is preserved. The
-output parent is re-walked without following symlinks before publication; on
-Apple systems only the verified root `/var` → `/private/var` and `/tmp` →
-`/private/tmp` aliases are normalized so normal sandbox and temporary paths
-remain usable. Other symlinked ancestors are rejected. Its hard ceilings are
+output parent is re-walked without following symlinks before publication. On
+Apple systems, only exact root alias targets `/var` → `private/var` or
+`/private/var`, `/tmp` → `private/tmp` or `/private/tmp`, and `/tmp` →
+`private/var/tmp` or `/private/var/tmp` are normalized. This covers the
+documented filesystem spellings considered for sandbox Documents and
+temporary locations without trusting a caller-provided target. Every
+remaining component is opened descriptor-relative with `O_NOFOLLOW`; other
+symlinked ancestors are rejected. Path failures identify the failing
+component, errno and description, classified cause and whether a trusted
+root alias was resolved. UUID-shaped sandbox components are redacted. Its
+hard ceilings are
 65,536 entries, 64 MiB of parsed metadata and 4 MiB per streaming chunk. The
 standalone CNT API does not read the finalized PKG PFS. Its named entries may
 form a basic game directory if they include `sce_sys/param.json` and an
@@ -608,18 +615,11 @@ placed in fixtures.
 
 #### Validation and integration status
 
-`bash tools/ios/probe/test-host.sh` passed all 264 host tests: 252 passed and
-12 existing skips. The dedicated CNT/PKG suite has 57 cases. It compiled and
+`bash tools/ios/probe/test-host.sh` passed all 269 host cases: 257 passed and
+12 existing skips. The dedicated CNT/PKG suite has 62 cases; all 62 also passed
+ASan/UBSan with LeakSanitizer disabled. It compiled and
 ran with GCC, including strict `-Wconversion -Wsign-conversion -Werror`
-syntax checks. The user separately reports that Xcode 26.6 / iPhoneOS SDK 26.5
-compiled and linked the integrated Objective-C++ app before final artifact
-verification failed on the self-test resources' flat bundle paths. Host tests
-now cover the exact flat app/IPA inventory, missing and modified resources,
-mode mismatch, and incremental fixture regeneration. This Linux workspace has
-no Apple SDK, CMake or xcodebuild; the changed CMake iOS resource-copy rule,
-package-only recovery against the actual compiled app, and physical self-test
-remain unverified. The CNT structural correction remains physically accepted
-based on the user-reported package inspections.
+syntax checks. The user separately reports Xcode 26.6 / iPhoneOS SDK 26.5 successfully compiled and linked the integrated Objective-C++ app before the earlier flat-resource verifier failure. The later physical self-test confirmed the flat bundle resources and pinned digests and parsed 6/6 records, but extracted 0 files because output-parent validation failed. The old diagnostic omitted the component and errno; this workspace cannot establish the physical cause. Host tests cover trusted relative/absolute Apple alias forms, untrusted targets, safe extraction/digests, missing and non-directory components, symlink refusal, cancellation, cleanup and races. This Linux workspace has no Apple SDK or xcodebuild; the current C++ correction has not been Apple-compiled or physically retested.
 
 CMake keeps `PkgInspector.cpp` and the native self-test implementation in
 always-built `probe_image`. The full-toolchain configuration still includes
@@ -660,6 +660,19 @@ Tap the action again while it is active to request cancellation; the test may
 finish before a cancellation tap can be observed. Host tests exercise the
 cancellation path and cleanup.
 
+The first user-reported physical run on December 20, 2026 confirmed the flat
+bundle resource lookup and both pinned resource SHA-256 values, then parsed all
+six CNT records. It failed before extracting any files with the old generic
+destination-parent error; cleanup passed. Directory validation, executable
+candidacy and conversion readiness were not established. The log did not
+include the failing path component or errno, so the exact physical cause is
+unknown. Rejection of an absolute system alias target is a plausible cause,
+which the native resolver now handles narrowly, but this remains a hypothesis
+until an integrated build is physically retested. Available-memory values in
+that report (8,569,059,440 bytes before; 8,567,519,344 after) are point
+samples, not peak-memory measurements. Do not mark extraction accepted until
+the self-test and manual Documents extraction route are retested.
+
 Artifact verification requires both embedded resources at the exact flat
 bundle paths, checks their fixed hashes and size bounds, and checks the final
 IPA's app file inventory, bytes and permissions against the built `.app`. The
@@ -670,8 +683,9 @@ that its compiled-app provenance and non-installable recovery archive
 verified. Final artifact verification failed because the verifier expected a
 `Resources/` child while the IPA contained both resources at the app root.
 The user reports IPA CRC/integrity success and matching pinned resource sizes
-and hashes; these checks do not establish complete artifact verification or
-physical self-test execution. CMake's resource location, the verifier and
+and hashes; these checks did not establish complete artifact verification or
+physical self-test execution at that stage. The later physical run and its
+extraction failure are recorded above. CMake's resource location, the verifier and
 native `NSBundle` lookup now agree on the flat layout. Host fixtures reproduce
 the actual IPA paths and preserve strict digest, size, permission, inventory
 and provenance checks. The compiled `.app` and recovery archive were not
@@ -680,7 +694,7 @@ against the actual candidate. If the retained archive passes source-bound
 provenance validation, use the package-only procedure below to avoid another
 compile. Otherwise, one corrected integrated build may be needed. Linux
 tests cannot establish Apple's generated resource-copy behavior for the
-changed CMake location or physical self-test behavior.
+changed CMake location or the current alias-path behavior on iOS.
 
 The manual **Inspect PS5 PKG** and **Extract Plaintext CNT** actions remain.
 Manual extraction still accepts only an accessible standalone CNT containing
@@ -742,12 +756,11 @@ table sizes and locations, exact descriptor matching, duplicate/incorrect/
 partial descriptors, >32 GiB absolute offsets, truncated input and extraction
 exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
-entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases with strict GCC warnings and
-ASan/UBSan (LeakSanitizer disabled). The current full applicable host suite
-reports 264 tests: 252 passed and 12 existing skips; the dedicated CNT/PKG
-suite now has 57 cases. `clang++` is not installed in this workspace. The
-new fixture-regeneration case is Python and does not change the sanitized C++
-parser tests. Linux tests do not establish Apple
+entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases.
+The current full applicable host suite
+reports 269 cases: 257 passed and 12 existing skips; the dedicated CNT/PKG
+suite has 62 cases, all of which passed ASan/UBSan with LeakSanitizer disabled. `clang++` is not installed in this workspace. The
+Linux tests do not establish Apple
 compilation, Darwin directory-fsync behavior, iOS file-provider behavior,
 retail package access or physical PRAGMATA PFS/extraction compatibility. The
 user-reported CNT table and public metadata results are recorded above.

@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -258,6 +259,85 @@ class PkgInspectorTests(unittest.TestCase):
         self.assertTrue(report["cleanupSucceeded"])
         self.assertIn("cancel", report["diagnostic"])
         self.assertFalse(any(self.root.glob("RecompileX-Plaintext-CNT-SelfTest-*")))
+
+    def test_trusted_system_alias_resolution_accepts_relative_and_absolute_ios_targets(self):
+        canonical_root = self.root / "canonical-private"
+        cases = (
+            ("/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/tmp", "private/var"),
+            ("/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/tmp", "/private/var"),
+            ("/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/Documents", "/private/var"),
+            ("/tmp/RxProbe", "private/tmp"),
+            ("/tmp/RxProbe", "/private/tmp"),
+            ("/tmp/RxProbe", "private/var/tmp"),
+            ("/tmp/RxProbe", "/private/var/tmp"),
+        )
+        for alias_path, target in cases:
+            with self.subTest(alias_path=alias_path, target=target):
+                result = json.loads(run("resolve-sandbox-alias", alias_path, target, canonical_root).stdout)
+                expected = canonical_root / Path(alias_path).relative_to("/")
+                if alias_path.startswith("/tmp/") and target.endswith("var/tmp"):
+                    expected = canonical_root / "var" / "tmp" / Path(alias_path).relative_to("/tmp")
+                self.assertTrue(result["trustedAliasResolved"])
+                self.assertEqual(Path(result["path"]), expected)
+
+    def test_canonical_application_temporary_and_documents_roots_need_no_alias(self):
+        canonical_root = self.root / "canonical-private"
+        for path in (
+            "/private/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/tmp",
+            "/private/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/Documents",
+        ):
+            with self.subTest(path=path):
+                result = json.loads(run("resolve-sandbox-alias", path, "", canonical_root).stdout)
+                self.assertFalse(result["trustedAliasResolved"])
+                self.assertEqual(Path(result["path"]), Path(path))
+
+    def test_untrusted_system_alias_targets_are_not_resolved(self):
+        canonical_root = self.root / "canonical-private"
+        for target in ("../../private/var", "/external/var", "private/var/../tmp", "private/various"):
+            with self.subTest(target=target):
+                result = json.loads(run("resolve-sandbox-alias", "/var/mobile/Containers", target, canonical_root).stdout)
+                self.assertFalse(result["trustedAliasResolved"])
+                self.assertEqual(result["path"], "/var/mobile/Containers")
+
+    def test_extraction_after_safe_alias_resolution_preserves_file_digests(self):
+        payload = bytes(range(251)) * 32
+        self.source.write_bytes(build_cnt(files={"fixture.bin": payload}))
+        canonical_root = self.root / "canonical-private"
+        parent_suffix = Path("var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/tmp")
+        (canonical_root / parent_suffix).mkdir(parents=True)
+        alias_parent = "/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/tmp"
+        for index, target in enumerate(("private/var", "/private/var")):
+            with self.subTest(target=target):
+                output_name = f"extracted-{index}"
+                result = run("extract-sandbox-alias", self.source, alias_parent, target, canonical_root, output_name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertTrue(report["trustedAliasResolved"])
+                output = Path(report["output"])
+                self.assertEqual(hashlib.sha256((output / "fixture.bin").read_bytes()).digest(),
+                                 hashlib.sha256(payload).digest())
+                self.assertEqual(list(output.parent.glob(output.name + ".rxpkg-stage-*")), [])
+
+    def test_output_parent_diagnostics_distinguish_missing_non_directory_and_permission_errors(self):
+        self.source.write_bytes(build_cnt(files={"data.bin": b"payload"}))
+        missing = self.root / "missing-parent" / "child" / "metadata-out"
+        missing_result = run("extract", self.source, missing)
+        self.assertNotEqual(missing_result.returncode, 0)
+        self.assertIn("missing directory", missing_result.stderr)
+        self.assertIn("missing-parent", missing_result.stderr)
+        self.assertIn("errno " + str(errno.ENOENT), missing_result.stderr)
+        self.assertIn("trusted sandbox alias resolved=no", missing_result.stderr)
+        not_directory = self.root / "not-a-directory"
+        not_directory.write_text("file")
+        invalid_result = run("extract", self.source, not_directory / "child" / "metadata-out")
+        self.assertNotEqual(invalid_result.returncode, 0)
+        self.assertIn("non-directory component", invalid_result.stderr)
+        self.assertIn("not-a-directory", invalid_result.stderr)
+        self.assertIn("errno " + str(errno.ENOTDIR), invalid_result.stderr)
+        permission_result = run("format-path-error", errno.EACCES, "0", "00000000-0000-0000-0000-000000000001", "1")
+        self.assertIn("permission failure", permission_result.stdout)
+        self.assertIn("trusted sandbox alias resolved=yes", permission_result.stdout)
+        self.assertNotIn("00000000-0000-0000-0000-000000000001", permission_result.stdout)
 
     def inspect(self):
         result = run("inspect", self.source)
@@ -937,7 +1017,7 @@ class PkgInspectorTests(unittest.TestCase):
         source.write_bytes(build_cnt(files={"data.bin": bytes(20000)}))
         result = run("extract-parent-symlink-race", source, output)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("symlinked ancestor", result.stderr)
+        self.assertIn("symbolic-link component", result.stderr)
         backup = self.root / "parent.original"
         self.assertTrue(parent.is_symlink())
         parent.unlink()
@@ -961,6 +1041,7 @@ class PkgInspectorTests(unittest.TestCase):
         output = parentLink / "metadata"
         result = run("extract", self.source, output)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symbolic-link component", result.stderr)
         self.assertFalse((target / "metadata").exists())
 
     def test_directory_validation_distinguishes_structure_executable_and_title_id(self):
