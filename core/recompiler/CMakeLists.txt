@@ -105,13 +105,13 @@ function(rx_differential_test name source)
     if(test_IMAGE)
         set(image ${CMAKE_CURRENT_BINARY_DIR}/Image_${name})
         add_custom_command(
-            OUTPUT ${image}/Image.s ${image}/Image.cpp ${image}/Image.bin
+            OUTPUT ${image}/Image.s ${image}/Image.cpp
             COMMAND rx_image $<TARGET_FILE:rx_${name}_functions> -o ${image}
             DEPENDS rx_image rx_${name}_functions
             COMMENT "Writing the guest image of the x86-64 ${name} test functions"
             VERBATIM)
         target_sources(rx_${name}_differential PRIVATE ${image}/Image.s ${image}/Image.cpp)
-        set_source_files_properties(${image}/Image.s PROPERTIES COMPILE_OPTIONS "-I${image}" OBJECT_DEPENDS ${image}/Image.bin)
+        set_source_files_properties(${image}/Image.s PROPERTIES COMPILE_OPTIONS "-I${image}")
     endif()
     target_link_libraries(rx_${name}_differential PRIVATE rx_runtime Threads::Threads ${CMAKE_DL_LIBS})
     set(generatedOptions -O2 -w -mcx16)
@@ -132,9 +132,14 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(rx_guest_image_imports_test tests/GuestImageImports.cpp src/GuestImage.cpp)
     target_include_directories(rx_guest_image_imports_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_features(rx_guest_image_imports_test PRIVATE cxx_std_20)
+    add_executable(rx_guest_image_host tests/GuestImageHost.cpp src/GuestImage.cpp)
+    target_include_directories(rx_guest_image_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(rx_guest_image_host PRIVATE cxx_std_20)
     add_test(NAME rx_translation_streaming COMMAND Python3::Interpreter
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/TranslationStreaming.py" $<TARGET_FILE:rx>
         --guest-image-test $<TARGET_FILE:rx_guest_image_imports_test>)
+    add_test(NAME rx_guest_image_streaming COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/GuestImageStreaming.py" $<TARGET_FILE:rx_guest_image_host>)
     add_executable(rx_display_mode_test tests/DisplayMode.cpp)
     target_compile_features(rx_display_mode_test PRIVATE cxx_std_20)
     add_test(NAME rx_display_mode COMMAND rx_display_mode_test)

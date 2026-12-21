@@ -37,7 +37,7 @@ for shell_script in \
     "$repo_root/tools/ios/prepare-hosted-runner.sh"; do
     bash -n "$shell_script"
 done
-python3 -m py_compile "$script_dir/app_provenance.py" "$script_dir/preflight.py" "$script_dir/test_preflight.py" "$script_dir/recovery_archive.py" "$script_dir/test_recovery_archive.py" "$script_dir/test_build_directory.py" "$script_dir/verify_artifacts.py" "$script_dir/test_verify_artifacts.py" "$script_dir/test_package_rx_probe_app.py" "$script_dir/test_app_provenance.py" "$script_dir/test_probe.py" "$script_dir/test_ipa_archive.py" "$script_dir/test_game_package.py" "$script_dir/test_link_inputs.py" "$script_dir/test_pkg_inspector.py" "$script_dir/create-synthetic-cnt-fixture.py" "$repo_root/tools/ios/convert/test_self_unwrap.py"
+python3 -m py_compile "$script_dir/app_provenance.py" "$script_dir/preflight.py" "$script_dir/test_preflight.py" "$script_dir/recovery_archive.py" "$script_dir/test_recovery_archive.py" "$script_dir/test_build_directory.py" "$script_dir/verify_artifacts.py" "$script_dir/test_verify_artifacts.py" "$script_dir/test_package_rx_probe_app.py" "$script_dir/test_app_provenance.py" "$script_dir/test_probe.py" "$script_dir/test_ipa_archive.py" "$script_dir/test_game_package.py" "$script_dir/test_link_inputs.py" "$script_dir/test_pkg_inspector.py" "$script_dir/create-synthetic-cnt-fixture.py" "$repo_root/tools/ios/convert/test_self_unwrap.py" "$repo_root/core/recompiler/tests/TranslationStreaming.py" "$repo_root/core/recompiler/tests/GuestImageStreaming.py"
 python3 "$script_dir/preflight.py" --root "$repo_root"
 python3 "$script_dir/test_build_directory.py"
 python3 "$script_dir/test_preflight.py"
@@ -53,7 +53,18 @@ python3 "$script_dir/test_package_rx_probe_app.py"
 "$cxx" "${strict[@]}" "$script_dir/PkgInspector.cpp"
 "$cxx" "${strict[@]}" "$script_dir/PlaintextExtractionSelfTest.cpp"
 "$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/SelfUnwrap.cpp"
+"$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/ConversionJournal.cpp"
 "$cxx" "${strict[@]}" "${includes[@]}" "$script_dir/Probe.cpp"
+"$cxx" "${strict[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/src/GuestImage.cpp"
+
+"$cxx" "${common[@]}" "$repo_root/tools/ios/convert/ConversionJournal.cpp" \
+    "$repo_root/tools/ios/convert/tests/ConversionJournalTests.cpp" -pthread -o "$build_dir/conversion_journal_tests"
+"$build_dir/conversion_journal_tests"
+
+"$cxx" "${common[@]}" -I"$repo_root/core/recompiler/src" \
+    "$repo_root/core/recompiler/src/GuestImage.cpp" "$repo_root/core/recompiler/tests/GuestImageHost.cpp" \
+    -o "$build_dir/guest_image_host"
+python3 "$repo_root/core/recompiler/tests/GuestImageStreaming.py" "$build_dir/guest_image_host"
 
 "$cxx" "${common[@]}" "${includes[@]}" "$script_dir/IpaArchiveTests.cpp" "${probe_sources[@]}" -lz -o "$build_dir/ipa_archive_tests"
 "$build_dir/ipa_archive_tests"

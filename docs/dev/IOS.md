@@ -58,15 +58,19 @@ conversion-time network dependency is allowed.
 
 Run these commands from a clean repository checkout on the user's Mac mini.
 They use Xcode's host Clang explicitly, build only host recompiler tests, run a
-synthetic 220 MiB translation stress case, then run the complete RxProbe host,
-strict-warning, Python/package and PKG sanitizer preflight. The stress fixture
-contains deterministic synthetic data only. On macOS the test samples the
-child's RSS with the system `ps` utility; `/usr/bin/time -l` adds the macOS
-maximum-resident-set summary for the whole stress invocation.
+large-file test plus separate dense-code cases, then run the complete RxProbe
+host and strict-warning preflight. All fixtures contain deterministic synthetic
+data only. The 220 MiB-file case has 1 MiB of executable bytes and is a
+large-file mapping test, not a dense-code workload. Dense 1/4/16/32/64/128/220
+MiB executable segments produce much more C++ than input code; run them
+separately and check free disk first. The 220 MiB dense case emitted about
+2.8 GB of source on this workspace. On macOS the helper samples child RSS with `ps`;
+`/usr/bin/time -l` provides the process maximum-resident-set summary.
 
 ```bash
 cd "$HOME/RecompileX"
 test -z "$(git status --porcelain --untracked-files=all)"
+git submodule update --init --recursive --depth 1 3rdparty/zydis
 export RXPROBE_HOST_CXX="$(xcrun --find clang++)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/recompilex-large-test.XXXXXX")"
 
@@ -77,6 +81,39 @@ ctest --test-dir "$TEST_ROOT/recompiler" --output-on-failure
   "$TEST_ROOT/recompiler/rx" --payload-mib 220 --executable-kib 1024 \
   --functions 4096 --parts 32 --repeat 1 \
   --guest-image-test "$TEST_ROOT/recompiler/rx_guest_image_imports_test"
+
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 2 --executable-kib 1024 \
+  --functions 4096 --parts 8 --repeat 1
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 8 --executable-kib 4096 \
+  --functions 4096 --parts 8 --repeat 1
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 8 --executable-kib 4096 \
+  --functions 4096 --parts 8 --repeat 2 --varied-functions
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 32 --executable-kib 16384 \
+  --functions 8192 --parts 8 --repeat 1
+
+df -h "$TEST_ROOT"
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 64 --executable-kib 32768 \
+  --functions 16384 --parts 16 --repeat 1
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 128 --executable-kib 65536 \
+  --functions 32768 --parts 32 --repeat 1
+
+df -h "$TEST_ROOT"
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 256 --executable-kib 131072 \
+  --functions 65536 --parts 64 --repeat 1
+
+df -h "$TEST_ROOT"
+/usr/bin/time -l python3 core/recompiler/tests/TranslationStreaming.py \
+  "$TEST_ROOT/recompiler/rx" --payload-mib 440 --executable-kib 225280 \
+  --functions 112640 --parts 128 --repeat 1
+python3 core/recompiler/tests/GuestImageStreaming.py \
+  "$TEST_ROOT/recompiler/rx_guest_image_host" --dense-exec-mib 220
 
 PREFLIGHT_DIR="$TEST_ROOT/rxprobe-preflight"
 mkdir -p "$PREFLIGHT_DIR"
@@ -114,7 +151,8 @@ bash tools/ios/build-rx-probe.sh "$PREFLIGHT_DIR/RxProbe-unsigned.ipa"
 `build-rx-probe.sh` validates the generated Xcode settings, builds the full
 toolchain-enabled `RxProbe` target, checks the ARM64 app/framework and
 unsigned bundle, packages the IPA and LiveContainer ZIP, runs artifact and
-provenance verification, and leaves diagnostic artifacts on failure. If the
+provenance verification, and leaves diagnostic artifacts on failure. Its
+Apple/Xcode portion has not been run in this Linux workspace. If the
 LLVM prefix is absent or fails its existing checks, do not silently rebuild it
 as part of a routine translator test: first run the pinned-source fetch and
 `tools/ios/build-llvm-ios.sh` locally, reusing the configured ccache. The
@@ -233,6 +271,10 @@ and 12 existing skips, including 70/70 dedicated PKG tests. GCC conversion-
 warning checks passed, and all 70 PKG cases passed ASan/UBSan with
 LeakSanitizer disabled. This Linux workspace has no `clang++`, CMake, Xcode or
 Apple SDK, so no Apple-specific result is claimed.
+Separate ASan/UBSan checks also passed for the rotating diagnostic journal,
+guest-image streaming (including a 220 MiB executable segment), and a varied
+4 MiB translator fixture, with LeakSanitizer disabled. The guest-image host
+harness uses Mach-O assembly on macOS; that Apple-host path has not run here.
 
 On a Mac mini with Xcode 26.6, Command Line Tools, CMake, Ninja, Python 3,
 Git, `zip`, `unzip`, `ditto`, `rsync` and `ccache` available, use this local
@@ -254,7 +296,6 @@ build_dir="$PWD/build-rx-probe-$revision-$run_id"
 output_ipa="$HOME/Desktop/RxProbe-$revision-unsigned.ipa"
 
 bash tools/ios/preflight-rxprobe.sh --stamp "$stamp" --build-dir "$preflight_build"
-git submodule update --init --recursive --depth 1 3rdparty/zydis
 bash tools/ios/fetch-llvm-source.sh
 RX_LLVM_IOS_WORK="$cache_root/llvm-work" \
   CCACHE_DIR="$cache_root/ccache" \

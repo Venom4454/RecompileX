@@ -86,6 +86,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         set(ZYDIS_FEATURE_ENCODER OFF CACHE BOOL "" FORCE)
         add_subdirectory("${rx_root}/3rdparty/zydis" zydis EXCLUDE_FROM_ALL)
         add_library(rx_convert STATIC "${rx_root}/tools/ios/convert/Convert.cpp"
+            "${rx_root}/tools/ios/convert/ConversionJournal.cpp"
             "${rx_root}/tools/ios/convert/SelfUnwrap.cpp"
             "${rx_root}/core/recompiler/src/ElfImage.cpp" "${rx_root}/core/recompiler/src/Translator.cpp" "${rx_root}/core/recompiler/src/GuestImage.cpp")
         target_include_directories(rx_convert PUBLIC "${rx_root}/tools/ios/convert" "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${rx_root}/core/recompiler/src")
@@ -123,6 +124,10 @@ else()
     include(CTest)
     if(BUILD_TESTING)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_executable(conversion_journal_tests "${CMAKE_CURRENT_SOURCE_DIR}/../convert/ConversionJournal.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../convert/tests/ConversionJournalTests.cpp")
+        target_compile_features(conversion_journal_tests PRIVATE cxx_std_20)
+        add_test(NAME conversion_journal COMMAND conversion_journal_tests)
         add_test(NAME probe_signature COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/test_probe.py" $<TARGET_FILE:probe_host>)
         add_executable(ipa_archive_tests IpaArchiveTests.cpp)

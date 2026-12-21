@@ -313,8 +313,7 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
 
     const auto imageDirectory = root / "image";
     stage("image", [&] {
-        const auto layout = rx::ReadGuestImage(result.application);
-        rx::WriteGuestImage(layout, imageDirectory, rx::ObjectFormat::MachO, guestEntry);
+        rx::WriteGuestImageFromFile(result.application, imageDirectory, rx::ObjectFormat::MachO, guestEntry);
     });
 
     const auto objects = root / "objects";

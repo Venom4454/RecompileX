@@ -146,26 +146,55 @@ public:
         }
         out_ << "    rx::Flags flags;\n";
         out_ << "    static_cast<void>(flags);\n";
-        const bool indirect = std::any_of(instructions_.begin(), instructions_.end(), [](const Decoded& decoded) {
-            return decoded.instruction.mnemonic == ZYDIS_MNEMONIC_JMP && decoded.Op(0).type != ZYDIS_OPERAND_TYPE_IMMEDIATE;
-        });
+        const bool indirect = indirectJump_;
         if (indirect) out_ << "    std::uint64_t rx_jump_target = 0;\n    std::uint64_t rx_jump_source = 0;\n";
-        for (const auto& decoded : instructions_) {
-            if (std::binary_search(labels_.begin(), labels_.end(), decoded.address)) out_ << LabelName(decoded.address) << ":;\n";
+        const auto bytes = image_.Bytes(function_.address, function_.size);
+        ZydisDecoder decoder;
+        ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        std::uint64_t offset = 0;
+        std::size_t labelIndex = 0;
+        std::optional<Decoded> last;
+        for (std::size_t index = 0; index < instructionCount_; ++index) {
+            Decoded decoded;
+            decoded.address = function_.address + offset;
+            if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, bytes.size() - static_cast<std::size_t>(offset),
+                                                   &decoded.instruction, decoded.operands)))
+                throw std::runtime_error(std::format("function {:#x} decoded inconsistently during emission", function_.address));
+            if (indirect || (labelIndex < labels_.size() && labels_[labelIndex] == decoded.address)) {
+                out_ << LabelName(decoded.address) << ":;\n";
+                if (!indirect) ++labelIndex;
+            }
             EmitInstruction(decoded);
+            offset += decoded.instruction.length;
+            last = decoded;
+            if (progress_ && *progress_ && (index + 1) % 16384 == 0)
+                (*progress_)(std::format("emitted function {:#x}: {} instructions", function_.address, index + 1));
         }
-        const std::uint64_t end = instructions_.empty() ? function_.address : instructions_.back().Next();
+        if ((undecodable_ == 0 && offset != bytes.size()) || (undecodable_ != 0 && function_.address + offset != undecodable_))
+            throw std::runtime_error(std::format("function {:#x} decoded inconsistently at the end of emission", function_.address));
+        if (!indirect && labelIndex != labels_.size())
+            throw std::runtime_error(std::format("function {:#x} branch target did not match a decoded instruction boundary", function_.address));
+        const std::uint64_t end = last ? last->Next() : function_.address;
         if (undecodable_ != 0) {
             ++report_.unsupported["(undecodable bytes)"];
             ++report_.unsupportedInstructions;
             Line(std::format("{}rx::Unimplemented(ctx, rx_module_base + {}, \"undecodable bytes\");", SyncOut(), Literal(undecodable_)));
-        } else if (instructions_.empty() || !IsTerminator(instructions_.back())) {
+        } else if (!last || !IsTerminator(*last)) {
             EmitTransfer(end, end);
         }
         if (indirect) {
             out_ << "rx_indirect:;\n";
             Line("switch (rx_jump_target - rx_module_base) {");
-            for (const std::uint64_t label : labels_) Line(std::format("case {}: goto {};", Literal(label), LabelName(label)));
+            std::uint64_t dispatchOffset = 0;
+            while (dispatchOffset < bytes.size()) {
+                Decoded dispatch;
+                dispatch.address = function_.address + dispatchOffset;
+                if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + dispatchOffset,
+                                                       bytes.size() - static_cast<std::size_t>(dispatchOffset),
+                                                       &dispatch.instruction, dispatch.operands))) break;
+                Line(std::format("case {}: goto {};", Literal(dispatch.address), LabelName(dispatch.address)));
+                dispatchOffset += dispatch.instruction.length;
+            }
             Line(std::format("default: {}rx::Dispatch(ctx, rx_jump_source, rx_jump_target); return;", SyncOut()));
             Line("}");
         }
@@ -176,10 +205,12 @@ private:
     void Decode() {
         ZydisDecoder decoder;
         ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        if (function_.size > UINT64_MAX - function_.address) throw std::runtime_error("function address range overflows");
         const auto bytes = image_.Bytes(function_.address, function_.size);
         if (function_.size > std::numeric_limits<std::size_t>::max() || bytes.size() != static_cast<std::size_t>(function_.size))
             throw std::runtime_error(std::format("function {:#x} is not fully backed by file data in its ELF load segment", function_.address));
         std::uint64_t offset = 0;
+        instructionCount_ = 0;
         while (offset < bytes.size()) {
             Decoded decoded;
             decoded.address = function_.address + offset;
@@ -188,11 +219,11 @@ private:
                 break;
             }
             offset += decoded.instruction.length;
-            instructions_.push_back(decoded);
-            if (progress_ && *progress_ && instructions_.size() % 16384 == 0)
-                (*progress_)(std::format("decoded function {:#x}: {} instructions", function_.address, instructions_.size()));
+            ++instructionCount_;
+            if (progress_ && *progress_ && instructionCount_ % 16384 == 0)
+                (*progress_)(std::format("decoded function {:#x}: {} instructions", function_.address, instructionCount_));
         }
-        report_.instructions += instructions_.size();
+        report_.instructions += instructionCount_;
     }
 
     void Note(ZydisRegister reg, bool written, bool vex) {
@@ -212,8 +243,19 @@ private:
 
     void Analyze() {
         usedGpr_ = writtenGpr_ = 1u << 4;
-        for (std::size_t instructionIndex = 0; instructionIndex < instructions_.size(); ++instructionIndex) {
-            const auto& decoded = instructions_[instructionIndex];
+        labels_.clear();
+        indirectJump_ = false;
+        const auto bytes = image_.Bytes(function_.address, function_.size);
+        ZydisDecoder decoder;
+        ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        std::uint64_t offset = 0;
+        for (std::size_t instructionIndex = 0; instructionIndex < instructionCount_; ++instructionIndex) {
+            Decoded decoded;
+            decoded.address = function_.address + offset;
+            if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, bytes.size() - static_cast<std::size_t>(offset),
+                                                   &decoded.instruction, decoded.operands)))
+                throw std::runtime_error(std::format("function {:#x} decoded inconsistently during analysis", function_.address));
+            offset += decoded.instruction.length;
             const bool vex = decoded.instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX;
             for (unsigned index = 0; index < decoded.instruction.operand_count; ++index) {
                 const auto& operand = decoded.Op(index);
@@ -236,22 +278,31 @@ private:
             if ((IsConditionalJump(mnemonic) || mnemonic == ZYDIS_MNEMONIC_JMP) && decoded.Op(0).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                 std::uint64_t target = 0;
                 ZydisCalcAbsoluteAddress(&decoded.instruction, &decoded.Op(0), decoded.address, &target);
-                const auto boundary = std::lower_bound(instructions_.begin(), instructions_.end(), target,
-                    [](const Decoded& instruction, std::uint64_t address) { return instruction.address < address; });
-                if (boundary != instructions_.end() && boundary->address == target) labels_.push_back(target);
+                const auto end = function_.address + function_.size;
+                if (target >= function_.address && target < end) labels_.push_back(target);
             }
             if (mnemonic == ZYDIS_MNEMONIC_JMP && decoded.Op(0).type != ZYDIS_OPERAND_TYPE_IMMEDIATE) indirectJump_ = true;
             if (progress_ && *progress_ && (instructionIndex + 1) % 16384 == 0)
                 (*progress_)(std::format("analyzed function {:#x}: {} instructions", function_.address, instructionIndex + 1));
         }
-        if (indirectJump_) {
-            labels_.clear();
-            labels_.reserve(instructions_.size());
-            for (const auto& instruction : instructions_) labels_.push_back(instruction.address);
-        } else {
-            std::sort(labels_.begin(), labels_.end());
-            labels_.erase(std::unique(labels_.begin(), labels_.end()), labels_.end());
+        std::sort(labels_.begin(), labels_.end());
+        labels_.erase(std::unique(labels_.begin(), labels_.end()), labels_.end());
+        std::size_t labelIndex = 0;
+        auto labelOutput = labels_.begin();
+        offset = 0;
+        while (offset < bytes.size() && labelIndex < labels_.size()) {
+            Decoded decoded;
+            decoded.address = function_.address + offset;
+            if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder, bytes.data() + offset, bytes.size() - static_cast<std::size_t>(offset),
+                                                   &decoded.instruction, decoded.operands))) break;
+            while (labelIndex < labels_.size() && labels_[labelIndex] < decoded.address) ++labelIndex;
+            if (labelIndex < labels_.size() && labels_[labelIndex] == decoded.address) {
+                *labelOutput++ = labels_[labelIndex];
+                ++labelIndex;
+            }
+            offset += decoded.instruction.length;
         }
+        labels_.erase(labelOutput, labels_.end());
         if (undecodable_) usedGpr_ = writtenGpr_ = 0xFFFF;
     }
 
@@ -1867,7 +1918,7 @@ private:
     const ImageSymbol& function_;
     TranslationReport& report_;
     const JumpImports& jumps_;
-    std::vector<Decoded> instructions_;
+    std::size_t instructionCount_ = 0;
     std::vector<std::uint64_t> labels_;
     std::uint32_t usedGpr_ = 0;
     std::uint32_t writtenGpr_ = 0;

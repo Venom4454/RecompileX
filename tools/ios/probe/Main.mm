@@ -14,6 +14,7 @@
 #endif
 #if defined(RXPROBE_CONVERT)
 #include "Convert.hpp"
+#include "ConversionJournal.hpp"
 #include "../../../core/recompiler/player/LiveContainerTweaks.hpp"
 #endif
 #include <dlfcn.h>
@@ -27,10 +28,13 @@
 #include <filesystem>
 #include <fcntl.h>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <os/proc.h>
 #include <mach/mach.h>
+#include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -76,23 +80,6 @@ static std::atomic_bool inspectionCancelled{false};
 static std::atomic_bool plaintextExtractionInProgress{false};
 static std::atomic_bool plaintextSelfTestInProgress{false};
 
-static bool appendConversionJournal(int descriptor, NSString* text) {
-    NSString* safe = [text stringByReplacingOccurrencesOfString:NSHomeDirectory() withString:@"<home>"];
-    NSData* data = [[safe stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data || data.length > 65536) return false;
-    struct stat status{};
-    if (::fstat(descriptor, &status) != 0 || status.st_size < 0 || static_cast<std::uint64_t>(status.st_size) > 524288 - data.length) return false;
-    const auto* bytes = static_cast<const std::uint8_t*>(data.bytes);
-    std::size_t written = 0;
-    while (written < data.length) {
-        const auto count = ::write(descriptor, bytes + written, data.length - written);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return false;
-        written += static_cast<std::size_t>(count);
-    }
-    return ::fsync(descriptor) == 0;
-}
-
 static NSString* conversionResourceSample(NSURL* documents) {
     task_vm_info_data_t memory{};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
@@ -101,11 +88,29 @@ static NSString* conversionResourceSample(NSURL* documents) {
     NSError* error = nil;
     NSDictionary* attributes = [NSFileManager.defaultManager attributesOfFileSystemForPath:documents.path error:&error];
     const unsigned long long freeBytes = [attributes[NSFileSystemFreeSize] unsignedLongLongValue];
-    if (result == KERN_SUCCESS)
+    if (result == KERN_SUCCESS && count >= TASK_VM_INFO_COUNT)
         return [NSString stringWithFormat:@"resources: current process physical footprint=%llu bytes; kernel peak process physical footprint=%llu bytes; system-reported available process memory=%llu bytes; free storage=%llu bytes",
-            memory.phys_footprint, memory.peak_phys_footprint, available, freeBytes];
+            static_cast<unsigned long long>(memory.phys_footprint), static_cast<unsigned long long>(memory.peak_phys_footprint),
+            static_cast<unsigned long long>(available), freeBytes];
+    if (result == KERN_SUCCESS)
+        return [NSString stringWithFormat:@"resources: process physical footprint unavailable (short task_vm_info result count %u of %u); system-reported available process memory=%llu bytes; free storage=%llu bytes",
+            count, static_cast<unsigned>(TASK_VM_INFO_COUNT), static_cast<unsigned long long>(available), freeBytes];
     return [NSString stringWithFormat:@"resources: process footprint unavailable (Mach error %d); system-reported available process memory=%llu bytes; free storage=%llu bytes",
         result, available, freeBytes];
+}
+
+struct ConversionReportThrottle {
+    std::mutex mutex;
+    std::chrono::steady_clock::time_point lastProgress{};
+    std::chrono::steady_clock::time_point lastCheckpoint{};
+    std::chrono::steady_clock::time_point lastResource{};
+    std::chrono::steady_clock::time_point lastUi{};
+};
+
+static bool ConversionStageTransition(std::string_view message) {
+    return message.ends_with("...") || message.find(" done in ") != std::string_view::npos ||
+        message.find(" complete:") != std::string_view::npos || message.starts_with("player library") ||
+        message.starts_with("player holds ");
 }
 
 @interface RxProbeController : UIViewController <UIDocumentPickerDelegate>
@@ -123,7 +128,7 @@ static NSString* conversionResourceSample(NSURL* documents) {
 @property(nonatomic) BOOL pickingConvertBase;
 @property(nonatomic) BOOL pickingUpdateBase;
 @property(nonatomic, strong) NSURL* convertFolder;
-@property(nonatomic, strong) NSURL* previousConversionJournal;
+@property(nonatomic, copy) NSString* previousConversionJournalReport;
 @end
 
 @implementation RxProbeController
@@ -749,24 +754,31 @@ static NSString* conversionResourceSample(NSURL* documents) {
     NSURL* ipaURL = [documents URLByAppendingPathComponent:[NSString stringWithFormat:@"RecompileX-Game-%@.ipa", stamp]];
     NSURL* zipURL = [ipaURL URLByAppendingPathExtension:@"zip"];
     NSURL* reportURL = [documents URLByAppendingPathComponent:[NSString stringWithFormat:@"RecompileX-Game-%@-convert.json", stamp]];
-    NSURL* journalURL = [documents URLByAppendingPathComponent:[NSString stringWithFormat:@"RecompileX-Game-%@-conversion.log", stamp]];
-    const int journalDescriptor = ::open(journalURL.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (journalDescriptor < 0) {
-        if (scoped) [folder stopAccessingSecurityScopedResource];
-        UIApplication.sharedApplication.idleTimerDisabled = NO;
-        compilingInProgress.store(false);
-        [self report:[NSString stringWithFormat:@"Cannot create the bounded conversion diagnostic journal (errno %d). No conversion was started.", errno]];
-        return;
-    }
-    auto journal = std::make_shared<RxProbeScopedDescriptor>(journalDescriptor);
-    if (!appendConversionJournal(journal->Get(), [NSString stringWithFormat:@"RecompileX conversion journal format 1 · %@ · input executable eboot.bin", NSDate.date])) {
-        UIApplication.sharedApplication.idleTimerDisabled = NO;
-        compilingInProgress.store(false);
-        if (scoped) [folder stopAccessingSecurityScopedResource];
-        [self report:@"Cannot persist the initial conversion checkpoint. No conversion was started."];
-        return;
-    }
     const unsigned jobs = static_cast<unsigned>(std::clamp<NSUInteger>(NSProcessInfo.processInfo.activeProcessorCount, 1, 3));
+    NSString* identity = [NSString stringWithFormat:@"started=%@ gameFolder=%@ baseIPA=%@ jobs=%u cache=Documents/ConvertCache input=eboot.bin",
+        NSDate.date, folder.lastPathComponent, base.lastPathComponent, jobs];
+    std::string identityText(identity.UTF8String ?: "conversion identity unavailable");
+    const NSString* home = NSHomeDirectory();
+    const std::string homePath(home.UTF8String ?: "");
+    if (!homePath.empty()) {
+        std::size_t offset = 0;
+        while ((offset = identityText.find(homePath, offset)) != std::string::npos) {
+            identityText.replace(offset, homePath.size(), "<home>");
+            offset += 6;
+        }
+    }
+    std::shared_ptr<RxConvert::ConversionJournal> journal;
+    try {
+        auto created = RxConvert::ConversionJournal::Create(documents.fileSystemRepresentation, stamp.UTF8String, identityText);
+        journal = std::shared_ptr<RxConvert::ConversionJournal>(std::move(created));
+    } catch (const std::exception& error) {
+        if (scoped) [folder stopAccessingSecurityScopedResource];
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+        compilingInProgress.store(false);
+        [self report:[NSString stringWithFormat:@"Cannot create the bounded conversion journal. No conversion was started: %s", error.what()]];
+        return;
+    }
+    auto throttle = std::make_shared<ConversionReportThrottle>();
     [self report:[NSString stringWithFormat:@"Converting %@ with %u jobs. Keep RxProbe open; the screen stays on. Tap 7. Convert Game again to cancel.",
         folder.lastPathComponent, jobs]];
     [self report:@"The job count applies to later compiler scheduling; translation itself is serialized and does not use that worker count."];
@@ -793,11 +805,47 @@ static NSString* conversionResourceSample(NSURL* documents) {
                         converted->emplace(RxConvert::ConvertGame(coordinatedFolder.fileSystemRepresentation, base.fileSystemRepresentation,
                             work.fileSystemRepresentation, ipaURL.fileSystemRepresentation, zipURL.fileSystemRepresentation,
                             RxToolchain::EmbeddedHeaders(), options,
-                            [self, journal, documents](const std::string& message) {
-                                NSString* text = [NSString stringWithUTF8String:message.c_str()] ?: @"conversion checkpoint could not be decoded as UTF-8";
-                                NSString* record = [text stringByAppendingFormat:@"\n%@", conversionResourceSample(documents)];
-                                if (!appendConversionJournal(journal->Get(), record)) NSLog(@"RxProbe conversion journal append failed or reached its 512 KiB limit");
-                                [self report:record];
+                            [self, journal, documents, throttle, homePath](const std::string& message) {
+                                std::string safe = message;
+                                if (!homePath.empty()) {
+                                    std::size_t offset = 0;
+                                    while ((offset = safe.find(homePath, offset)) != std::string::npos) {
+                                        safe.replace(offset, homePath.size(), "<home>");
+                                        offset += 6;
+                                    }
+                                }
+                                const auto now = std::chrono::steady_clock::now();
+                                const bool stage = ConversionStageTransition(safe);
+                                bool checkpoint = false;
+                                bool progress = false;
+                                bool resourceSample = false;
+                                bool updateUi = false;
+                                {
+                                    std::lock_guard lock(throttle->mutex);
+                                    checkpoint = stage || now - throttle->lastCheckpoint >= std::chrono::seconds(5);
+                                    progress = stage || now - throttle->lastProgress >= std::chrono::seconds(1);
+                                    resourceSample = stage || now - throttle->lastResource >= std::chrono::seconds(15);
+                                    updateUi = stage || now - throttle->lastUi >= std::chrono::milliseconds(750);
+                                    if (checkpoint) throttle->lastCheckpoint = now;
+                                    if (progress) throttle->lastProgress = now;
+                                    if (resourceSample) throttle->lastResource = now;
+                                    if (updateUi) throttle->lastUi = now;
+                                }
+                                std::string resources;
+                                if (resourceSample) {
+                                    NSString* sample = conversionResourceSample(documents);
+                                    resources = sample.UTF8String ?: "resource measurements unavailable";
+                                }
+                                bool journaled = true;
+                                if (stage) journaled = journal->Stage(safe, resources) && journaled;
+                                else if (checkpoint) journaled = journal->Checkpoint(safe, resources) && journaled;
+                                if (progress) journaled = journal->Progress(safe) && journaled;
+                                if (!journaled) NSLog(@"RxProbe conversion journal persistence failed; the previous durable checkpoint is retained");
+                                if (updateUi) {
+                                    NSString* text = [NSString stringWithUTF8String:safe.c_str()] ?: @"conversion progress could not be decoded as UTF-8";
+                                    if (!resources.empty()) text = [text stringByAppendingFormat:@"\n%s", resources.c_str()];
+                                    [self report:text];
+                                }
                             }, &conversionCancelled));
                     } catch (...) {
                         *conversionFailure = std::current_exception();
@@ -849,11 +897,14 @@ static NSString* conversionResourceSample(NSURL* documents) {
                                      @"ipaBytes": @(result.package.ipaBytes),
                                      @"zipSHA256": [NSString stringWithUTF8String:result.stored.sha256.c_str()],
                                      @"zipBytes": @(result.stored.bytes),
-                                     @"diagnosticLog": journalURL.lastPathComponent,
+                                     @"diagnosticLog": [NSString stringWithUTF8String:journal->DirectoryName().c_str()],
                                      @"liveContainerFile": added ?: @"", @"liveContainerFileError": addFailure ?: @""};
             NSData* json = [NSJSONSerialization dataWithJSONObject:record options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nullptr];
             [json writeToURL:reportURL atomically:YES];
-            appendConversionJournal(journal->Get(), @"CONVERSION COMPLETE");
+            NSString* resources = conversionResourceSample(documents);
+            const std::string resourceText(resources.UTF8String ?: "resource measurements unavailable");
+            if (!journal->Finish(RxConvert::ConversionTerminalState::Completed, "CONVERSION COMPLETE", resourceText))
+                NSLog(@"RxProbe could not durably publish the completed conversion marker");
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self report:[NSString stringWithFormat:@"Converted %@ (%@) in %.0f s: game library SHA-256 %@, IPA SHA-256 %@.",
                     title, record[@"titleId"], seconds, record[@"gameLibrarySHA256"], record[@"ipaSHA256"]]];
@@ -876,17 +927,20 @@ static NSString* conversionResourceSample(NSURL* documents) {
             });
         } catch (const std::bad_alloc&) {
             NSString* failure = @"Conversion failed after an allocation request could not be satisfied. Check available storage and memory; no successful package was reported.";
-            appendConversionJournal(journal->Get(), failure);
-            appendConversionJournal(journal->Get(), conversionCancelled.load() ? @"CONVERSION CANCELLED" : @"CONVERSION FAILED");
+            NSString* resources = conversionResourceSample(documents);
+            journal->Finish(conversionCancelled.load() ? RxConvert::ConversionTerminalState::Cancelled : RxConvert::ConversionTerminalState::Failed,
+                            failure.UTF8String, resources.UTF8String ?: "resource measurements unavailable");
             [self report:failure];
         } catch (const std::exception& error) {
             NSString* failure = [NSString stringWithFormat:@"Conversion failed: %s", error.what()];
-            appendConversionJournal(journal->Get(), failure);
-            appendConversionJournal(journal->Get(), conversionCancelled.load() ? @"CONVERSION CANCELLED" : @"CONVERSION FAILED");
+            NSString* resources = conversionResourceSample(documents);
+            journal->Finish(conversionCancelled.load() ? RxConvert::ConversionTerminalState::Cancelled : RxConvert::ConversionTerminalState::Failed,
+                            failure.UTF8String ?: "conversion failure unavailable", resources.UTF8String ?: "resource measurements unavailable");
             [self report:failure];
         } catch (...) {
-            appendConversionJournal(journal->Get(), @"Conversion failed with a non-standard exception.");
-            appendConversionJournal(journal->Get(), conversionCancelled.load() ? @"CONVERSION CANCELLED" : @"CONVERSION FAILED");
+            NSString* resources = conversionResourceSample(documents);
+            journal->Finish(conversionCancelled.load() ? RxConvert::ConversionTerminalState::Cancelled : RxConvert::ConversionTerminalState::Failed,
+                            "Conversion failed with a non-standard exception.", resources.UTF8String ?: "resource measurements unavailable");
             [self report:@"Conversion failed with a non-standard exception."];
         }
         [NSFileManager.defaultManager removeItemAtURL:work error:nullptr];
@@ -1450,16 +1504,14 @@ static NSString* conversionResourceSample(NSURL* documents) {
 
 - (void)copyReport {
     NSString* text = self.status.text ?: @"";
-    if (self.previousConversionJournal) {
-        NSString* journal = [NSString stringWithContentsOfURL:self.previousConversionJournal encoding:NSUTF8StringEncoding error:nullptr];
-        if (journal.length) text = [text stringByAppendingFormat:@"\n\nPrevious conversion journal:\n%@", journal];
-    }
+    if (self.previousConversionJournalReport.length)
+        text = [text stringByAppendingFormat:@"\n\nPrevious conversion report:\n%@", self.previousConversionJournalReport];
     UIPasteboard.generalPasteboard.string = text;
 }
 
 - (void)exportReport:(UIButton*)sender {
     NSMutableArray* items = [NSMutableArray arrayWithObject:self.status.text ?: @""];
-    if (self.previousConversionJournal) [items addObject:self.previousConversionJournal];
+    if (self.previousConversionJournalReport.length) [items addObject:self.previousConversionJournalReport];
     UIActivityViewController* sheet = [[UIActivityViewController alloc]
         initWithActivityItems:items applicationActivities:nil];
     sheet.popoverPresentationController.sourceView = sender;
@@ -1535,29 +1587,21 @@ static NSString* conversionResourceSample(NSURL* documents) {
     [super viewDidAppear:animated];
     [self report:[NSString stringWithFormat:@"%@ · RxProbe · iOS %@ · %@ window", NSDate.date,
         UIDevice.currentDevice.systemVersion, self.view.window.windowScene ? @"scene" : @"legacy"]];
-    if (!self.previousConversionJournal && !compilingInProgress.load(std::memory_order_acquire)) {
+#if defined(RXPROBE_CONVERT)
+    if (!self.previousConversionJournalReport && !compilingInProgress.load(std::memory_order_acquire)) {
         NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-        NSArray<NSURL*>* files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:documents includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr];
-        NSURL* latest = nil;
-        NSDate* latestDate = nil;
-        for (NSURL* candidate in files) {
-            if (![candidate.lastPathComponent hasPrefix:@"RecompileX-Game-"] || ![candidate.lastPathComponent hasSuffix:@"-conversion.log"]) continue;
-            NSError* readError = nil;
-            NSString* contents = [NSString stringWithContentsOfURL:candidate encoding:NSUTF8StringEncoding error:&readError];
-            if (readError || [contents containsString:@"CONVERSION COMPLETE"] || [contents containsString:@"CONVERSION FAILED"] || [contents containsString:@"CONVERSION CANCELLED"]) continue;
-            NSDate* modified = nil;
-            [candidate getResourceValue:&modified forKey:NSURLContentModificationDateKey error:nullptr];
-            if (!latestDate || [modified compare:latestDate] == NSOrderedDescending) {
-                latest = candidate;
-                latestDate = modified;
-            }
-        }
-        if (latest) {
-            self.previousConversionJournal = latest;
-            NSString* contents = [NSString stringWithContentsOfURL:latest encoding:NSUTF8StringEncoding error:nullptr] ?: @"";
-            [self report:[NSString stringWithFormat:@"Previous conversion ended without a terminal checkpoint. Its bounded diagnostic journal is preserved; tap Copy or Export to retrieve it.\n%@", contents]];
+        const auto recovered = RxConvert::ConversionJournal::RecoverLatest(documents.fileSystemRepresentation);
+        if (recovered) {
+            NSString* contents = [NSString stringWithUTF8String:recovered->report.c_str()] ?: @"conversion report text is unavailable";
+            self.previousConversionJournalReport = contents;
+            NSString* state = [NSString stringWithUTF8String:recovered->state.c_str()] ?: @"unknown";
+            NSString* label = [state isEqualToString:@"interrupted"] ?
+                @"A prior conversion has no terminal marker. Its bounded diagnostic report is preserved; tap Copy or Export to retrieve it." :
+                [NSString stringWithFormat:@"Previous conversion terminal state: %@. Its bounded diagnostic report is preserved; tap Copy or Export to retrieve it.", state];
+            [self report:[NSString stringWithFormat:@"%@\n%@", label, contents]];
         }
     }
+#endif
     if (self.packagedChallengeChecked) return;
     self.packagedChallengeChecked = YES;
     NSURL* frameworks = [NSBundle.mainBundle.privateFrameworksURL URLByAppendingPathComponent:@"RxProbeChallenge.dylib"];

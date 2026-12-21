@@ -50,30 +50,113 @@ host fixtures
 contain no game data and do not establish physical iPhone scalability or
 PRAGMATA compatibility.
 
-Two substantial memory costs remain. `FunctionEmitter` retains the decoded
-instruction vector for one function while analyzing and emitting it; a
-64 KiB single-function synthetic fixture decoded 65,530 instructions and used
-77,881,344 sampled peak RSS bytes. A single large function is therefore not
-yet bounded independently of its instruction count. After translation,
-`ReadGuestImage` still allocates a
-byte vector spanning the guest image from the lowest aligned `PT_LOAD` address
-to the highest segment end. Large address gaps or a dense guest image can make
-that stage large. Native compiler concurrency, object storage and LLD memory
-have not been measured on a large title. Do not infer from translation
-improvements that these later stages are safe.
+The dense executable tests now cover synthetic executable segments of 1, 4,
+16, 32, 64, 128 and 220 MiB. The 32 MiB case used a 67,813,760-byte ELF, 16,384
+functions and 33,488,894 instructions; it emitted 408,407,846 source bytes in
+22.148 seconds with 41,414,656 sampled peak RSS bytes. The 64 MiB case used a
+135,627,136-byte ELF, 32,768 functions and 66,977,790 instructions; it emitted
+816,697,878 source bytes in 43.847 seconds with 79,343,616 sampled peak RSS
+bytes. The 128 MiB case used a 271,253,888-byte ELF, 65,536 functions and
+133,955,582 instructions; it emitted 1,633,277,942 source bytes in 87.185
+seconds with 153,358,336 sampled peak RSS bytes. The 220 MiB case used a
+466,217,344-byte ELF, 112,640 functions and 230,236,158 instructions; it
+emitted 2,807,112,630 source bytes in 157.304 seconds with 270,786,560 sampled
+peak RSS bytes. The 32/64/128 MiB cases had a largest 25,454,897-byte unit;
+the 220 MiB case's largest unit was 21,878,801 bytes. All dense cases reported
+zero unsupported instructions and traps. The 1/4/16 MiB results are listed in
+[Development status](DEVELOPMENT_STATUS.md#current-development-objectives).
+These synthetic instructions are mostly NOPs with calls/branches/indirect
+jumps; they are not representative title code. The measurements include
+translation-time source output generation but not subsequent Clang/LLD work or
+compiled objects. The separate 220 MiB-file test held only 1 MiB of executable
+bytes and remains a large-file mapping test, not dense code.
 
-RxProbe writes a private per-conversion journal in Documents. It records the
-last durable stage/checkpoint, file and segment sizes, function and instruction
-counts, generated-source and largest-unit bytes, compiler worker count/cache
-results, object bytes, link inputs, resource samples and caught failures. The
-journal is capped at 512 KiB, uses an exclusive no-follow descriptor, redacts
-home paths and flushes checkpoints. Resource labels distinguish current
-physical footprint, kernel-reported peak physical footprint,
-system-reported available process memory and free storage. An incomplete
-journal is offered after a later launch and is not overwritten by the next
-conversion. iOS may still terminate the process without a catchable exception;
-in that case only the last persisted checkpoint is available. Objective-C++
-and Apple API compilation remain unverified in this Linux workspace.
+A second 4 MiB executable fixture varied function sizes, with a largest
+113,452-byte generated function, cross-function direct calls, conditional
+branches, indirect calls and indirect jumps. It translated 4,176,486
+instructions into 65,930,364 source bytes in 3.109 seconds, sampled 8,024,064
+RSS bytes, and repeated output was byte-identical. The 220 MiB dense fixture
+was separately streamed through guest-image generation: its 466,217,344-byte
+ELF had a 461,508,608-byte virtual span and wrote 461,370,616 output bytes in
+0.535 seconds at 3,063,808 sampled RSS bytes on the latest repeated Linux run.
+A repeated image inventory was
+byte-identical. The materialized-reference object comparison remains on the
+bounded dense relocation fixture; the 220 MiB image test does not assemble its
+large result.
+
+The per-function decoder now retains only an instruction count and direct
+branch label candidates. It re-decodes mapped bytes for analysis and source
+emission, checks that direct branch labels land on instruction boundaries, and
+streams indirect-dispatch cases instead of retaining an address per
+instruction. On a deterministic 64 KiB single-function fixture (65,530
+instructions), the retained-`Decoded` baseline sampled 77,877,248 RSS bytes in
+0.205 seconds. The latest counter/redecode run sampled 2,916,352 bytes in
+0.113 seconds; both generated 4,523,453 source bytes. The earlier direct
+baseline/current hash inventory comparison was byte-identical. The process RSS sampler polls `/proc` every 10 ms and can miss
+short peaks. Branch-label candidates, function-discovery and relocation
+metadata still grow with their respective counts. Large indirect jump tables
+can also generate very large source. A generated source unit is never split
+through a guest function because doing so could change control flow.
+
+At the 220 MiB synthetic scale, generated source was 12.17 times the
+executable-segment size; sampled translation RSS was 1.17 times that segment
+size, or 1.18 sampled bytes per translated instruction. These ratios describe
+this deterministic fixture and host only. The fixture contains a large number
+of NOPs plus direct calls and a small set of branch/indirect-dispatch patterns;
+it is not a proxy for the user's executable. The stress harness now uses a
+separate 64 KiB ELF for stale-output cleanup checks, so requesting a large
+workload does not translate that same large file two extra times.
+
+The iOS image path now calls `WriteGuestImageFromFile`, not the materialized
+`ReadGuestImage`/`WriteGuestImage` pair. It parses the ELF metadata and
+relocations, then reads file-backed PT_LOAD ranges in 1 MiB chunks, overlays
+segments in program-header order, emits virtual gaps/BSS as `.zero`, and writes
+relocation words, TLS, process-parameter and entry metadata in their original
+order. It no longer allocates the entire low-to-high virtual image just to
+write assembly and binary pieces. The materialized API remains for reference
+callers and differential tests. Original fixtures cover dense backing, a large
+sparse virtual gap, BSS/TLS, relocation data across the 1 MiB boundary, a
+truncated load range, an unterminated dynamic table and undersized program
+headers. Assembled streamed and materialized object files are byte-identical
+for the bounded dense fixture, and streamed source inventories are deterministic.
+The CMake differential target declares the actual `Image.s` and `Image.cpp`
+outputs; the prior target named a nonexistent `Image.bin`. Tests verify every
+emitted `.incbin` sidecar, and the host harness selects Mach-O assembly on
+Apple hosts. This workspace lacks CMake and an Apple toolchain, so the
+generated CMake graph and Darwin assembler path remain unexecuted here.
+
+RxProbe journals preserve identity/configuration, rotating recent progress,
+stage transitions, the latest checkpoint and resources, and a separate atomic
+terminal state. Progress, checkpoints, resource samples and UI updates are
+throttled; the independent records remain bounded, no-follow, descriptor-based
+and recoverable after launch. Host tests exercise rotation/saturation, terminal
+states, malformed markers, orphaned interrupted-write temporaries, symlink
+rejection and concurrent writers. This does not make an OS termination
+catchable or guarantee a write after storage failure. `task_vm_info` reads now
+check the returned structure count before reporting physical-footprint fields.
+The Objective-C++ and Apple API changes have not been built in this Linux
+workspace.
+
+Downstream compiler and linker scalability remains unmeasured with large
+translation output. On iOS the source is compiled through in-process Clang and
+linked through in-process LLD. `CompileAll` uses at most the requested 1–3
+workers; these jobs do not affect the serialized translator. Current source
+shows that each `Compile` builds a separate in-memory VFS and copies the
+embedded header strings for each compiler invocation. This may multiply header
+memory across workers; no LLVM build environment is available here to validate
+a safe shared-buffer change. Generated objects are retained until the complete
+link, cache publication duplicates completed object files, and native LLD sees
+the full object list. No large-object compile/link RSS or storage measurements
+are available. The object cache is unchanged and only completed cache entries
+are reusable. Translation itself is not checkpoint-resumable.
+
+The December 21 physical PRAGMATA attempt still ends after `translate...` with
+no established cause. The synthetic improvements do not prove the 220 MB
+input's executable segment density, unwind/function distribution, behavior on
+iPhone memory pressure, or conversion compatibility. There is no PRAGMATA
+physical acceptance from this work. Next device testing must use the full
+`rxprobe-toolchain-ipa` app and capture the persisted conversion journal after
+translation; no build is started by this change.
 
 ## How it works
 

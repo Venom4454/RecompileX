@@ -30,20 +30,20 @@ int main(int argc, char** argv) {
             else return Usage();
         }
         if (input.empty() || directory.empty()) return Usage();
-        const auto layout = rx::ReadGuestImage(input);
-        rx::WriteGuestImage(layout, directory, macho ? rx::ObjectFormat::MachO : rx::ObjectFormat::Elf, entry.value_or(layout.entry));
+        const auto layout = rx::ReadGuestImageMetadata(input);
+        rx::WriteGuestImageFromFile(input, directory, macho ? rx::ObjectFormat::MachO : rx::ObjectFormat::Elf, entry.value_or(layout.entry));
         std::size_t internal = 0;
         std::size_t outside = 0;
         std::set<std::string> symbols;
         for (const auto& fixup : layout.fixups) {
             if (fixup.kind == rx::FixupKind::Image) {
                 ++internal;
-                if (fixup.addend < 0 || static_cast<std::uint64_t>(fixup.addend) > layout.bytes.size()) ++outside;
+                if (fixup.addend < 0 || static_cast<std::uint64_t>(fixup.addend) > layout.virtualSize) ++outside;
             } else {
                 symbols.insert(fixup.symbol);
             }
         }
-        std::cout << "rx_image: " << layout.bytes.size() << " bytes from " << std::hex << "0x" << layout.low << std::dec << ", " << internal << " internal pointers ("
+        std::cout << "rx_image: " << layout.virtualSize << " bytes from " << std::hex << "0x" << layout.low << std::dec << ", " << internal << " internal pointers ("
                   << outside << " outside the image), " << layout.fixups.size() - internal << " imports of " << symbols.size() << " symbols\n";
         return 0;
     } catch (const std::exception& error) {
