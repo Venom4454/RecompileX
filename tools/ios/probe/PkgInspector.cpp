@@ -1708,7 +1708,7 @@ Inspection InspectPackage(const std::filesystem::path& path, const InspectLimits
 
 static Extraction ExtractPlaintextMetadataPinned(PackageSource& source, const std::filesystem::path& output,
                                                  PinnedDirectory parent, const ExtractLimits& limits,
-                                                 std::string* currentStage, const std::string& expectedTitleId) {
+                                                 std::string* currentStage) {
     if (currentStage) *currentStage = "metadata inspection";
     if (limits.chunkBytes == 0 || limits.chunkBytes > MaxExtractChunkBytes)
         throw std::runtime_error("extraction chunk size must be between 1 byte and 4 MiB");
@@ -1854,44 +1854,24 @@ static Extraction ExtractPlaintextMetadataPinned(PackageSource& source, const st
     result.files = static_cast<std::uint32_t>(entries.size());
     result.bytes = total;
     result.titleId = inspection.titleId;
-    if (currentStage) *currentStage = "published directory validation";
-    const auto validation = ValidateGameDirectoryInternal(output, expectedTitleId.empty() ? inspection.titleId : expectedTitleId);
-    result.directoryStructureValid = validation.directoryStructureValid;
-    result.executable = validation.executable;
-    result.preliminaryExecutableCandidate = validation.executable == ExecutableCompatibility::Candidate;
-    result.executableCompatible = validation.executable == ExecutableCompatibility::Compatible;
-    result.gameInputEligible = validation.gameInputEligible;
-    result.fullConversionReady = validation.fullConversionReady;
-    result.directoryValidationDiagnostic = validation.diagnostic;
-    result.diagnostic = "metadata extraction completed; preliminary executable status is " +
-        ExecutableCompatibilityName(validation.executable) + "; game input eligibility is " +
-        std::string(result.gameInputEligible ? "validated" : "not established") +
-        "; directory validation: " + validation.diagnostic +
-        "; full conversion readiness is not assessed by metadata extraction";
+    result.diagnostic = "metadata extraction completed; validate the published directory separately before using it as conversion input";
     return result;
 }
 
 Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem::path& output,
                                     const ExtractLimits& limits) {
     PinnedDirectory parent = OpenOutputParent(output);
-    return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, nullptr, {});
+    return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, nullptr);
 }
 
 Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
                                       const std::filesystem::path& trustedParentIdentityPath,
                                       const std::string& outputName, const ExtractLimits& limits) {
-    return ExtractPlaintextMetadataAt(source, trustedParentDescriptor, trustedParentIdentityPath, outputName, {}, limits);
-}
-
-Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
-                                      const std::filesystem::path& trustedParentIdentityPath,
-                                      const std::string& outputName, const std::string& expectedTitleId,
-                                      const ExtractLimits& limits) {
     std::string stage = "anchor establishment";
     try {
         PinnedDirectory parent = OpenOutputParentDescriptor(trustedParentDescriptor, trustedParentIdentityPath, outputName);
         const std::filesystem::path output = trustedParentIdentityPath / outputName;
-        return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, &stage, expectedTitleId);
+        return ExtractPlaintextMetadataPinned(source, output, std::move(parent), limits, &stage);
     } catch (const std::exception& error) {
         throw std::runtime_error("extraction stage " + stage + " failed; trusted application anchor established=" +
                                  std::string(stage == "anchor establishment" ? "no" : "yes") + "; " + error.what());

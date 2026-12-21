@@ -542,12 +542,17 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
                                 "<trusted root>", errno, false));
                         const auto result = RxPkg::ExtractPlaintextMetadataAt(source, documentsDescriptor.Get(),
                             documents.fileSystemRepresentation, std::string(folderName.UTF8String ?: ""), limits);
-                        NSString* structure = result.directoryStructureValid ? @"valid" : @"not established";
-                        NSString* eligible = result.gameInputEligible ? @"candidate for the existing folder route" : @"not established";
-                        NSString* conversion = result.fullConversionReady ? @"validated" : @"not established";
-                        summary = [NSString stringWithFormat:@"Plaintext CNT extraction completed. Files: %u. Bytes: %llu. Folder: %@. Directory structure: %@. Existing Convert Game folder-input eligibility: %@. Full conversion readiness: %@. %@",
+                        const auto validation = RxPkg::ValidateGameDirectory(result.directory, result.titleId);
+                        NSString* structure = validation.directoryStructureValid ? @"valid" : @"not established";
+                        NSString* eligible = validation.gameInputEligible ? @"candidate for the existing folder route" : @"not established";
+                        NSString* conversion = validation.fullConversionReady ? @"validated" : @"not established";
+                        const std::string executableStatus = RxPkg::ExecutableCompatibilityName(validation.executable);
+                        NSString* validationDiagnostic = [NSString stringWithUTF8String:validation.diagnostic.c_str()] ?: @"no additional directory diagnostic";
+                        summary = [NSString stringWithFormat:@"Plaintext CNT extraction completed. Files: %u. Bytes: %llu. Folder: %@. Directory structure: %@. Executable status: %@. Existing Convert Game folder-input eligibility: %@. Full conversion readiness: %@. Extraction: %@ Directory validation: %@",
                             static_cast<unsigned int>(result.files), static_cast<unsigned long long>(result.bytes), folderName,
-                            structure, eligible, conversion, [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional diagnostic"];
+                            structure, [NSString stringWithUTF8String:executableStatus.c_str()] ?: @"not checked",
+                            eligible, conversion, [NSString stringWithUTF8String:result.diagnostic.c_str()] ?: @"no additional extraction diagnostic",
+                            validationDiagnostic];
                     } catch (const std::exception& error) {
                         NSString* message = [NSString stringWithUTF8String:error.what()] ?: @"unknown extraction error";
                         summary = [@"Plaintext CNT extraction failed: " stringByAppendingString:message];

@@ -779,12 +779,13 @@ self-test supplied the pinned synthetic `PPSA00000`, already checked during
 inspection. The validator sets preliminary candidate and eligibility together,
 so no deterministic code branch explains the device disagreement. A visibility
 or timing difference after publication is possible but unconfirmed. The self-
-test now carries one authoritative validation result from extraction, including
-the executable classification, eligibility bit, and detailed validation
-message; it no longer repeats the check. It attempts all four member hashes
-after extraction before evaluating eligibility assertions, and reports each
-hash result and the failed assertion. A host regression forces a title mismatch
-to verify all four file digests are still reported while overall status remains
+test now performs one authoritative directory validation after the extraction
+transaction returns, including the executable classification, eligibility bit,
+and detailed validation message. The extraction transaction itself no longer
+performs a second directory pass. It attempts all four member hashes after
+extraction before evaluating eligibility assertions, and reports each hash
+result and the failed assertion. A host regression forces a title mismatch to
+verify all four file digests are still reported while overall status remains
 FAIL. The existing **7. Convert Game** route passes its selected directory to
 `RxConvert::ConvertGame`; the preliminary candidacy check is not its full SELF
 or conversion validator. Full conversion readiness remains unestablished.

@@ -395,22 +395,22 @@ PlaintextSelfTestResult RunPlaintextExtractionSelfTestAt(const std::filesystem::
         extractLimits.progress = limits.progress;
         const std::string expectedTitleId = limits.expectedTitleId.empty() ? ExpectedTitleId : limits.expectedTitleId;
         const Extraction extraction = ExtractPlaintextMetadataAt(
-            source, temporary.descriptor, temporary.path, "extracted", expectedTitleId, extractLimits);
+            source, temporary.descriptor, temporary.path, "extracted", extractLimits);
+        const GameDirectoryValidation directory = ValidateGameDirectory(output, expectedTitleId);
         result.extractedFileCount = extraction.files;
-        result.directoryStructureValid = extraction.directoryStructureValid;
-        result.preliminaryExecutableCandidate = extraction.preliminaryExecutableCandidate;
-        result.gameInputEligible = extraction.gameInputEligible;
-        result.eligibilityConsistent = result.gameInputEligible ==
-            (extraction.executable == ExecutableCompatibility::Candidate);
-        result.fullConversionReady = extraction.fullConversionReady;
-        result.executableCompatibility = ExecutableCompatibilityName(extraction.executable);
-        result.directoryValidationDiagnostic = extraction.directoryValidationDiagnostic;
+        result.directoryStructureValid = directory.directoryStructureValid;
+        result.preliminaryExecutableCandidate = directory.executable == ExecutableCompatibility::Candidate;
+        result.gameInputEligible = directory.gameInputEligible;
+        result.eligibilityConsistent = result.gameInputEligible == result.preliminaryExecutableCandidate;
+        result.fullConversionReady = directory.fullConversionReady;
+        result.executableCompatibility = ExecutableCompatibilityName(directory.executable);
+        result.directoryValidationDiagnostic = directory.diagnostic;
         if (extraction.files != ExpectedFileCount) failedAssertions.emplace_back("extracted file count");
-        if (!extraction.directoryStructureValid) failedAssertions.emplace_back("directory structure");
+        if (!directory.directoryStructureValid) failedAssertions.emplace_back("directory structure");
         if (!result.preliminaryExecutableCandidate) failedAssertions.emplace_back("preliminary executable candidacy");
-        if (!extraction.gameInputEligible) failedAssertions.emplace_back("folder-input eligibility");
+        if (!directory.gameInputEligible) failedAssertions.emplace_back("folder-input eligibility");
         if (!result.eligibilityConsistent) failedAssertions.emplace_back("eligibility consistency");
-        if (extraction.fullConversionReady) failedAssertions.emplace_back("full conversion readiness must remain unestablished");
+        if (directory.fullConversionReady) failedAssertions.emplace_back("full conversion readiness must remain unestablished");
         for (const auto& [path, digest] : expected.files) {
             const auto member = output / std::filesystem::path(path);
             PlaintextSelfTestFile verification{path, digest, {}, false, {}};

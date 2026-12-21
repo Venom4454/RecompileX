@@ -98,14 +98,7 @@ struct Extraction {
     std::filesystem::path directory;
     std::uint32_t files = 0;
     std::uint64_t bytes = 0;
-    bool directoryStructureValid = false;
-    ExecutableCompatibility executable = ExecutableCompatibility::NotChecked;
-    bool preliminaryExecutableCandidate = false;
-    bool executableCompatible = false;
-    bool gameInputEligible = false;
-    bool fullConversionReady = false;
     std::string titleId;
-    std::string directoryValidationDiagnostic;
     std::string diagnostic;
 };
 
@@ -146,10 +139,6 @@ Extraction ExtractPlaintextMetadata(PackageSource& source, const std::filesystem
 Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
                                       const std::filesystem::path& trustedParentIdentityPath,
                                       const std::string& outputName, const ExtractLimits& limits = {});
-Extraction ExtractPlaintextMetadataAt(PackageSource& source, int trustedParentDescriptor,
-                                      const std::filesystem::path& trustedParentIdentityPath,
-                                      const std::string& outputName, const std::string& expectedTitleId,
-                                      const ExtractLimits& limits = {});
 GameDirectoryValidation ValidateGameDirectory(const std::filesystem::path& path, const std::string& expectedTitleId = {});
 std::string FormatName(PackageFormat format);
 std::string AccessName(AccessState state);

@@ -166,16 +166,17 @@ int main(int argc, char** argv) {
                 limits.progress = [&](std::uint64_t, std::uint64_t) { ++progressCalls; };
             }
             const auto result = RxPkg::ExtractPlaintextMetadata(argv[2], argv[3], limits);
+            const auto validation = RxPkg::ValidateGameDirectory(result.directory, result.titleId);
             std::cout << "{\"files\":" << result.files << ",\"bytes\":" << result.bytes
                       << ",\"chunkBytes\":" << limits.chunkBytes << ",\"progressCalls\":" << progressCalls
-                      << ",\"directoryStructureValid\":" << (result.directoryStructureValid ? "true" : "false")
-                      << ",\"executableCompatibility\":" << Quote(RxPkg::ExecutableCompatibilityName(result.executable))
-                      << ",\"preliminaryExecutableCandidate\":" << (result.preliminaryExecutableCandidate ? "true" : "false")
-                      << ",\"executableCompatible\":" << (result.executableCompatible ? "true" : "false")
-                      << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")
-                      << ",\"fullConversionReady\":" << (result.fullConversionReady ? "true" : "false")
+                      << ",\"directoryStructureValid\":" << (validation.directoryStructureValid ? "true" : "false")
+                      << ",\"executableCompatibility\":" << Quote(RxPkg::ExecutableCompatibilityName(validation.executable))
+                      << ",\"preliminaryExecutableCandidate\":" << (validation.executable == RxPkg::ExecutableCompatibility::Candidate ? "true" : "false")
+                      << ",\"executableCompatible\":" << (validation.executable == RxPkg::ExecutableCompatibility::Compatible ? "true" : "false")
+                      << ",\"gameInputEligible\":" << (validation.gameInputEligible ? "true" : "false")
+                      << ",\"fullConversionReady\":" << (validation.fullConversionReady ? "true" : "false")
                       << ",\"titleId\":" << Quote(result.titleId)
-                      << ",\"directoryValidationDiagnostic\":" << Quote(result.directoryValidationDiagnostic)
+                      << ",\"directoryValidationDiagnostic\":" << Quote(validation.diagnostic)
                       << ",\"diagnostic\":" << Quote(result.diagnostic) << "}\n";
             return 0;
         }
@@ -216,14 +217,15 @@ int main(int argc, char** argv) {
             }
             const std::size_t descriptorsBefore = OpenDescriptorCount();
             const auto result = RxPkg::ExtractPlaintextMetadataAt(source, descriptor.Get(), identityPath, outputName, limits);
+            const auto validation = RxPkg::ValidateGameDirectory(result.directory, result.titleId);
             const std::size_t descriptorsAfter = OpenDescriptorCount();
             std::cout << "{\"files\":" << result.files << ",\"bytes\":" << result.bytes
-                      << ",\"directoryStructureValid\":" << (result.directoryStructureValid ? "true" : "false")
-                      << ",\"executableCompatibility\":" << Quote(RxPkg::ExecutableCompatibilityName(result.executable))
-                      << ",\"preliminaryExecutableCandidate\":" << (result.preliminaryExecutableCandidate ? "true" : "false")
-                      << ",\"gameInputEligible\":" << (result.gameInputEligible ? "true" : "false")
-                      << ",\"fullConversionReady\":" << (result.fullConversionReady ? "true" : "false")
-                      << ",\"directoryValidationDiagnostic\":" << Quote(result.directoryValidationDiagnostic)
+                      << ",\"directoryStructureValid\":" << (validation.directoryStructureValid ? "true" : "false")
+                      << ",\"executableCompatibility\":" << Quote(RxPkg::ExecutableCompatibilityName(validation.executable))
+                      << ",\"preliminaryExecutableCandidate\":" << (validation.executable == RxPkg::ExecutableCompatibility::Candidate ? "true" : "false")
+                      << ",\"gameInputEligible\":" << (validation.gameInputEligible ? "true" : "false")
+                      << ",\"fullConversionReady\":" << (validation.fullConversionReady ? "true" : "false")
+                      << ",\"directoryValidationDiagnostic\":" << Quote(validation.diagnostic)
                       << ",\"descriptorCountBefore\":" << descriptorsBefore
                       << ",\"descriptorCountAfter\":" << descriptorsAfter
                       << ",\"output\":" << Quote(result.directory.string()) << "}\n";
