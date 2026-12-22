@@ -61,6 +61,35 @@ provider build:
 This is a permanent gate for Codemagic, Bitrise, GitHub Actions and any other
 provider. Do not upload game files, device logs, SDK resources or credentials.
 
+## Unified local Mac mini build policy
+
+- The user's verified integrated RxProbe baseline is revision
+  `1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9`; preserve its LLVM cache and
+  verified outputs. Routine integrated builds are local on the Mac mini, not
+  provider builds.
+- The maintained entry point is `tools/ios/build-local.sh`; install the
+  stable `$HOME/recompilex-build.sh` wrapper with
+  `bash "$HOME/RecompileX/tools/ios/install-local-build-launcher.sh"`.
+  The permanent user command is `bash "$HOME/recompilex-build.sh"`.
+- The driver must hold an exclusive lock before build-state or repository
+  changes; require a clean, non-divergent `main`; synchronize by fetch plus
+  fast-forward only; pin one full source revision; use unique revision-bound
+  build/log/artifact paths; run the complete Apple/host preflight; and reuse
+  only a complete compatible LLVM cache. Keep previous verified artifacts and
+  the latest-success pointer separate from current attempts.
+- `status`, `log`, `errors`, `artifacts`, `verify`, `doctor` and `help` are
+  inspection-only and must never fetch, change the checkout or start a build.
+  An incompatible LLVM prefix is a hard stop unless the user explicitly
+  supplies `--allow-llvm-rebuild`; the normal command must not rebuild it.
+- Keep lifecycle state atomic and bounded, preserve failure logs, distinguish
+  interrupted work from validated success, and only publish success after app
+  provenance, IPA, LiveContainer ZIP and manifest verification. A detached
+  local run may use `nohup` and `caffeinate`; do not let a terminal disconnect
+  stop it or permit duplicate builds.
+- Test the orchestration with temporary Git repositories and mocked build
+  commands. Do not use this local driver to trigger GitHub Actions, Codemagic,
+  another provider, game-file uploads or release publication.
+
 ## Authorized Git recovery
 
 If standard Git transport fails at the managed proxy, use the sandbox's
@@ -71,6 +100,14 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks
 
+- **Unified Mac mini build automation.** Preserve the user-reported verified
+  integrated build at `1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9` and the 83-
+  archive LLVM prefix. Maintain `tools/ios/build-local.sh` plus the stable
+  home launcher; do not make routine integrated builds use a provider. The
+  driver must keep read-only commands read-only, synchronize clean `main` by
+  fast-forward, keep every attempt separate, require explicit LLVM rebuild
+  authorization, and update the latest-success pointer only after verification.
+  See [iOS local build instructions](IOS.md#unified-local-mac-mini-build).
 - **Dreaming Sarah gameplay milestone (initial interactive scenes achieved; full offline acceptance remains open).**
   The user reports that physical iPhone Duo testing on December 15, 2026,
   demonstrated interactive Dreaming Sarah gameplay through LiveContainer with

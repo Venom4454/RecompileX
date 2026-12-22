@@ -42,6 +42,8 @@ export DEVELOPER_DIR="$developer_dir"
 
 for shell_script in \
     "$script_dir/build-rx-probe.sh" \
+    "$script_dir/build-local.sh" \
+    "$script_dir/install-local-build-launcher.sh" \
     "$script_dir/probe/build-directory.sh" \
     "$script_dir/package-rx-probe-app.sh" \
     "$script_dir/package-unsigned-ipa.sh" \

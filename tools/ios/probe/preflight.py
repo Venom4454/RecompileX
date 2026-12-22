@@ -203,6 +203,10 @@ def audit_project(root):
     build_directory_path = root / "tools/ios/probe/build-directory.sh"
     build_directory_test_path = root / "tools/ios/probe/test_build_directory.py"
     recovery_archive_test_path = root / "tools/ios/probe/test_recovery_archive.py"
+    local_build_path = root / "tools/ios/build-local.sh"
+    local_build_installer_path = root / "tools/ios/install-local-build-launcher.sh"
+    local_build_driver_path = root / "tools/ios/probe/local_build.py"
+    local_build_test_path = root / "tools/ios/probe/test_local_build.py"
     host_preflight_path = root / "tools/ios/preflight-rxprobe.sh"
     github_workflow_path = root / ".github/workflows/rx-probe.yml"
     github_toolchain_workflow_path = root / ".github/workflows/rx-probe-toolchain.yml"
@@ -211,6 +215,7 @@ def audit_project(root):
     required_paths = (cmake_path, source_path, probe_path, archive_path, build_path, package_path, app_packager_path,
                       host_tests_path, artifact_validator_path, app_provenance_path, recovery_archive_path,
                       build_directory_path, build_directory_test_path, recovery_archive_test_path,
+                      local_build_path, local_build_installer_path, local_build_driver_path, local_build_test_path,
                       host_preflight_path, github_workflow_path, github_toolchain_workflow_path, codemagic_path)
     missing = [str(path.relative_to(root)) for path in required_paths if not path.is_file()]
     if missing:
@@ -301,7 +306,8 @@ def audit_project(root):
     if any(marker not in github_workflow or marker not in codemagic
            for marker in ("rxprobe-target-settings.log", "rxreference-target-settings.log")):
         errors.append("RxProbe workflows do not retain target-scoped Xcode settings diagnostics")
-    for script_name in ("build-rx-probe.sh", "build-directory.sh", "package-rx-probe-app.sh", "package-unsigned-ipa.sh",
+    for script_name in ("build-rx-probe.sh", "build-directory.sh", "build-local.sh", "install-local-build-launcher.sh",
+                        "package-rx-probe-app.sh", "package-unsigned-ipa.sh",
                         "probe/test-host.sh", "preflight-rxprobe.sh", "build-llvm-ios.sh", "fetch-llvm-source.sh"):
         if script_name not in build:
             errors.append(f"RxProbe build does not syntax-check {script_name}")

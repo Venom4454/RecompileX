@@ -278,35 +278,99 @@ guest-image streaming (including a 220 MiB executable segment), and a varied
 4 MiB translator fixture, with LeakSanitizer disabled. The guest-image host
 harness uses Mach-O assembly on macOS; that Apple-host path has not run here.
 
-On a Mac mini with Xcode 26.6, Command Line Tools, CMake, Ninja, Python 3,
-Git, `zip`, `unzip`, `ditto`, `rsync` and `ccache` available, use this local
-preflight and integrated build procedure. It keeps LLVM and ccache under the
-user cache, gives each run a new CMake build directory, and leaves the IPA,
-LiveContainer ZIP, manifest, logs and recovery archive separate from any game
-files:
+### Unified local Mac mini build
+
+The user reports a verified full integrated build at revision
+`1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9` on an Apple Silicon M4 Mac mini
+with 16 GB unified memory, Xcode 27.3 build 27C47, iPhoneOS SDK 27.3, and the
+existing LLVM 18.1.3 iOS prefix containing 83 ARM64 archives (209 MB). Its
+unsigned IPA and LiveContainer ZIP passed archive integrity and SHA-256
+verification. The new local driver does not rebuild LLVM or rebuild that same
+revision if its saved application, archives and manifest still pass the full
+artifact verifier.
+
+Install the small stable home launcher once, from the repository checkout:
 
 ```bash
-cd "$HOME/RecompileX"
-set -euo pipefail
-revision=$(git rev-parse --short HEAD)
-run_id=$(date +%Y%m%d-%H%M%S)
-cache_root="$HOME/Library/Caches/recompilex/rxprobe"
-mkdir -p "$cache_root"
-stamp="$cache_root/host-preflight-$revision.json"
-preflight_build="$cache_root/preflight-$revision-$run_id"
-build_dir="$PWD/build-rx-probe-$revision-$run_id"
-output_ipa="$HOME/Desktop/RxProbe-$revision-unsigned.ipa"
-
-bash tools/ios/preflight-rxprobe.sh --stamp "$stamp" --build-dir "$preflight_build"
-bash tools/ios/fetch-llvm-source.sh
-RX_LLVM_IOS_WORK="$cache_root/llvm-work" \
-  CCACHE_DIR="$cache_root/ccache" \
-  bash tools/ios/build-llvm-ios.sh "$cache_root/llvm-prefix"
-RXPROBE_HOST_PREFLIGHT_STAMP="$stamp" \
-  RX_LLVM_IOS_PREFIX="$cache_root/llvm-prefix" \
-  RXPROBE_BUILD_DIR="$build_dir" \
-  bash tools/ios/build-rx-probe.sh "$output_ipa"
+bash "$HOME/RecompileX/tools/ios/install-local-build-launcher.sh"
 ```
+
+The installer refuses to replace an existing launcher. It writes a revision-
+independent wrapper at `$HOME/recompilex-build.sh`; it points to the maintained
+`tools/ios/build-local.sh` and does not embed a Git commit hash. The permanent
+build command is:
+
+```bash
+bash "$HOME/recompilex-build.sh"
+```
+
+It detaches into a new session with `nohup` and `caffeinate -dimsu`, holds an
+exclusive kernel `flock` across the worker, and writes a bounded atomic JSON
+status for each attempt. The lock is released by the kernel if a process is
+terminated, so old PID files and PID reuse cannot keep a stale lock alive.
+`status` labels a nonterminal attempt with a free lock as interrupted. A
+completed build is successful only after app provenance, ARM64 app state, IPA,
+LiveContainer ZIP, hashes, integrity and a freshly generated manifest all
+verify. Failure logs and unvalidated candidates remain in their own attempt;
+an atomic `latest-successful.json` pointer is changed only after verification.
+
+The available read-only commands are:
+
+```bash
+bash "$HOME/recompilex-build.sh" status
+bash "$HOME/recompilex-build.sh" log
+bash "$HOME/recompilex-build.sh" errors
+bash "$HOME/recompilex-build.sh" artifacts
+bash "$HOME/recompilex-build.sh" verify
+bash "$HOME/recompilex-build.sh" doctor
+bash "$HOME/recompilex-build.sh" help
+```
+
+These commands do not fetch, modify the checkout or start a build. `verify`
+uses the existing full artifact and app-provenance validators and places its
+temporary comparison manifest under the system temporary directory. The
+default build acquires the lock before changing build state, requires a clean
+`main` checkout, fetches `origin/main`, and accepts only an equal or
+fast-forwardable revision. It never resets, stashes, force-updates or deletes
+an existing build or artifact. It then runs the complete
+`preflight-rxprobe.sh` gate, including the four Apple SDK Objective-C++ syntax
+configurations, checks the exact existing LLVM cache key (pinned LLVM gitlink,
+builder script hash, full Xcode version/build and deployment target), verifies
+each cached archive as ARM64, initializes the pinned Zydis dependency, fetches
+the pinned LLVM sources used by the app and invokes the existing full
+`build-rx-probe.sh` and package verifier. A clean revision-bound preflight
+stamp is passed to the integrated script, which skips only the duplicate host
+suite.
+
+An absent or incompatible LLVM cache fails without starting a rebuild. After
+reviewing the reported mismatch, rebuilding must be explicitly authorized:
+
+```bash
+bash "$HOME/recompilex-build.sh" --allow-llvm-rebuild
+```
+
+This option invokes the pinned local LLVM builder only when the full cache
+identity or archive validation fails. It reuses the configured ccache when
+available; Ninja is required for this rebuild option. It does not change the
+LLVM pin. `doctor` is read-only and reports missing Apple tools, Git state,
+storage and LLVM cache compatibility.
+
+Each attempt has revision-specific build, log and artifact paths under
+`$HOME/RecompileX-Builds` and `$HOME/RecompileX-Artifacts`. Existing successful
+artifacts, prior attempt logs, the compiled `.app` and the source-bound
+non-installable recovery archive are retained. A same-revision success is
+reverified and reused instead of compiling again. The complete application
+remains the `rxprobe-toolchain-ipa` equivalent; the reduced RxProbe target is
+not used. No game files are part of this workflow.
+
+For physical acceptance after a successful local build, run `status`, inspect
+the final paths with `artifacts`, then run `verify`. Import the resulting
+LiveContainer ZIP on the iPhone and open RxProbe in LiveContainer. Preserve the
+existing conversion/cache diagnostics and then retry the local PRAGMATA folder
+conversion, recording whether translation completes, native compilation and
+linking finish, and the resulting physical gameplay state. This Linux
+workspace cannot execute the Mac-only driver, Xcode syntax checks or device
+acceptance.
 
 The preflight selects `xcrun --find clang++`, uses the macOS SDK for host
 tests, runs the host and sanitizer suites, generates a fresh base iOS Xcode
