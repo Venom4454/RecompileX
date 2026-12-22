@@ -1,3 +1,4 @@
+#include "CheckedSize.hpp"
 #include "Convert.hpp"
 #include "ElfImage.hpp"
 #include "GuestImage.hpp"
@@ -332,8 +333,10 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         std::uint64_t largestSourceBytes = 0;
         for (const auto& source : sources) {
             std::error_code error;
-            const auto bytes = std::filesystem::file_size(source, error);
-            if (error || bytes > UINT64_MAX - sourceBytes) throw std::runtime_error("cannot measure generated compilation-unit sizes");
+            const auto fileBytes = std::filesystem::file_size(source, error);
+            if (error) throw std::runtime_error("cannot measure generated compilation-unit size " + source.filename().string() + ": " + error.message());
+            const auto bytes = rx::CheckedSizeToUint64(fileBytes, "generated compilation-unit size");
+            if (bytes > UINT64_MAX - sourceBytes) throw std::overflow_error("total generated compilation-unit size exceeds 64-bit range");
             sourceBytes += bytes;
             largestSourceBytes = std::max(largestSourceBytes, bytes);
         }
@@ -412,8 +415,10 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
                                          " failed:\n" + results[index].diagnostics);
         for (const auto& object : outputs) {
             std::error_code error;
-            const auto bytes = std::filesystem::file_size(object, error);
-            if (error || bytes > UINT64_MAX - result.objectBytes) throw std::runtime_error("cannot measure compiled object sizes");
+            const auto fileBytes = std::filesystem::file_size(object, error);
+            if (error) throw std::runtime_error("cannot measure compiled object size " + object.filename().string() + ": " + error.message());
+            const auto bytes = rx::CheckedSizeToUint64(fileBytes, "compiled object size");
+            if (bytes > UINT64_MAX - result.objectBytes) throw std::overflow_error("total compiled object size exceeds 64-bit range");
             result.objectBytes += bytes;
         }
         say("native compilation complete: " + std::to_string(result.objectBytes) + " object bytes");

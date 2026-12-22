@@ -1,4 +1,5 @@
 #include "GuestImage.hpp"
+#include "CheckedSize.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -85,7 +86,7 @@ public:
         std::error_code error;
         const auto size = std::filesystem::file_size(path, error);
         if (error) throw std::runtime_error("cannot stat " + path.string() + ": " + error.message());
-        size_ = static_cast<std::uint64_t>(size);
+        size_ = CheckedSizeToUint64(size, "ELF file size");
         if (size_ < 64 || std::memcmp(ReadBytes(0, 16).data(), "\x7f" "ELF", 4) != 0 || Read<std::uint8_t>(4) != 2 || Read<std::uint8_t>(5) != 1)
             throw std::runtime_error(path.string() + " is not a little-endian 64-bit ELF file");
         if (Read<std::uint16_t>(18) != 62) throw std::runtime_error(path.string() + " is not an x86-64 ELF file");

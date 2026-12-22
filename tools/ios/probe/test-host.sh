@@ -56,6 +56,10 @@ python3 "$script_dir/test_package_rx_probe_app.py"
 "$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/ConversionJournal.cpp"
 "$cxx" "${strict[@]}" "${includes[@]}" "$script_dir/Probe.cpp"
 "$cxx" "${strict[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/src/GuestImage.cpp"
+"$cxx" "${strict[@]}" "$repo_root/core/recompiler/tests/CheckedSize.cpp"
+
+"$cxx" "${common[@]}" "$repo_root/core/recompiler/tests/CheckedSize.cpp" -o "$build_dir/checked_size_tests"
+"$build_dir/checked_size_tests"
 
 "$cxx" "${common[@]}" "$repo_root/tools/ios/convert/ConversionJournal.cpp" \
     "$repo_root/tools/ios/convert/tests/ConversionJournalTests.cpp" -pthread -o "$build_dir/conversion_journal_tests"

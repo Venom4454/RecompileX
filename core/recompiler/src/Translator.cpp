@@ -1,4 +1,5 @@
 #include "Translator.hpp"
+#include "CheckedSize.hpp"
 
 #include <Zydis/Zydis.h>
 
@@ -2138,9 +2139,9 @@ void CheckStream(const std::ofstream& stream, const std::filesystem::path& path)
 }
 
 std::size_t FileSize(const std::filesystem::path& path) {
-    const auto bytes = std::filesystem::file_size(path);
-    if (bytes > std::numeric_limits<std::size_t>::max()) throw std::length_error("generated translation file exceeds addressable size");
-    return static_cast<std::size_t>(bytes);
+    const auto fileBytes = rx::CheckedSizeToUint64(std::filesystem::file_size(path), "generated translation file size");
+    if (fileBytes > std::numeric_limits<std::size_t>::max()) throw std::length_error("generated translation file exceeds addressable size");
+    return static_cast<std::size_t>(fileBytes);
 }
 
 void AddSourceBytes(std::size_t bytes, std::size_t& total) {
