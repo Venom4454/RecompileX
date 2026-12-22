@@ -6,21 +6,31 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## Current P0: large-executable translation scalability
+## Current P0: native compilation scalability after physical PRAGMATA translation
 
 The user now has the PRAGMATA game folder locally on iPhone, so further PKG
 extraction work is temporarily deferred. The user-reported `eboot.bin` is
-about 220 MB. On iOS 27.3 through LiveContainer, folder recognition, base-IPA
-processing, SELF unwrapping and relinking completed; all 1,654 NID references
-were processed. The UI entered `translate...`, then the app ended without a
-translation completion, compilation or native-link result. No new Analytics
-record was observed. The cause is unknown. Memory pressure is only a leading
-hypothesis; native faults, assertions, stack exhaustion, integer overflow and
-malformed analysis state have not been ruled out. The relinker PLT replacement
-messages are not evidence for a title-specific patch.
+about 220 MB. On the latest physical test, iOS 27.3 / LiveContainer recognized
+the folder, prepared the base IPA in 0.1 s, unwrapped SELF in 0.6 s and relinked
+in 4.7 s. The 224,287,088-byte relinked ELF produced 328,655 discovered
+functions and 32,036,061 translated instructions. Translation completed in
+52.8 s, emitting 5,902,705,266 bytes of C++ (largest function 56,690,713 bytes;
+largest unit 186,582,279 bytes). Guest image generation completed in 0.7 s.
+Native compilation began with 35 cache misses, no cached objects and at most
+three workers; the app then terminated before reporting further compiler
+progress. Native linking was not reached. The journal recovered the interrupted
+attempt, but no corresponding iOS system or Analytics crash report was
+available. The last sample before termination was current footprint
+90,916,968 bytes, kernel lifetime physical-footprint peak 2,154,581,536 bytes,
+available process memory 8,499,017,624 bytes and free storage 5,693,440,000
+bytes. These are not compiler-peak measurements. The termination cause remains
+unknown: jetsam, resource exhaustion, LLVM fault, stack failure or another
+defect is not established. The earlier translate-stage crash report is
+superseded by this completed-translation evidence. The relinker PLT messages
+do not justify title-specific patches.
 
-P0 is general-purpose translation scalability. P1 is ARM64 compilation and
-linking scalability. P2 is PRAGMATA runtime, graphics, shader and gameplay
+P0 is reliable large native compilation and continuing conversion. P1 is
+native-link scalability. P2 is PRAGMATA runtime, graphics, shader and gameplay
 compatibility. Preserve Phase E's accepted PKG inspection/extraction code but
 defer further extraction work and the pending self-test eligibility retest.
 Keep on-screen touch controls deferred. Every integrated RxProbe validation
@@ -268,7 +278,7 @@ synthetic CNT resource generation is exercised by the host regression. This
 checks Linux host behavior only; it does not simulate Darwin filesystem
 semantics, AppleClang, Xcode or iPhoneOS linking.
 
-At the current revision, the complete host suite passed 280 cases: 268 passed
+At the current revision, the complete host suite passed 310 cases: 298 passed
 and 12 existing skips, including 70/70 dedicated PKG tests. GCC conversion-
 warning checks passed, and all 70 PKG cases passed ASan/UBSan with
 LeakSanitizer disabled. This Linux workspace has no `clang++`, CMake, Xcode or
@@ -283,11 +293,16 @@ harness uses Mach-O assembly on macOS; that Apple-host path has not run here.
 The user reports a verified full integrated build at revision
 `1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9` on an Apple Silicon M4 Mac mini
 with 16 GB unified memory, Xcode 27.3 build 27C47, iPhoneOS SDK 27.3, and the
-existing LLVM 18.1.3 iOS prefix containing 83 ARM64 archives (209 MB). Its
-unsigned IPA and LiveContainer ZIP passed archive integrity and SHA-256
-verification. The new local driver does not rebuild LLVM or rebuild that same
-revision if its saved application, archives and manifest still pass the full
-artifact verifier.
+existing LLVM 18.1.3 iOS prefix containing 83 ARM64 archives (209 MB), pinned
+to `c13b7485b87909fcf739f62cfa382b55407433c0` with cache key
+`75f29e98cd19016ac0b807f256a2510003fc7f14daf6721b0e27a9d3d4ccc6eb`. The
+report gives 136 GiB available storage. Its unsigned IPA and LiveContainer ZIP
+passed archive integrity and SHA-256 verification: IPA
+`b202ffbb0c34848a5f38741d0dd8a9dda7ccfcff0f780ec92e50ad6b73b18f7b`; ZIP
+`80e4e535bf5d3fd9fd3820c1c23fd9cd94a4ed6a97559122dcb7b43d5142b96c`. Four
+Objective-C++ syntax configurations and 70 PKG tests passed. The local driver
+does not rebuild LLVM or rebuild that same revision if its saved application,
+archives and manifest still pass the full artifact verifier.
 
 Install the small stable home launcher once, from the repository checkout:
 
@@ -304,6 +319,16 @@ build command is:
 bash "$HOME/recompilex-build.sh"
 ```
 
+The launcher initializes Homebrew from `/opt/homebrew/bin/brew` (or `brew` on
+PATH), then sources `$HOME/recompilex-env.sh` when that existing optional file
+is readable. This preserves any configured compiler-cache path but does not
+require the helper. On Darwin it resolves `CC`, `CXX` and `RXPROBE_HOST_CXX`
+through `xcrun --find clang` and `clang++`. When the user has no cache override,
+the configured path is `$HOME/Library/Caches/recompilex/llvm-ios/ccache` with
+a 4 GB size limit; no second ccache is created. The target defaults to ARM64
+and iOS 18.0. Only the explicitly authorized LLVM rebuild defaults to four
+LLVM jobs; this does not set integrated Xcode concurrency.
+
 It detaches into a new session with `nohup` and `caffeinate -dimsu`, holds an
 exclusive kernel `flock` across the worker, and writes a bounded atomic JSON
 status for each attempt. The lock is released by the kernel if a process is
@@ -314,11 +339,47 @@ LiveContainer ZIP, hashes, integrity and a freshly generated manifest all
 verify. Failure logs and unvalidated candidates remain in their own attempt;
 an atomic `latest-successful.json` pointer is changed only after verification.
 
+The worker passes its kernel lock descriptor to build-stage subprocesses, so a
+descendant that remains after worker termination continues to hold the lock.
+The lock descriptor and attempt ID also survive an in-place handoff when a
+fast-forward changes the orchestration script; the new worker verifies the
+exact synchronized source revision before proceeding. Process-tree lock tests
+run on Linux. Darwin descriptor inheritance and Terminal/Termius disconnect
+behavior remain to be checked on the Mac mini.
+
+Attempt publication distinguishes `verified` from `published`. A pointer-write
+failure leaves the new artifacts verified but unpublished and preserves the
+previous success pointer. If the pointer rename succeeds but the final state
+write fails, the pointer remains authoritative and status reports the attempt
+as published. A directory-fsync failure is marked as uncertain durability.
+Prior `succeeded` records remain readable for migration compatibility.
+
+To adopt the existing verified build metadata without changing its saved app
+or archives, run:
+
+```bash
+bash "$HOME/recompilex-build.sh" migrate-baseline
+```
+
+The command checks the known `$HOME/RecompileX-Artifacts/1ef6d96957/` and
+`$HOME/RecompileX-Builds/host-1ef6d96957/rxprobe-preflight/integrated-build/`
+locations, then runs the full app-provenance, manifest, IPA and LiveContainer
+ZIP verifier against source revision `1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9`.
+It publishes a local pointer only after verification, refuses to replace a
+different latest-success revision, and leaves missing or invalid baseline
+files untouched. Filenames alone do not register a build.
+
+`log` prints a bounded snapshot. `log --follow` then follows the pending log
+through its revision-specific hard-link transition until the current attempt
+reaches a terminal state and its output is drained. Ctrl-C stops only the
+monitor, not the detached build.
+
 The available read-only commands are:
 
 ```bash
 bash "$HOME/recompilex-build.sh" status
 bash "$HOME/recompilex-build.sh" log
+bash "$HOME/recompilex-build.sh" log --follow
 bash "$HOME/recompilex-build.sh" errors
 bash "$HOME/recompilex-build.sh" artifacts
 bash "$HOME/recompilex-build.sh" verify
@@ -893,7 +954,7 @@ placed in fixtures.
 
 #### Validation and integration status
 
-`bash tools/ios/probe/test-host.sh` passed 280 host cases: 268 passed and 12
+`bash tools/ios/probe/test-host.sh` passed 310 host cases: 298 passed and 12
 existing skips. The dedicated CNT/PKG suite now has 70 passing cases. All 70
 also passed ASan/UBSan with LeakSanitizer disabled. GCC strict
 `-Wconversion -Wsign-conversion -Werror` checks passed. New fixtures cover
@@ -1079,7 +1140,7 @@ partial descriptors, >32 GiB absolute offsets, truncated input and extraction
 exclusion. Existing cases retain ordinary and partial overlap rejection,
 metadata preservation, CNT-relative offsets, malformed names-table ranges and
 entry-to-entry overlap checks. The earlier dedicated suite passed 56 cases.
-The current full applicable host suite reports 280 cases: 268 passed and 12
+The current full applicable host suite reports 310 cases: 298 passed and 12
 existing skips; the dedicated CNT/PKG suite has 70 cases, and all 70 passed
 ASan/UBSan with LeakSanitizer disabled. GCC strict conversion warnings passed;
 `clang++` is not installed in this workspace. The Linux tests do not establish

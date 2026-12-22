@@ -120,6 +120,88 @@ class LocalBuildTests(unittest.TestCase):
             os.close(second)
             self.assertTrue(lock_path.is_file())
 
+    def test_lock_remains_held_by_surviving_grandchild_after_worker_exits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            repo.mkdir()
+            run_git(repo, "init", "--initial-branch=main")
+            descriptor, _ = local_build.acquire_build_lock(repo, "20260101T000020Z-aaaaaaaaaaaa")
+            script = (
+                "import subprocess,sys; "
+                "child=subprocess.Popen(['bash','-c','sleep 1.2'], pass_fds=(int(sys.argv[1]),), start_new_session=True); "
+                "print(child.pid, flush=True); child.wait()"
+            )
+            worker = subprocess.Popen([sys.executable, "-c", script, str(descriptor)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                      pass_fds=(descriptor,), start_new_session=True)
+            self.assertTrue(worker.stdout.readline().strip())
+            worker.terminate()
+            worker.wait(timeout=5)
+            os.close(descriptor)
+            self.assertTrue(local_build.build_lock_active(repo)[0])
+            with self.assertRaisesRegex(local_build.BuildFailure, "another local build holds the lock"):
+                local_build.acquire_build_lock(repo, "20260101T000021Z-bbbbbbbbbbbb")
+            worker.communicate(timeout=5)
+            deadline = local_build.time.monotonic() + 3
+            while local_build.build_lock_active(repo)[0] and local_build.time.monotonic() < deadline:
+                local_build.time.sleep(0.05)
+            self.assertFalse(local_build.build_lock_active(repo)[0])
+            replacement, _ = local_build.acquire_build_lock(repo, "20260101T000022Z-cccccccccccc")
+            os.close(replacement)
+
+    def test_orchestration_handoff_tracks_synchronized_source_revision(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            remote, seed, clone = make_remote(temporary)
+            initial = Path(local_build.__file__).read_text(encoding="utf-8")
+            initial_digest = local_build.hashlib.sha256(initial.encode()).hexdigest()
+            helper = Path(seed) / "tools/ios/probe/local_build.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_text(initial + "\nREMOTE_REVISION_MARKER = 'updated'\n", encoding="utf-8")
+            run_git(seed, "add", "tools/ios/probe/local_build.py")
+            run_git(seed, "commit", "-m", "Add build orchestration")
+            run_git(seed, "push", "origin", "main")
+            revision = local_build.synchronize_main(clone, lambda message: None)
+            self.assertTrue(local_build.orchestration_changed_on_disk(clone, initial_digest))
+            build = local_build.LocalBuild(clone, Path(temporary) / "builds", Path(temporary) / "artifacts", Path(temporary) / "llvm")
+            run_id = "20260101T000023Z-dddddddddddd"
+            attempt, state_path, log_path = build.create_attempt(run_id, False)
+            with patch.object(local_build.os, "execv") as execv:
+                self.assertTrue(build.handoff_synchronized_revision(run_id, 42, revision, initial_digest))
+            command = execv.call_args.args[1]
+            self.assertIn("--synced-revision", command)
+            self.assertEqual(command[command.index("--synced-revision") + 1], revision)
+            self.assertEqual(command[command.index("--worker") + 1], run_id)
+            self.assertEqual(command[command.index("--lock-fd") + 1], "42")
+            self.assertTrue(log_path.is_file())
+            self.assertEqual(local_build.read_json(state_path)["attemptId"], run_id)
+
+    def test_build_environment_defaults_preserve_existing_cache_and_set_four_gibibyte_limit(self):
+        custom = local_build.build_environment_defaults({"CCACHE_DIR": "/existing/ccache"}, "/home/test")
+        self.assertEqual(custom["CCACHE_DIR"], "/existing/ccache")
+        self.assertEqual(custom["CCACHE_MAXSIZE"], "4G")
+        self.assertEqual(custom["IOS_TARGET_ARCH"], "arm64")
+        self.assertEqual(custom["IOS_DEPLOYMENT_TARGET"], "18.0")
+        default = local_build.build_environment_defaults({}, "/home/test")
+        self.assertEqual(default["CCACHE_DIR"], "/home/test/Library/Caches/recompilex/llvm-ios/ccache")
+
+    def test_launcher_initializes_brew_appleclang_and_existing_cache_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary) / "home"
+            fake = Path(temporary) / "bin"
+            home.mkdir()
+            fake.mkdir()
+            (fake / "uname").write_text("#!/bin/sh\necho Darwin\n", encoding="utf-8")
+            (fake / "brew").write_text("#!/bin/sh\n[ \"$1\" = shellenv ] && echo 'export BREW_SENTINEL=ready'\n", encoding="utf-8")
+            (fake / "xcrun").write_text("#!/bin/sh\ncase \"$2\" in clang) echo /xcode/clang ;; clang++) echo /xcode/clang++ ;; *) exit 2 ;; esac\n", encoding="utf-8")
+            (fake / "python3").write_text("#!/bin/sh\nprintf '%s\\n' \"$BREW_SENTINEL|$CC|$CXX|$RXPROBE_HOST_CXX|$CCACHE_DIR|$CCACHE_MAXSIZE|$IOS_TARGET_ARCH|$IOS_DEPLOYMENT_TARGET\"\n", encoding="utf-8")
+            for item in fake.iterdir():
+                item.chmod(0o700)
+            script = Path(local_build.__file__).resolve().parents[1] / "build-local.sh"
+            environment = {"HOME": str(home), "PATH": str(fake), "CCACHE_DIR": "/existing/cache"}
+            result = subprocess.run(["/bin/bash", str(script), "status"], env=environment, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ready|/xcode/clang|/xcode/clang++|/xcode/clang++|/existing/cache|4G|arm64|18.0", result.stdout)
+
     def test_stale_pid_metadata_and_pid_reuse_do_not_hold_unlocked_flock(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary) / "repo"
@@ -198,6 +280,168 @@ class LocalBuildTests(unittest.TestCase):
                     local_build.atomic_json(path, {"schema": 1, "attemptId": "20260101T000001Z-bbbbbbbbbbbb", "sourceRevision": "b" * 40})
             self.assertEqual(local_build.read_json(path), previous)
             self.assertFalse(any(item.name.endswith(".tmp") for item in Path(temporary).iterdir()))
+
+    def test_publication_failure_preserves_previous_verified_pointer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            artifact_root = Path(temporary) / "artifacts"
+            old_id = "20260101T000024Z-eeeeeeeeeeee"
+            old_dir = artifact_root / "attempts" / old_id
+            old_dir.mkdir(parents=True)
+            old = {"attemptId": old_id, "sourceRevision": "a" * 40, "state": "published"}
+            local_build.atomic_json(old_dir / "state.json", old)
+            local_build.write_success_pointer(artifact_root, old_id, old["sourceRevision"])
+            with patch.object(local_build, "write_success_pointer", side_effect=OSError("pointer replacement failed")):
+                with self.assertRaises(OSError):
+                    local_build.write_success_pointer(artifact_root, "20260101T000025Z-ffffffffffff", "b" * 40)
+            pointer = local_build.read_json(artifact_root / "latest-successful.json")
+            self.assertEqual(pointer["attemptId"], old_id)
+            self.assertEqual(local_build.latest_success_path(artifact_root), old_dir / "state.json")
+
+    def test_verified_state_is_successful_only_when_latest_pointer_names_it(self):
+        verified = {"attemptId": "20260101T000026Z-aaaaaaaaaaaa", "sourceRevision": "c" * 40, "state": "verified"}
+        pointer = {"attemptId": verified["attemptId"], "sourceRevision": verified["sourceRevision"]}
+        self.assertEqual(local_build.effective_success_state(verified, pointer), "published")
+        self.assertEqual(local_build.effective_success_state(verified, None), "verified")
+
+    def test_pipeline_pointer_failure_leaves_previous_success_and_new_attempt_verified_unpublished(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            coordinator, revision, run_id, state_path, pending_log, builds_root, artifacts_root = self._pipeline_fixture(temporary)
+            old_id = "20260101T000028Z-cccccccccccc"
+            old_attempt = artifacts_root / "attempts" / old_id
+            old_attempt.mkdir(parents=True)
+            old_state = {"attemptId": old_id, "sourceRevision": "d" * 40, "state": "published"}
+            local_build.atomic_json(old_attempt / "state.json", old_state)
+            local_build.write_success_pointer(artifacts_root, old_id, old_state["sourceRevision"])
+            calls = []
+            with patch.object(local_build, "require_build_environment", return_value=("Xcode 27.3\nBuild version 27C47\n", "27.3", "27C47", "27.3")), \
+                 patch.object(local_build, "synchronize_main", return_value=revision), \
+                 patch.object(local_build, "ensure_safe_git_state"), \
+                 patch.object(local_build, "validate_llvm_prefix", return_value=(True, "matching", {"key": "a" * 64, "revision": "b" * 40})), \
+                 patch.object(local_build, "run_logged", side_effect=self._mock_logged_stages(revision, calls, coordinator.root)), \
+                 patch.object(local_build, "verify_artifacts", return_value={"sourceRevision": revision}), \
+                 patch.object(local_build, "write_success_pointer", side_effect=OSError("injected pointer failure")):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(coordinator.run_pipeline(run_id, state_path), 1)
+            state = local_build.read_json(state_path)
+            self.assertEqual(state["state"], "verified")
+            self.assertEqual(state["publicationStatus"], "failed; prior success pointer preserved")
+            self.assertEqual(local_build.read_json(artifacts_root / "latest-successful.json")["attemptId"], old_id)
+
+    def test_pipeline_state_write_failure_after_pointer_does_not_report_failed_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            coordinator, revision, run_id, state_path, pending_log, builds_root, artifacts_root = self._pipeline_fixture(temporary)
+            calls = []
+            original_update = local_build.update_state
+            def fail_published_state(path, **changes):
+                if changes.get("state") == "published":
+                    raise OSError("injected state replacement failure")
+                return original_update(path, **changes)
+            with patch.object(local_build, "require_build_environment", return_value=("Xcode 27.3\nBuild version 27C47\n", "27.3", "27C47", "27.3")), \
+                 patch.object(local_build, "synchronize_main", return_value=revision), \
+                 patch.object(local_build, "ensure_safe_git_state"), \
+                 patch.object(local_build, "validate_llvm_prefix", return_value=(True, "matching", {"key": "a" * 64, "revision": "b" * 40})), \
+                 patch.object(local_build, "run_logged", side_effect=self._mock_logged_stages(revision, calls, coordinator.root)), \
+                 patch.object(local_build, "verify_artifacts", return_value={"sourceRevision": revision}), \
+                 patch.object(local_build, "update_state", side_effect=fail_published_state):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(coordinator.run_pipeline(run_id, state_path), 0)
+            self.assertEqual(local_build.read_json(artifacts_root / "latest-successful.json")["attemptId"], run_id)
+            self.assertEqual(local_build.effective_success_state(local_build.read_json(state_path),
+                                                                 local_build.read_json(artifacts_root / "latest-successful.json")), "published")
+
+    def test_historical_baseline_registration_verifies_before_publishing_and_preserves_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build = local_build.LocalBuild(root / "repo", root / "builds", root / "artifacts", root / "llvm")
+            candidate = {"sourceRevision": local_build.BASELINE_REVISION, "ipa": str(root / "old.ipa"),
+                         "liveContainerZip": str(root / "old.zip"), "manifest": str(root / "old-manifest.json"),
+                         "app": str(root / "RxProbe.app"), "appProvenance": str(root / "app-provenance.json"),
+                         "recoveryArchive": str(root / "recovery.tar.gz")}
+            candidate["manifest"] = str(root / "1ef6d96957" / "RxProbe-manifest.json")
+            for value in (candidate["ipa"], candidate["liveContainerZip"], candidate["manifest"], candidate["appProvenance"]):
+                Path(value).parent.mkdir(parents=True, exist_ok=True)
+                Path(value).write_bytes(b"baseline fixture")
+            Path(candidate["app"]).mkdir()
+            with patch.object(local_build, "discover_baseline", return_value=[candidate]), \
+                 patch.object(local_build, "verify_artifacts", return_value={"sourceRevision": local_build.BASELINE_REVISION}) as verify:
+                published = local_build.register_verified_baseline(build)
+            verify.assert_called_once_with(build.root, candidate)
+            self.assertEqual(published["sourceRevision"], local_build.BASELINE_REVISION)
+            self.assertEqual(local_build.get_latest_success(build.artifacts_root)["sourceRevision"], local_build.BASELINE_REVISION)
+            self.assertEqual(Path(candidate["ipa"]).read_bytes(), b"baseline fixture")
+
+    def test_failed_historical_baseline_verification_does_not_publish_or_modify_candidates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build = local_build.LocalBuild(root / "repo", root / "builds", root / "artifacts", root / "llvm")
+            candidate = {"sourceRevision": local_build.BASELINE_REVISION}
+            with patch.object(local_build, "discover_baseline", return_value=[candidate]), \
+                 patch.object(local_build, "verify_artifacts", side_effect=local_build.BuildFailure("wrong source revision")):
+                with self.assertRaisesRegex(local_build.BuildFailure, "left untouched and not registered"):
+                    local_build.register_verified_baseline(build)
+            self.assertIsNone(local_build.read_json(build.artifacts_root / "latest-successful.json"))
+
+    def test_baseline_migration_never_replaces_a_different_latest_success(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build = local_build.LocalBuild(root / "repo", root / "builds", root / "artifacts", root / "llvm")
+            attempt_id = "20260101T000029Z-dddddddddddd"
+            attempt = build.artifacts_root / "attempts" / attempt_id
+            attempt.mkdir(parents=True)
+            prior = {"attemptId": attempt_id, "sourceRevision": "e" * 40, "state": "published"}
+            local_build.atomic_json(attempt / "state.json", prior)
+            local_build.write_success_pointer(build.artifacts_root, attempt_id, prior["sourceRevision"])
+            with patch.object(local_build, "verify_artifacts") as verify:
+                with self.assertRaisesRegex(local_build.BuildFailure, "will not replace it"):
+                    local_build.register_verified_baseline(build)
+            verify.assert_not_called()
+            self.assertEqual(local_build.read_json(build.artifacts_root / "latest-successful.json")["sourceRevision"], "e" * 40)
+
+    def test_log_follow_observes_pending_to_revision_log_transition_and_terminal_exit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            artifact_root = root / "artifacts"
+            run_id = "20260101T000027Z-bbbbbbbbbbbb"
+            attempt = artifact_root / "attempts" / run_id
+            attempt.mkdir(parents=True)
+            pending = artifact_root / "logs" / f"pending-{run_id}.log"
+            pending.parent.mkdir(parents=True)
+            pending.write_text("started\n", encoding="utf-8")
+            state = {"attemptId": run_id, "state": "running", "logPath": str(pending), "startedAtEpoch": local_build.time.time()}
+            local_build.atomic_json(attempt / "state.json", state)
+            build = local_build.LocalBuild(root / "repo", root / "builds", artifact_root, root / "llvm")
+            output = io.StringIO()
+            class BufferProxy:
+                def write(self, data):
+                    output.write(data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data)
+                @property
+                def buffer(self):
+                    return self
+                def flush(self):
+                    pass
+            (artifact_root / "latest-attempt.json").write_text(json.dumps({"attemptId": run_id}), encoding="utf-8")
+            def rotate_and_finish():
+                local_build.time.sleep(0.15)
+                final = artifact_root / "logs" / ("a" * 40) / f"{run_id}.log"
+                final.parent.mkdir(parents=True)
+                os.link(pending, final)
+                pending.unlink()
+                with final.open("a", encoding="utf-8") as stream:
+                    stream.write("revision-bound\n")
+                state["state"] = "published"
+                state["logPath"] = str(final)
+                local_build.atomic_json(attempt / "state.json", state)
+                local_build.time.sleep(0.35)
+                with final.open("a", encoding="utf-8") as stream:
+                    stream.write("terminal\n")
+            writer = local_build.threading.Thread(target=rotate_and_finish)
+            writer.start()
+            with patch.object(local_build.sys, "stdout", BufferProxy()):
+                self.assertEqual(local_build.command_log(build, follow=True), 0)
+            writer.join(timeout=3)
+            self.assertIn("started", output.getvalue())
+            self.assertIn("revision-bound", output.getvalue())
+            self.assertIn("terminal", output.getvalue())
 
     def test_existing_success_pointer_is_preserved_when_verification_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -316,7 +560,7 @@ class LocalBuildTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(coordinator.run_pipeline(run_id, state_path), 0)
             built = local_build.read_json(state_path)
-            self.assertEqual(built["state"], "succeeded")
+            self.assertEqual(built["state"], "published")
             self.assertEqual(built["sourceRevision"], revision)
             self.assertEqual(built["exitStatus"], 0)
             self.assertEqual(local_build.read_json(artifacts_root / "latest-successful.json")["attemptId"], run_id)
@@ -346,7 +590,7 @@ class LocalBuildTests(unittest.TestCase):
             builder_calls = [command for command, environment in calls if "build-llvm-ios.sh" in str(command)]
             self.assertEqual(len(builder_calls), 1)
             self.assertEqual(builder_calls[0][-1], str(coordinator.llvm_prefix))
-            self.assertEqual(local_build.read_json(state_path)["state"], "succeeded")
+            self.assertEqual(local_build.read_json(state_path)["state"], "published")
 
     def test_failed_artifact_verification_keeps_previous_success_pointer_and_deliverables(self):
         with tempfile.TemporaryDirectory() as temporary:

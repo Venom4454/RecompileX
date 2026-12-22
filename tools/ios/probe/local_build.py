@@ -33,6 +33,18 @@ STATE_LIMIT = 65536
 LOG_SCAN_LIMIT = 20 * 1024 * 1024
 REVISION_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 RUN_PATTERN = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\Z")
+BASELINE_REVISION = "1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9"
+ACTIVE_BUILD_LOCK_FD = None
+LOADED_ORCHESTRATION_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def run_process(command, **options):
+    inherited = set(options.pop("pass_fds", ()))
+    if ACTIVE_BUILD_LOCK_FD is not None:
+        inherited.add(ACTIVE_BUILD_LOCK_FD)
+    if inherited:
+        options["pass_fds"] = tuple(sorted(inherited))
+    return subprocess.run(command, **options)
 
 
 class BuildFailure(RuntimeError):
@@ -46,6 +58,16 @@ def default_roots(repo_root, environment):
     artifacts = Path(environment.get("RECOMPILEX_ARTIFACTS_ROOT", str(home / "RecompileX-Artifacts"))).expanduser().resolve()
     llvm = Path(environment.get("RECOMPILEX_LLVM_PREFIX", str(home / "Library/Caches/recompilex/llvm-ios/prefix"))).expanduser().resolve()
     return repository, builds, artifacts, llvm
+
+
+def build_environment_defaults(environment, home):
+    result = dict(environment)
+    cache = str(Path(home) / "Library/Caches/recompilex/llvm-ios/ccache")
+    result.setdefault("CCACHE_DIR", cache)
+    result.setdefault("CCACHE_MAXSIZE", "4G")
+    result.setdefault("IOS_TARGET_ARCH", "arm64")
+    result.setdefault("IOS_DEPLOYMENT_TARGET", "18.0")
+    return result
 
 
 def checked_directory(path, create=False):
@@ -155,7 +177,7 @@ def read_json(path, maximum=STATE_LIMIT):
 
 
 def git_output(root, *arguments, check=True):
-    result = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True, check=False)
+    result = run_process(["git", "-C", str(root), *arguments], capture_output=True, text=True, check=False)
     if check and result.returncode:
         detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
         raise BuildFailure(f"git {' '.join(arguments)} failed: {detail}")
@@ -264,7 +286,7 @@ def synchronize_main(root, logger=print):
         raise BuildFailure("origin remote is not configured")
     current = git_output(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     logger("Fetching origin/main without rewriting local history.")
-    fetched = subprocess.run(["git", "-C", str(root), "fetch", "--no-tags", "origin", "main"], capture_output=True, text=True, check=False)
+    fetched = run_process(["git", "-C", str(root), "fetch", "--no-tags", "origin", "main"], capture_output=True, text=True, check=False)
     if fetched.returncode:
         raise BuildFailure("git fetch origin main failed: " + (fetched.stderr.strip() or f"exit {fetched.returncode}"))
     remote_revision = git_output(root, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.strip()
@@ -274,7 +296,7 @@ def synchronize_main(root, logger=print):
     is_ancestor = git_output(root, "merge-base", "--is-ancestor", current, remote_revision, check=False)
     if is_ancestor.returncode != 0:
         raise BuildFailure(f"local main {current} is not an ancestor of origin/main {remote_revision}; refusing divergent or unpublished local history")
-    merged = subprocess.run(["git", "-C", str(root), "merge", "--ff-only", remote_revision], capture_output=True, text=True, check=False)
+    merged = run_process(["git", "-C", str(root), "merge", "--ff-only", remote_revision], capture_output=True, text=True, check=False)
     if merged.returncode:
         raise BuildFailure("fast-forward synchronization failed without changing local history: " + (merged.stderr.strip() or merged.stdout.strip()))
     ensure_safe_git_state(root)
@@ -299,7 +321,7 @@ def llvm_identity(root, xcode_output, script_path=None, deployment_target="18.0"
     return {"key": key, "revision": revision, "xcode": xcode_identity, "deploymentTarget": deployment_target}
 
 
-def validate_llvm_prefix(root, prefix, xcode_output, capture=subprocess.run):
+def validate_llvm_prefix(root, prefix, xcode_output, capture=None):
     identity = llvm_identity(root, xcode_output)
     manifest_path = Path(prefix) / "manifest.json"
     try:
@@ -328,7 +350,8 @@ def validate_llvm_prefix(root, prefix, xcode_output, capture=subprocess.run):
             return False, f"cannot inspect LLVM archive {archive.name}: {error}", identity
         if not stat.S_ISREG(archive_stat.st_mode):
             return False, f"LLVM archive is not a regular file: {archive.name}", identity
-        result = capture(["xcrun", "lipo", "-info", str(archive)], capture_output=True, text=True, check=False)
+        runner = capture or run_process
+        result = runner(["xcrun", "lipo", "-info", str(archive)], capture_output=True, text=True, check=False)
         output = result.stdout + result.stderr
         architecture_found = bool(re.search(r"\bis architecture:\s*arm64(?:\s|$)", output) or
                                   re.search(r"\bare:[^\n]*\barm64\b", output))
@@ -423,7 +446,7 @@ def latest_success_path(artifacts_root):
         raise BuildFailure("latest successful-build pointer is malformed")
     state_path = Path(artifacts_root) / "attempts" / run_id / "state.json"
     state = read_json(state_path)
-    if not isinstance(state, dict) or state.get("sourceRevision") != revision or state.get("state") != "succeeded":
+    if not isinstance(state, dict) or state.get("sourceRevision") != revision or state.get("state") not in ("succeeded", "verified", "published"):
         raise BuildFailure("latest successful-build pointer does not identify a completed verified attempt")
     return state_path
 
@@ -456,7 +479,7 @@ def verify_artifacts(root, state, temporary_directory=None):
                    "--source-revision", state["sourceRevision"], "--xcode-version", toolchain.get("xcode", ""),
                    "--xcode-build", toolchain.get("xcodeBuild", ""), "--sdk-version", toolchain.get("sdk", ""),
                    "--output", str(generated)]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        result = run_process(command, capture_output=True, text=True, check=False)
         if result.returncode:
             raise BuildFailure("artifact verifier rejected the saved application or archives: " +
                                (result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"))
@@ -466,9 +489,9 @@ def verify_artifacts(root, state, temporary_directory=None):
             raise BuildFailure(f"artifact verifier did not produce a readable verification manifest: {error}") from error
     if regenerated != manifest:
         raise BuildFailure("saved artifact manifest differs from a fresh full verification")
-    provenance = subprocess.run([sys.executable, str(Path(root) / "tools/ios/probe/app_provenance.py"),
-                                 "--verify", "--app", str(app), "--metadata", str(provenance_path)],
-                                capture_output=True, text=True, check=False)
+    provenance = run_process([sys.executable, str(Path(root) / "tools/ios/probe/app_provenance.py"),
+                              "--verify", "--app", str(app), "--metadata", str(provenance_path)],
+                             capture_output=True, text=True, check=False)
     if provenance.returncode:
         raise BuildFailure("compiled-app provenance rejected the saved application: " +
                            (provenance.stderr.strip() or provenance.stdout.strip() or f"exit {provenance.returncode}"))
@@ -481,6 +504,114 @@ def cache_action(valid, allow_rebuild, reason):
     if allow_rebuild:
         return "rebuild"
     raise BuildFailure(f"LLVM cache is incompatible: {reason}; no LLVM rebuild was started. Review the cache and rerun explicitly with --allow-llvm-rebuild if a rebuild is intended.")
+
+
+def orchestration_changed_on_disk(root, loaded_digest=LOADED_ORCHESTRATION_DIGEST):
+    path = Path(root) / "tools/ios/probe/local_build.py"
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode):
+        raise BuildFailure("synchronized local build orchestration is missing or unsafe")
+    return hashlib.sha256(path.read_bytes()).hexdigest() != loaded_digest
+
+
+def discover_baseline(build):
+    revision = BASELINE_REVISION
+    suffix = revision[:10]
+    artifact_directory = build.artifacts_root / suffix
+    build_directory = build.builds_root / f"host-{suffix}" / "rxprobe-preflight" / "integrated-build"
+    try:
+        artifact_metadata = artifact_directory.lstat()
+        build_metadata = build_directory.lstat()
+    except FileNotFoundError:
+        return []
+    if not stat.S_ISDIR(artifact_metadata.st_mode) or not stat.S_ISDIR(build_metadata.st_mode):
+        raise BuildFailure("historical baseline directories must be real directories, not symbolic links")
+    manifests = sorted(artifact_directory.glob("*-manifest.json"))
+    candidates = []
+    for manifest in manifests:
+        if safe_regular_file(manifest, 64 * 1024 * 1024) is None:
+            continue
+        ipa = manifest.with_name(manifest.name[:-len("-manifest.json")] + ".ipa")
+        wrapper = ipa.with_suffix(".zip")
+        candidates.append({
+            "sourceRevision": revision,
+            "manifest": str(manifest),
+            "ipa": str(ipa),
+            "liveContainerZip": str(wrapper),
+            "app": str(build_directory / "Release-iphoneos/RxProbe.app"),
+            "appProvenance": str(build_directory / "rxprobe-app-provenance.json"),
+            "recoveryArchive": str(build_directory / "RxProbe-compiled-recovery-not-installable.tar.gz"),
+        })
+    return candidates
+
+
+def register_verified_baseline(build):
+    revision = BASELINE_REVISION
+    suffix = revision[:10]
+    previous = get_latest_success(build.artifacts_root)
+    if previous:
+        if previous.get("sourceRevision") != revision:
+            raise BuildFailure("a different verified build is already the latest success; baseline registration will not replace it")
+        verify_artifacts(build.root, previous)
+        return previous
+    candidates = discover_baseline(build)
+    failures = []
+    for candidate in candidates:
+        try:
+            verify_artifacts(build.root, candidate)
+        except (BuildFailure, OSError) as error:
+            failures.append(str(error))
+            continue
+        run_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:12]
+        attempt = build.artifacts_root / "attempts" / run_id
+        checked_directory(attempt.parent, create=True)
+        attempt.mkdir(mode=0o700)
+        state = new_state(run_id, build.builds_root, build.artifacts_root,
+                          attempt / "baseline-verification.log", False)
+        state.update(candidate)
+        state.update({
+            "state": "verified",
+            "stage": "historical baseline verification",
+            "completedStages": ["historical artifact, app provenance and source verification"],
+            "pendingStages": [],
+            "exitStatus": 0,
+            "verifiedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "registeredFromBaseline": True,
+        })
+        atomic_json(attempt / "state.json", state)
+        atomic_text(state["logPath"], f"Verified and registered preserved baseline {BASELINE_REVISION}.\n")
+        atomic_json(build.artifacts_root / "latest-attempt.json", {"schema": 1, "attemptId": run_id})
+        try:
+            durable = write_success_pointer(build.artifacts_root, run_id, revision)
+        except BaseException:
+            update_state(attempt / "state.json", state="verified", publicationStatus="failed; prior success pointer preserved")
+            raise
+        update_state(attempt / "state.json", state="published",
+                     publicationDurability="durable" if durable else "uncertain; pointer rename succeeded but directory synchronization was unavailable")
+        return state
+    detail = "; ".join(failures) if failures else "no manifest candidates were found"
+    raise BuildFailure(f"historical baseline was left untouched and not registered; expected revision {revision}, artifact directory {build.artifacts_root / suffix}, and app {build.builds_root / f'host-{suffix}' / 'rxprobe-preflight' / 'integrated-build'}; {detail}")
+
+
+def effective_success_state(state, pointer):
+    if (isinstance(state, dict) and isinstance(pointer, dict) and
+            state.get("attemptId") == pointer.get("attemptId") and
+            state.get("sourceRevision") == pointer.get("sourceRevision") and
+            state.get("state") in ("succeeded", "verified", "published")):
+        return "published"
+    if isinstance(state, dict) and state.get("state") in ("succeeded", "published"):
+        return "inconsistent: published state is not named by latest-successful pointer"
+    if isinstance(state, dict) and state.get("state") == "running" and not pointer:
+        return "running"
+    return state.get("state", "unknown") if isinstance(state, dict) else "unknown"
+
+
+def success_pointer_matches(artifacts_root, run_id, revision):
+    try:
+        pointer = read_json(Path(artifacts_root) / "latest-successful.json")
+    except BuildFailure:
+        return False
+    return isinstance(pointer, dict) and pointer.get("attemptId") == run_id and pointer.get("sourceRevision") == revision
 
 
 def effective_attempt_state(state, lock_is_held):
@@ -510,14 +641,14 @@ def write_log_line(log_path, message):
 def run_logged(command, cwd, log_path, env=None):
     write_log_line(log_path, "COMMAND " + " ".join(str(item) for item in command))
     with Path(log_path).open("ab") as log:
-        result = subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, check=False)
+        result = run_process(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, check=False)
     if result.returncode:
         raise BuildFailure(f"stage command exited with status {result.returncode}: {command[0]}")
 
 
 def xcode_details():
     try:
-        result = subprocess.run(["xcodebuild", "-version"], capture_output=True, text=True, check=False)
+        result = run_process(["xcodebuild", "-version"], capture_output=True, text=True, check=False)
         if result.returncode:
             raise BuildFailure("xcodebuild -version failed: " + result.stderr.strip())
         lines = result.stdout.splitlines()
@@ -525,7 +656,7 @@ def xcode_details():
         build_match = re.fullmatch(r"Build version\s+([0-9A-Za-z.-]+)", lines[1].strip()) if len(lines) > 1 else None
         if not version_match or not build_match:
             raise BuildFailure("xcodebuild -version returned an unrecognized version/build format")
-        sdk_result = subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"], capture_output=True, text=True, check=False)
+        sdk_result = run_process(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"], capture_output=True, text=True, check=False)
         if sdk_result.returncode or not re.fullmatch(r"\d+(?:\.\d+){1,2}\s*", sdk_result.stdout):
             raise BuildFailure("xcrun could not report a valid iPhoneOS SDK version")
         return result.stdout, version_match.group(1), build_match.group(1), sdk_result.stdout.strip()
@@ -543,7 +674,7 @@ def require_build_environment(root):
     missing = [tool for tool in required if shutil.which(tool) is None]
     if missing:
         raise BuildFailure("missing local build tools: " + ", ".join(missing))
-    developer = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, check=False)
+    developer = run_process(["xcode-select", "-p"], capture_output=True, text=True, check=False)
     if developer.returncode or not (Path(developer.stdout.strip()) / "Platforms/iPhoneOS.platform").is_dir():
         raise BuildFailure("selected Xcode does not provide the iPhoneOS platform")
     details = xcode_details()
@@ -655,7 +786,8 @@ class LocalBuild:
         finally:
             os.close(lock_fd)
 
-    def worker(self, run_id, lock_fd, ready, go):
+    def worker(self, run_id, lock_fd, ready, go, synchronized_revision=None):
+        global ACTIVE_BUILD_LOCK_FD
         if not RUN_PATTERN.fullmatch(run_id):
             raise BuildFailure("worker received a malformed attempt ID")
         attempt = self.artifacts_root / "attempts" / run_id
@@ -669,7 +801,16 @@ class LocalBuild:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             raise BuildFailure(f"worker could not retain the exclusive build lock: {error}") from error
+        ACTIVE_BUILD_LOCK_FD = lock_fd
         write_lock_metadata(lock_fd, {"pid": os.getpid(), "attemptId": run_id, "role": "worker", "startedAt": time.time()})
+        if synchronized_revision is not None:
+            if not REVISION_PATTERN.fullmatch(synchronized_revision):
+                raise BuildFailure("worker received a malformed synchronized revision")
+            ensure_safe_git_state(self.root)
+            current = git_output(self.root, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+            if current != synchronized_revision or orchestration_changed_on_disk(self.root):
+                raise BuildFailure("revision-bound worker handoff does not match the clean synchronized checkout")
+            return self.run_pipeline(run_id, state_path, synchronized_revision)
         descriptor = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.close(descriptor)
         deadline = time.monotonic() + 15
@@ -684,7 +825,23 @@ class LocalBuild:
         go.unlink()
         return self.run_pipeline(run_id, state_path)
 
-    def run_pipeline(self, run_id, state_path):
+    def handoff_synchronized_revision(self, run_id, lock_fd, revision, loaded_digest=LOADED_ORCHESTRATION_DIGEST):
+        if not orchestration_changed_on_disk(self.root, loaded_digest):
+            return False
+        state_path = self.artifacts_root / "attempts" / run_id / "state.json"
+        state = read_json(state_path)
+        if not isinstance(state, dict) or state.get("attemptId") != run_id:
+            raise BuildFailure("cannot hand the synchronized build to new orchestration code: attempt identity is missing")
+        log_path = Path(state["logPath"])
+        write_log_line(log_path, "Synchronized source updated local build orchestration; replacing this worker in place with the revision-matched implementation.")
+        command = [sys.executable, str(Path(__file__).resolve()), "--root", str(self.root),
+                   "--build-root", str(self.builds_root), "--artifacts-root", str(self.artifacts_root),
+                   "--llvm-prefix", str(self.llvm_prefix), "--worker", run_id,
+                   "--lock-fd", str(lock_fd), "--synced-revision", revision]
+        os.execv(sys.executable, command)
+        return True
+
+    def run_pipeline(self, run_id, state_path, synchronized_revision=None):
         state = read_json(state_path)
         log_path = Path(state["logPath"])
         try:
@@ -693,7 +850,15 @@ class LocalBuild:
             toolchain = require_build_environment(self.root)
             update_stage(state_path, STAGES[0], completed=True, xcode=toolchain[1], xcodeBuild=toolchain[2], sdk=toolchain[3])
             update_stage(state_path, STAGES[1])
-            revision = synchronize_main(self.root, lambda message: write_log_line(log_path, message))
+            if synchronized_revision is None:
+                revision = synchronize_main(self.root, lambda message: write_log_line(log_path, message))
+                if ACTIVE_BUILD_LOCK_FD is not None:
+                    self.handoff_synchronized_revision(run_id, ACTIVE_BUILD_LOCK_FD, revision)
+            else:
+                ensure_safe_git_state(self.root)
+                revision = git_output(self.root, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+                if revision != synchronized_revision:
+                    raise BuildFailure("synchronized source changed during orchestration handoff")
             build_directory, artifact_directory = make_revision_paths(revision, run_id, self.builds_root, self.artifacts_root)
             revision_log = preserve_log_path(log_path, self.artifacts_root, revision, run_id)
             log_path = revision_log
@@ -754,6 +919,8 @@ class LocalBuild:
                 llvm_environment = os.environ.copy()
                 llvm_environment["RX_LLVM_IOS_WORK"] = str(llvm_work)
                 llvm_environment.setdefault("CCACHE_DIR", str(Path.home() / "Library/Caches/recompilex/llvm-ios/ccache"))
+                llvm_environment.setdefault("CCACHE_MAXSIZE", "4G")
+                llvm_environment.setdefault("IOS_BUILD_JOBS", "4")
                 update_stage(state_path, "explicitly authorized LLVM rebuild", llvmRebuild="authorized by --allow-llvm-rebuild")
                 run_logged(["bash", str(self.root / "tools/ios/build-llvm-ios.sh"), str(self.llvm_prefix)],
                            self.root, log_path, llvm_environment)
@@ -791,12 +958,26 @@ class LocalBuild:
             update_stage(state_path, STAGES[7], completed=True, verifiedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
             update_stage(state_path, STAGES[8])
             finished = time.time()
-            update_state(state_path, state="succeeded", stage="complete", completedStages=list(STAGES), pendingStages=[],
-                         exitStatus=0, finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                         finishedAtEpoch=finished, elapsedSeconds=max(0, int(finished - state["startedAtEpoch"])))
-            pointer_durable = write_success_pointer(self.artifacts_root, run_id, revision)
+            update_state(state_path, state="verified", stage=STAGES[8], completedStages=list(STAGES[:8]), pendingStages=[STAGES[8]],
+                         verifiedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                         exitStatus=None, finishedAtEpoch=finished,
+                         elapsedSeconds=max(0, int(finished - state["startedAtEpoch"])))
+            try:
+                pointer_durable = write_success_pointer(self.artifacts_root, run_id, revision)
+            except BaseException as error:
+                update_state(state_path, state="verified", publicationStatus="failed; prior success pointer preserved",
+                             failure=f"artifacts verified but latest-successful pointer was not published: {error}", exitStatus=1)
+                write_log_line(log_path, f"VERIFIED but not published; previous successful-build pointer is preserved: {error}")
+                raise BuildFailure(f"artifacts passed verification but latest-successful publication failed: {error}") from error
+            finished = time.time()
+            try:
+                update_state(state_path, state="published", stage="complete", completedStages=list(STAGES), pendingStages=[],
+                             publicationStatus="published", publicationDurability="durable" if pointer_durable else "uncertain",
+                             exitStatus=0, finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                             finishedAtEpoch=finished, elapsedSeconds=max(0, int(finished - state["startedAtEpoch"])))
+            except BaseException as error:
+                write_log_line(log_path, f"WARNING success pointer is published; state record update failed: {error}")
             if not pointer_durable:
-                update_state(state_path, publicationDurability="uncertain; pointer rename succeeded but directory synchronization was unavailable")
                 write_log_line(log_path, "WARNING latest-successful pointer rename succeeded, but directory synchronization was unavailable.")
             write_log_line(log_path, "All app, IPA, LiveContainer ZIP, source provenance and manifest checks passed.")
             print("Verified local RxProbe build")
@@ -810,6 +991,18 @@ class LocalBuild:
             try:
                 write_log_line(log_path, "FAILED " + failure)
                 old = read_json(state_path) or {}
+                if old.get("state") == "published" or old.get("publicationStatus") == "published" or success_pointer_matches(self.artifacts_root, run_id, old.get("sourceRevision")):
+                    if old.get("state") != "published":
+                        try:
+                            update_state(state_path, state="published", publicationStatus="published", exitStatus=0,
+                                         finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                                         finishedAtEpoch=time.time())
+                        except BaseException:
+                            pass
+                    print("Local RxProbe artifacts are published; a later status write failed: " + failure, file=sys.stderr)
+                    return 0
+                if old.get("state") == "verified" and old.get("publicationStatus", "") == "failed; prior success pointer preserved":
+                    return 1
                 now = time.time()
                 update_state(state_path, state="failed", stage=old.get("stage", "unknown"), failure=failure,
                              exitStatus=1, finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -831,10 +1024,13 @@ def current_attempt_state(artifacts_root):
 def command_status(build):
     state = current_attempt_state(build.artifacts_root)
     active, owner = build_lock_active(build.root)
+    pointer = read_json(build.artifacts_root / "latest-successful.json") if build.artifacts_root.exists() else None
     if state is None:
         print("No local build attempt has been recorded.")
     else:
-        effective = effective_attempt_state(state, active)
+        effective = effective_success_state(state, pointer) if pointer else effective_attempt_state(state, active)
+        if effective == "running":
+            effective = effective_attempt_state(state, active)
         print(f"State: {effective}")
         print(f"Revision: {state.get('sourceRevision') or 'pending synchronization'}")
         print(f"Stage: {state.get('stage', 'unknown')}")
@@ -855,7 +1051,7 @@ def command_status(build):
     return 0
 
 
-def command_log(build, errors=False):
+def command_log(build, errors=False, follow=False):
     state = current_attempt_state(build.artifacts_root)
     if state is None or not state.get("logPath"):
         print("No build log is available.")
@@ -871,15 +1067,57 @@ def command_log(build, errors=False):
         return 1
     maximum = LOG_SCAN_LIMIT if errors else 2 * 1024 * 1024
     with path.open("rb") as stream:
-        stream.seek(max(0, metadata.st_size - maximum))
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise BuildFailure("build log changed to a non-regular file while opening")
+        stream.seek(max(0, opened.st_size - maximum))
         data = stream.read(maximum)
+        initial_identity = (opened.st_dev, opened.st_ino)
+        initial_offset = stream.tell()
     lines = data.decode("utf-8", errors="replace").splitlines()
     if errors:
         pattern = re.compile(r"error|fatal|fail(?:ed|ure)?|mismatch|cannot|refus(?:e|ed|ing)", re.I)
         matches = [line for line in lines if pattern.search(line)][-100:]
         print("\n".join(matches) if matches else "No error-like diagnostics found in the retained log.")
+    elif not follow:
+        print("\n".join(lines[-120:]))
     else:
         print("\n".join(lines[-120:]))
+        identity = initial_identity
+        offset = initial_offset
+        terminal = False
+        idle = 0
+        try:
+            while True:
+                state_path = latest_attempt_path(build.artifacts_root)
+                state = read_json(state_path) if state_path else None
+                terminal = isinstance(state, dict) and state.get("state") not in ("queued", "running")
+                candidate = Path(state["logPath"]) if isinstance(state, dict) and state.get("logPath") else path
+                try:
+                    metadata = candidate.lstat()
+                    if not stat.S_ISREG(metadata.st_mode):
+                        raise BuildFailure("build log changed to a non-regular file")
+                    candidate_identity = (metadata.st_dev, metadata.st_ino)
+                    if candidate_identity != identity:
+                        identity = candidate_identity
+                        offset = min(offset, metadata.st_size) if metadata.st_size < offset else 0
+                    with candidate.open("rb") as stream:
+                        stream.seek(offset)
+                        data = stream.read(256 * 1024)
+                        offset = stream.tell()
+                    if data:
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
+                        idle = 0
+                    else:
+                        idle += 1
+                except FileNotFoundError:
+                    idle += 1
+                if terminal and idle >= 2:
+                    break
+                time.sleep(0.25)
+        except KeyboardInterrupt:
+            print("\nStopped log monitoring; the build was not signalled.")
     return 0
 
 
@@ -923,6 +1161,10 @@ def command_doctor(build):
     print(f"Build root: {build.builds_root}")
     print(f"Artifacts root: {build.artifacts_root}")
     print(f"LLVM prefix: {build.llvm_prefix}")
+    effective_environment = build_environment_defaults(os.environ, Path.home())
+    print(f"ccache directory: {effective_environment['CCACHE_DIR']}")
+    print(f"ccache maximum size: {effective_environment['CCACHE_MAXSIZE']}")
+    print(f"iOS target: {effective_environment['IOS_TARGET_ARCH']} / iOS {effective_environment['IOS_DEPLOYMENT_TARGET']}")
     active, owner = build_lock_active(build.root)
     print(f"Build lock: {'held' if active else 'free'}" + (f" by PID {owner.get('pid', 'unknown')}" if active and owner else ""))
     missing = [tool for tool in ("bash", "git", "python3", "cmake", "xcodebuild", "xcode-select", "xcrun", "zip", "unzip", "ditto", "rsync", "shasum")
@@ -960,10 +1202,25 @@ def command_doctor(build):
     return 0 if not missing and platform.system() == "Darwin" else 1
 
 
+def command_migrate_baseline(build):
+    lock_id = "baseline-registration-" + uuid.uuid4().hex[:12]
+    descriptor, _ = acquire_build_lock(build.root, lock_id)
+    try:
+        state = register_verified_baseline(build)
+    finally:
+        os.close(descriptor)
+    print(f"Registered verified historical baseline {state['sourceRevision']}")
+    print(f"IPA: {state['ipa']}")
+    print(f"LiveContainer ZIP: {state['liveContainerZip']}")
+    print(f"Manifest: {state['manifest']}")
+    print("Original baseline files were not modified.")
+    return 0
+
+
 def usage():
     print("RecompileX local integrated RxProbe build")
     print("  bash \"$HOME/recompilex-build.sh\" [--allow-llvm-rebuild]")
-    print("  bash \"$HOME/recompilex-build.sh\" status|log|errors|artifacts|verify|doctor|help")
+    print("  bash \"$HOME/recompilex-build.sh\" status|log|log --follow|errors|artifacts|verify|doctor|migrate-baseline|help")
     print("Only the default build command fetches main or starts build stages. The LLVM rebuild option is explicit.")
 
 
@@ -975,9 +1232,11 @@ def main(arguments=None):
     parser.add_argument("--llvm-prefix", type=Path)
     parser.add_argument("--worker")
     parser.add_argument("--lock-fd", type=int)
+    parser.add_argument("--synced-revision")
     parser.add_argument("--ready", type=Path)
     parser.add_argument("--go", type=Path)
     parser.add_argument("--allow-llvm-rebuild", action="store_true")
+    parser.add_argument("--follow", action="store_true")
     parser.add_argument("command", nargs="?")
     parsed, extra = parser.parse_known_args(arguments)
     if extra:
@@ -993,10 +1252,18 @@ def main(arguments=None):
         llvm = parsed.llvm_prefix.expanduser().resolve()
     build = LocalBuild(repository, builds, artifacts, llvm)
     if parsed.worker:
-        if parsed.command or parsed.allow_llvm_rebuild or parsed.lock_fd is None or parsed.ready is None or parsed.go is None:
+        if parsed.command or parsed.allow_llvm_rebuild or parsed.lock_fd is None:
             print("invalid internal worker arguments", file=sys.stderr)
             return 2
         try:
+            if parsed.synced_revision is not None:
+                if parsed.ready is not None or parsed.go is not None:
+                    print("revision-bound worker handoff cannot include launch markers", file=sys.stderr)
+                    return 2
+                return build.worker(parsed.worker, parsed.lock_fd, None, None, parsed.synced_revision)
+            if parsed.ready is None or parsed.go is None:
+                print("initial worker requires launch handoff markers", file=sys.stderr)
+                return 2
             return build.worker(parsed.worker, parsed.lock_fd, parsed.ready, parsed.go)
         except BaseException as error:
             if RUN_PATTERN.fullmatch(parsed.worker):
@@ -1014,14 +1281,17 @@ def main(arguments=None):
                     pass
             print(f"Local build worker failed before pipeline state: {type(error).__name__}: {error}", file=sys.stderr)
             return 1
-    if parsed.lock_fd is not None or parsed.ready or parsed.go:
+    if parsed.lock_fd is not None or parsed.synced_revision is not None or parsed.ready or parsed.go:
         print("worker-only arguments are not accepted by the public command", file=sys.stderr)
         return 2
     command = parsed.command
+    if parsed.follow and command != "log":
+        print("--follow is valid only with the log command", file=sys.stderr)
+        return 2
     if command in ("help", "--help", "-h"):
         usage()
         return 0
-    if command in ("status", "log", "errors", "artifacts", "verify", "doctor"):
+    if command in ("status", "log", "errors", "artifacts", "verify", "doctor", "migrate-baseline"):
         if parsed.allow_llvm_rebuild:
             print("--allow-llvm-rebuild is valid only with the default build command", file=sys.stderr)
             return 2
@@ -1029,13 +1299,17 @@ def main(arguments=None):
             if command == "status":
                 return command_status(build)
             if command == "log":
-                return command_log(build)
+                return command_log(build, follow=parsed.follow)
             if command == "errors":
                 return command_log(build, errors=True)
             if command == "artifacts":
                 return command_artifacts(build)
             if command == "verify":
                 return command_verify(build)
+            if command == "migrate-baseline":
+                if parsed.follow:
+                    raise BuildFailure("--follow is valid only with log")
+                return command_migrate_baseline(build)
             return command_doctor(build)
         except BuildFailure as error:
             print(f"{command}: {error}", file=sys.stderr)
