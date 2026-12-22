@@ -9,6 +9,7 @@
 #include "PkgInspector.hpp"
 #include "PlaintextExtractionSelfTest.hpp"
 #include "SandboxPath.hpp"
+#include "../../../core/recompiler/player/TaskMemoryMetrics.hpp"
 #if defined(RXPROBE_TOOLCHAIN)
 #include "Toolchain.hpp"
 #endif
@@ -82,21 +83,39 @@ static std::atomic_bool plaintextSelfTestInProgress{false};
 
 static NSString* conversionResourceSample(NSURL* documents) {
     task_vm_info_data_t memory{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    mach_msg_type_number_t count = TASK_VM_INFO_REV3_COUNT;
     const kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&memory), &count);
     const std::uint64_t available = os_proc_available_memory();
     NSError* error = nil;
     NSDictionary* attributes = [NSFileManager.defaultManager attributesOfFileSystemForPath:documents.path error:&error];
-    const unsigned long long freeBytes = [attributes[NSFileSystemFreeSize] unsignedLongLongValue];
-    if (result == KERN_SUCCESS && count >= TASK_VM_INFO_COUNT)
-        return [NSString stringWithFormat:@"resources: current process physical footprint=%llu bytes; kernel peak process physical footprint=%llu bytes; system-reported available process memory=%llu bytes; free storage=%llu bytes",
-            static_cast<unsigned long long>(memory.phys_footprint), static_cast<unsigned long long>(memory.peak_phys_footprint),
-            static_cast<unsigned long long>(available), freeBytes];
-    if (result == KERN_SUCCESS)
-        return [NSString stringWithFormat:@"resources: process physical footprint unavailable (short task_vm_info result count %u of %u); system-reported available process memory=%llu bytes; free storage=%llu bytes",
-            count, static_cast<unsigned>(TASK_VM_INFO_COUNT), static_cast<unsigned long long>(available), freeBytes];
-    return [NSString stringWithFormat:@"resources: process footprint unavailable (Mach error %d); system-reported available process memory=%llu bytes; free storage=%llu bytes",
-        result, available, freeBytes];
+    NSNumber* freeStorageValue = attributes[NSFileSystemFreeSize];
+    const auto physicalFootprint = rx::player::TaskCurrentFootprintFromInfo(result == KERN_SUCCESS, static_cast<std::uint32_t>(count),
+        static_cast<std::uint32_t>(TASK_VM_INFO_REV1_COUNT), static_cast<std::uint64_t>(memory.phys_footprint));
+    const auto lifetimePeak = rx::player::TaskKernelFootprintPeakFromInfo(result == KERN_SUCCESS, static_cast<std::uint32_t>(count),
+        static_cast<std::uint32_t>(TASK_VM_INFO_REV3_COUNT), memory.ledger_phys_footprint_peak);
+    NSString* footprintText = nil;
+    NSString* peakText = nil;
+    if (result != KERN_SUCCESS) {
+        footprintText = [NSString stringWithFormat:@"current process physical footprint unavailable (Mach error %d)", result];
+        peakText = [NSString stringWithFormat:@"kernel lifetime process physical-footprint peak unavailable (Mach error %d)", result];
+    } else {
+        footprintText = physicalFootprint ?
+            [NSString stringWithFormat:@"current process physical footprint=%llu bytes", static_cast<unsigned long long>(*physicalFootprint)] :
+            [NSString stringWithFormat:@"current process physical footprint unavailable (task_vm_info result count %u; need at least %u)",
+                static_cast<unsigned>(count), static_cast<unsigned>(TASK_VM_INFO_REV1_COUNT)];
+        peakText = lifetimePeak ?
+            [NSString stringWithFormat:@"kernel lifetime process physical-footprint peak=%llu bytes", static_cast<unsigned long long>(*lifetimePeak)] :
+            (count < TASK_VM_INFO_REV3_COUNT ?
+                [NSString stringWithFormat:@"kernel lifetime process physical-footprint peak unavailable (task_vm_info result count %u; need at least %u)",
+                    static_cast<unsigned>(count), static_cast<unsigned>(TASK_VM_INFO_REV3_COUNT)] :
+                @"kernel lifetime process physical-footprint peak unavailable (invalid negative ledger value)");
+    }
+    NSString* storageText = freeStorageValue ?
+        [NSString stringWithFormat:@"free storage=%llu bytes", [freeStorageValue unsignedLongLongValue]] :
+        (error ? [NSString stringWithFormat:@"free storage unavailable (filesystem query error %ld)", static_cast<long>(error.code)] :
+            @"free storage unavailable (filesystem free-space value missing)");
+    return [NSString stringWithFormat:@"resources: %@; %@; system-reported available process memory=%llu bytes; %@",
+        footprintText, peakText, static_cast<unsigned long long>(available), storageText];
 }
 
 struct ConversionReportThrottle {

@@ -46,6 +46,7 @@ for shell_script in \
     "$script_dir/package-rx-probe-app.sh" \
     "$script_dir/package-unsigned-ipa.sh" \
     "$script_dir/probe/test-host.sh" \
+    "$script_dir/probe/preflight-objcxx.sh" \
     "$script_dir/preflight-rxprobe.sh" \
     "$script_dir/build-llvm-ios.sh" \
     "$script_dir/fetch-llvm-source.sh" \

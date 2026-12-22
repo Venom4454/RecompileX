@@ -311,11 +311,17 @@ RXPROBE_HOST_PREFLIGHT_STAMP="$stamp" \
 The preflight selects `xcrun --find clang++`, uses the macOS SDK for host
 tests, runs the host and sanitizer suites, generates a fresh base iOS Xcode
 project, and checks target-scoped Release settings for RxProbe and RxReference
-against `xcrun`'s selected iPhoneOS SDK. It does not compile iOS code. The
-source-bound stamp lets the full build skip only an identical duplicate host
-suite; the full toolchain project still gets its own generated-settings
-check, compilation, unsigned-app checks, app provenance, recovery archive,
-IPA/ZIP integrity verification and manifest creation. `build-llvm-ios.sh`
+against `xcrun`'s selected iPhoneOS SDK. It also runs
+`tools/ios/probe/preflight-objcxx.sh`: an AppleClang syntax-only compile of
+`Main.mm` with base, toolchain-only, and complete toolchain/conversion/player
+update definitions, plus `Player.mm`, targeting arm64 iOS 18.0. This catches
+Objective-C++ and SDK declaration errors in those conditional paths before
+LLVM preparation; it does not compile the C++ libraries, link targets, build
+the app bundle or validate IPA packaging. The source-bound stamp lets the full
+build skip only an identical duplicate host suite; the full toolchain project
+still gets its own generated-settings check, compilation, unsigned-app checks,
+app provenance, recovery archive, IPA/ZIP integrity verification and manifest
+creation. `build-llvm-ios.sh`
 reuses a prefix only when its pinned revision, script hash, Xcode version and
 deployment target key matches. The pinned LLVM source-fetch step remains
 necessary even on a prefix-cache hit because the RxProbe app compiles

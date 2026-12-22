@@ -4,6 +4,7 @@
 
 #include "DisplayMode.hpp"
 #include "LiveContainerTweaks.hpp"
+#include "TaskMemoryMetrics.hpp"
 
 #include <crt_externs.h>
 #include <dlfcn.h>
@@ -514,11 +515,14 @@ BOOL AttachWindow(UIWindow* window) {
     return total;
 }
 
-- (double)footprintMB {
+- (NSString*)footprintText {
     task_vm_info_data_t info{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return -1;
-    return static_cast<double>(info.phys_footprint) / (1024.0 * 1024.0);
+    mach_msg_type_number_t count = TASK_VM_INFO_REV1_COUNT;
+    const kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);
+    const auto footprint = rx::player::TaskCurrentFootprintFromInfo(result == KERN_SUCCESS, static_cast<std::uint32_t>(count),
+        static_cast<std::uint32_t>(TASK_VM_INFO_REV1_COUNT), static_cast<std::uint64_t>(info.phys_footprint));
+    if (!footprint) return @"unavailable";
+    return [NSString stringWithFormat:@"%.0f MB", static_cast<double>(*footprint) / (1024.0 * 1024.0)];
 }
 
 - (NSString*)heat {
@@ -546,8 +550,8 @@ BOOL AttachWindow(UIWindow* window) {
     self.lastFrames = frames;
     self.lastTime = now;
     const double available = static_cast<double>(os_proc_available_memory()) / (1024.0 * 1024.0);
-    self.label.text = [NSString stringWithFormat:@"  FPS %.0f   CPU %.0f%%  \n  Memory %.0f MB, %.0f MB free  \n  Heat %@   Battery %@  ",
-                       fps, [self cpuPercent], [self footprintMB], available, [self heat], [self battery]];
+    self.label.text = [NSString stringWithFormat:@"  FPS %.0f   CPU %.0f%%  \n  Memory %@, %.0f MB free  \n  Heat %@   Battery %@  ",
+                       fps, [self cpuPercent], [self footprintText], available, [self heat], [self battery]];
 }
 
 @end

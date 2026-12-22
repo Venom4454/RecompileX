@@ -88,6 +88,7 @@ if [ "$(uname -s)" = Darwin ]; then
         exit 1
     fi
     python3 "$script_dir/probe/preflight.py" --root "$repo_root" --build-dir "$build_dir" || exit 1
+    bash "$script_dir/probe/preflight-objcxx.sh" "$build_dir"
     settings_log="$build_dir/rxprobe-preflight-target-settings.log"
     if ! xcodebuild -project "$build_dir/RxProbe.xcodeproj" -scheme RxProbe -configuration Release \
         -sdk iphoneos -destination 'generic/platform=iOS' \
