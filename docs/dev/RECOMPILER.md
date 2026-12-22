@@ -6,16 +6,17 @@
 
 The user reports a PRAGMATA `eboot.bin` of about 220 MB. The latest physical
 iPhone run completed translation of a 224,287,088-byte relinked ELF: 328,655
-functions and 32,036,061 instructions translated in 52.8 seconds into
-5,902,705,266 bytes of C++ (about 26.3 times the relinked file size). Guest
-image output completed in 0.7 seconds. The largest generated function was
-56,690,713 bytes and the largest source unit 186,582,279 bytes. Native
-compilation started with 35 cache misses and up to three workers, then the app
-terminated before later job progress. Linking and gameplay were not reached.
-The persistent journal recovered the attempt, but no matching system crash
-report was available. The cause remains unknown; memory/storage exhaustion,
-Jetsam, a compiler fault, stack failure and other defects are hypotheses only.
-The reported PLT replacement messages do not justify title-specific changes.
+functions and 32,036,061 instructions translated in 56.6 seconds into
+5,902,707,992 bytes of C++ (about 26.3 times the relinked file size). The
+largest generated function was 56,690,713 bytes and the largest source unit
+67,108,432 bytes. Native compilation began with 35 cache misses and 0 cached
+objects. It completed 12 of 93 jobs; Part0064.cpp took 3,757.7 seconds and
+Part0000.cpp was active when the application terminated unexpectedly. Linking
+and gameplay were not reached. The persistent journal recovered the attempt,
+but no matching system crash report or terminal marker was available. The
+cause remains unknown; memory/storage exhaustion, Jetsam, a compiler fault,
+stack failure and other defects are hypotheses only. The reported PLT
+replacement messages do not justify title-specific changes.
 
 The large-file path now avoids two unnecessary allocations before translation.
 `ElfImage::Load` maps the ELF file read-only and serves file-backed load
@@ -32,11 +33,82 @@ does not retain every generated function string and every output-part buffer
 at once. The in-memory `TranslateSplit` API remains for existing callers, but
 the integrated iOS conversion calls `TranslateSplitToDirectory`. The second
 pass checks that function, instruction, unsupported-instruction and trap
-counts match the first pass. The split writer now supports deterministic
-byte-target partitioning while keeping each guest function whole. The iOS
-default target is 64 MiB; an indivisible function may exceed it. An explicit
-fixed `--parts` setting keeps its existing behavior. Translation does not yet
-resume from checkpoints.
+counts match the first pass. The iOS source target is now 8 MiB. Part weights
+also include 128 bytes per decoded instruction and 256 bytes per label, capped
+per function at the target. These are deterministic estimates and never split
+a guest function. For at least 4,096 functions, each part includes only runtime
+headers and hidden declarations at direct-call sites. This avoids
+duplicating a 328,655-function `Module.hpp` in every compiler input. Fixed
+`--parts` translation retains its existing output behavior.
+
+Compiler policy marks parts as exceptional at 8 MiB source, 2 MiB largest
+function, 49,152 instructions or 8,192 labels. Exceptional parts and image
+assembly run alone. First admission is serialized. After any successful first
+job, including an exclusive large-unit warm-up, current available process memory below 5 GiB permits one worker,
+5–7 GiB permits two, and at least 7 GiB permits up to the requested count,
+capped at three. These initial thresholds are not measured iPhone limits.
+Units with at least 8 MiB source, an 8 MiB function, 65,536 instructions or
+16,384 labels use `-O0` and non-inlined arithmetic helpers. Other parts retain
+`-O1`. The source-size criterion also covers a large generated dispatch table
+whose complexity is not function metadata.
+The compile arguments enter object-cache identity, so alternate objects cannot
+be mistaken for existing `-O1` cache entries.
+
+The cache now exposes one deterministic object-key encoder with tests for
+source, compiler and flag changes, and ignores the work-directory prefix.
+Verified cached objects are hard-linked into the active work tree where
+possible. After an iOS object and digest sidecar verify, its generated C++ is
+removed. Failed jobs retain source. A free-space check estimates each pending
+object at twice its source size and keeps a 1 GiB reserve before admission or
+link. It is an input-size heuristic, not an output-size or process-memory
+guarantee.
+
+`core/recompiler/tests/CompilerScalability.py` creates synthetic x86-64 code
+and measures compiler wall time, child peak RSS, object bytes and native
+execution of an independent arithmetic check. A 460,646-byte, 3,278-instruction
+branch fixture at `-O0` used 1.009 s, 172,589,056 compiler-child peak RSS bytes, a 795,328-byte
+object and 19.9 ms native execution. `-O1` used 0.703 s, 95,014,912 peak RSS bytes, a
+15,016-byte object and 1.21 ms. Compact `-O0` used 0.193 s, 86,659,072 peak RSS bytes,
+a 121,096-byte object and 22.9 ms. A dense 65,542-instruction function at
+9,207,710 source bytes used 454,590,464 compiler-child peak RSS bytes and 14.0 s at `-O1`, or
+443,916,288 bytes and 5.29 s with compact `-O0`. Its object grew from 262,704
+to 2,094,184 bytes. These host Clang 19 results motivate limiting compact mode
+to exceptional parts. They are not iPhone or pinned LLVM 18 measurements. A
+separate 58,009,399-byte generated single function (412,878 instructions)
+compiled for ARM64 with compact `-O0` in 37.987 s at compiler-child peak
+RSS 2,300,387,328 bytes and emitted a 13,555,176-byte object. It gives one
+large-function data point, not a PRAGMATA function estimate.
+Clang time-trace data is collected by the optional benchmark and reports
+frontend, optimizer and codegen aggregates. The embedded Clang API exposes no
+reliable pass-by-pass callback, so conversion diagnostics record observable
+boundaries and explicitly leave internal phase duration unavailable.
+
+On one deterministic 320-function, 131,840-instruction workload compiled for
+ARM64, 4, 8 and 16 MiB source targets used respectively 170,856,448,
+243,539,968 and 410,513,408 compiler-child peak RSS bytes, with 19.8, 16.6 and 17.5 s
+compile time. This supports the initial 8 MiB target for this fixture. It is
+not a universal optimum. A 4,096-function cross-part test confirmed repeatable
+output and native guest stack/return-address behavior at `-O1` and compact
+`-O0`.
+
+The portable compiler harness can be run on a Mac after the native `rx`
+executable is built. A quick cross-part/ARM64-object check is:
+
+```sh
+python3 core/recompiler/tests/CompilerScalability.py \
+  --rx "$HOME/RecompileX-Builds/host-<revision>/recompiler/rx" \
+  --cxx "$(xcrun --find clang++)" --kib 8 --functions 1 \
+  --budgets 8 --configs O1 --cross-unit --arm64-object
+```
+
+Use the full `--dense` matrix only when the Mac has adequate temporary storage;
+it deliberately generates large source and object workloads. The current
+workspace quick run used a one-function/3,278-instruction synthetic fixture,
+460,646 generated bytes, 0.426 seconds compile time and 94,502,912 bytes of
+compiler-child peak RSS at `-O1`; the ARM64 object was 13,680 bytes. The
+cross-unit guest stack/return-address and deterministic-output checks passed.
+This host Clang 19/Linux measurement is not a prediction for AppleClang or
+embedded LLVM 18 on iPhone.
 
 Measured on this Linux workspace with GCC 14.2 and an equivalent deterministic
 synthetic 16 MiB ELF, 64 KiB executable segment, 512 functions, 63,486 decoded
@@ -145,29 +217,29 @@ workspace.
 
 ### Native compiler admission, diagnostics and cache state
 
-`CompileAll` remains in-process Clang/assembler work; the change does not
-replace LLVM or alter the `-O1` target arguments. It records each cache miss's
-stable source/object basename, source size, worker bound, start and finish,
-elapsed time, output size and success. A compiler-internal phase is not
-exposed by the current API, so persisted diagnostics identify only an active
-compiler call, not an inferred frontend or optimizer phase. While compilation
-is active, a 15-second sampler records active job IDs and counts; RxProbe
-associates current process footprint, the kernel lifetime footprint peak,
-system-reported available process memory and free storage with those samples.
+`CompileAll` remains in-process Clang/assembler work and keeps the pinned LLVM
+version. It records cache miss source/object names and sizes, admission, job
+start/finish, duration, output size and success. The pinned API exposes no
+pass-by-pass callback. Observable boundaries include entering the Clang
+frontend/IR invocation, registering the optimizer pipeline callback and
+successful release of the compiler instance. These events do not measure
+individual optimizer or machine-code pass durations. A 15-second sampler
+records active job IDs and their latest boundary. RxProbe attaches current
+process footprint, kernel lifetime physical-footprint peak, reported available
+memory and free storage when those measurements succeed.
 Stage and per-job start events are persisted immediately through the bounded
 conversion journal.
 
-Workers are admitted dynamically. The selected count is an upper bound. A
-source unit at least 48 MiB is run alone. Otherwise current
-`os_proc_available_memory()` on iOS gates newly admitted workers at one worker
-per GiB of reported available memory, with at least one worker allowed to make
-progress. Active jobs are not killed when pressure changes; a waiting worker
-rechecks memory after a job completes. The GiB headroom is an initial
-heuristic, not a benchmarked per-worker requirement or guarantee against
-system termination. Hosts without a memory callback retain the requested
-upper bound. Large generated-source workloads (at least 1 GiB) also require a
-1 GiB free-storage floor when the volume query succeeds; this is a minimum,
-not an estimate of object/cache/link output.
+Workers are admitted dynamically. The requested count is capped at three.
+The first unit runs alone, and parallel admission starts after a successful
+ordinary unit. A source or function at the stated large-unit thresholds,
+high instruction/label count, and image assembly run alone. For other units,
+available memory below 5 GiB permits one worker, 5–7 GiB two, and at least
+7 GiB up to the requested count. This is an initial heuristic without iPhone
+calibration. Host tests without a memory callback exercise the policy with
+synthetic values. The free-space estimate counts twice pending source bytes
+plus a 1 GiB reserve for large workloads. It cannot predict LLVM allocator
+behavior, object compression, cache output or linker demand.
 
 New object-cache entries use a temporary ARM64 `MH_OBJECT` and a SHA-256
 sidecar. A hit requires a non-symlink regular object, a valid bounded Mach-O
