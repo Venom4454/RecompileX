@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ struct Result {
 };
 
 struct CompileEvent {
+    std::string phase;
     bool started = false;
     std::size_t index = 0;
     std::size_t total = 0;
@@ -47,7 +49,7 @@ struct CompileAdmissionDecision {
 };
 
 using CompileObserver = std::function<void(const CompileEvent&)>;
-using CompileAdmission = std::function<CompileAdmissionDecision(unsigned activeWorkers)>;
+using CompileAdmission = std::function<CompileAdmissionDecision(std::size_t next, std::span<const std::size_t> active)>;
 
 inline constexpr const char* HeaderRoot = "/recompilex/include";
 inline constexpr const char* GameTarget = "arm64-apple-ios18.0";
@@ -55,7 +57,7 @@ inline constexpr const char* GameTarget = "arm64-apple-ios18.0";
 std::string CompilerVersion();
 std::vector<VirtualFile> LoadHeaders(const std::filesystem::path& rxIncludeDirectory);
 std::vector<std::string> GameCompileArguments(const std::filesystem::path& source, const std::filesystem::path& object,
-                                              const std::filesystem::path& generatedDirectory);
+                                              const std::filesystem::path& generatedDirectory, bool compact = false);
 std::vector<std::string> GameAssembleArguments(const std::filesystem::path& source, const std::filesystem::path& object,
                                                const std::filesystem::path& includeDirectory);
 std::vector<std::string> GameLinkArguments(const std::vector<std::filesystem::path>& objects,

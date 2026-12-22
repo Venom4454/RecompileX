@@ -807,6 +807,7 @@ static bool ConversionStageTransition(std::string_view message) {
         try {
             RxConvert::ConvertOptions options;
             options.jobs = jobs;
+            options.releaseCachedSources = true;
             options.availableProcessMemory = [] { return std::optional<std::uint64_t>(static_cast<std::uint64_t>(os_proc_available_memory())); };
             NSURL* cacheRoot = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject
                 URLByAppendingPathComponent:@"ConvertCache" isDirectory:YES];
@@ -837,7 +838,8 @@ static bool ConversionStageTransition(std::string_view message) {
                                 }
                                 const auto now = std::chrono::steady_clock::now();
                                 const bool stage = ConversionStageTransition(safe);
-                                const bool compilerJob = safe.starts_with("compiler job started:") || safe.starts_with("compiler job finished:");
+                                const bool compilerJob = safe.starts_with("compiler job started:") || safe.starts_with("compiler job finished:") ||
+                                    safe.starts_with("exclusive compiler phase:");
                                 const bool compilerResource = safe.starts_with("compiler resource sample:");
                                 bool checkpoint = false;
                                 bool progress = false;
@@ -845,7 +847,7 @@ static bool ConversionStageTransition(std::string_view message) {
                                 bool updateUi = false;
                                 {
                                     std::lock_guard lock(throttle->mutex);
-                                    checkpoint = stage || compilerJob || now - throttle->lastCheckpoint >= std::chrono::seconds(5);
+                                    checkpoint = stage || compilerJob || compilerResource || now - throttle->lastCheckpoint >= std::chrono::seconds(5);
                                     progress = stage || compilerJob || now - throttle->lastProgress >= std::chrono::seconds(1);
                                     resourceSample = stage || compilerResource || now - throttle->lastResource >= std::chrono::seconds(15);
                                     updateUi = stage || now - throttle->lastUi >= std::chrono::milliseconds(750);

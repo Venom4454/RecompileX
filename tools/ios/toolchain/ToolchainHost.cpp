@@ -62,10 +62,17 @@ int Game(char** argv, int argc) {
     commands.push_back(RxToolchain::GameAssembleArguments(image / "Image.s", objects / "Image_s.o", image));
     const auto headers = RxToolchain::LoadHeaders(rxInclude / "rx");
     const auto compileStart = Clock::now();
+    std::atomic_uint frontend = 0, optimizer = 0, released = 0;
     const auto results = RxToolchain::CompileAll(commands, headers, jobs, nullptr, [&](std::size_t index, const RxToolchain::Result& result) {
         std::cerr << (result.success ? "compiled " : "FAILED ") << commands[index][commands[index].size() - 3] << " after "
                   << Seconds(compileStart) << " s\n" << result.diagnostics;
+    }, [&](const RxToolchain::CompileEvent& event) {
+        if (event.phase.starts_with("Clang frontend")) ++frontend;
+        if (event.phase.starts_with("LLVM optimizer")) ++optimizer;
+        if (event.phase.starts_with("object emitted")) ++released;
     });
+    std::cerr << "compiler boundaries frontend=" << frontend.load() << " optimizer=" << optimizer.load()
+              << " released=" << released.load() << '\n';
     const auto compileSeconds = Seconds(compileStart);
     std::size_t compiled = 0;
     for (const auto& result : results) compiled += result.success ? 1 : 0;

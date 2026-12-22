@@ -132,6 +132,7 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue(report["success"])
         self.assertEqual(report["compiled"], 4)
+        self.assertIn("compiler boundaries frontend=3 optimizer=3 released=3", result.stderr)
         self.assertEqual(sorted(path.name for path in objects.iterdir()), ["Image.o", "Image_s.o", "Module.o", "Part0000.o"])
         clang, clang_cpp, lld = tool("clang-18", "clang"), tool("clang++-18", "clang++"), tool("ld64.lld-18", "ld64.lld")
         if not (clang and clang_cpp and lld):

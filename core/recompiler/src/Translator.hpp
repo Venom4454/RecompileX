@@ -13,7 +13,14 @@
 
 namespace rx {
 
+struct PartComplexity {
+    std::size_t instructions = 0;
+    std::size_t labels = 0;
+    std::size_t largestFunction = 0;
+};
+
 struct TranslationReport {
+    std::map<std::string, PartComplexity> partComplexity;
     std::size_t functions = 0;
     std::size_t instructions = 0;
     std::size_t unsupportedInstructions = 0;

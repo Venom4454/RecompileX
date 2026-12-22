@@ -18,19 +18,27 @@ void Require(bool condition, const char* message) {
 int main() {
     using namespace RxConvert;
     constexpr std::size_t mebibyte = 1024u * 1024u;
-    Require(CompilerWorkerLimit(3, 0) == 3, "ordinary small units must retain requested concurrency");
-    Require(CompilerWorkerLimit(3, LargeUnitSingleWorkerBytes - 1) == 3, "the conservative boundary must be exact");
-    Require(CompilerWorkerLimit(3, LargeUnitSingleWorkerBytes) == 1, "large units must be serialized");
-    Require(CompilerWorkerLimit(0, 64u * mebibyte) == 1, "worker count must never be zero");
-    Require(CompilerWorkerLimit(3, 1u * mebibyte, 0) == 1, "zero available process memory must admit only the progress worker");
-    Require(CompilerWorkerLimit(3, 1u * mebibyte, MemoryHeadroomPerCompilerWorkerBytes) == 1,
-            "one GiB available process memory must admit one worker");
-    Require(CompilerWorkerLimit(3, 1u * mebibyte, 2ull * MemoryHeadroomPerCompilerWorkerBytes) == 2,
-            "available process memory must bound concurrent compiler workers");
-    Require(CompilerWorkerLimit(3, 1u * mebibyte, 8ull * MemoryHeadroomPerCompilerWorkerBytes) == 3,
-            "available process memory must not exceed the user-selected worker bound");
-    Require(CompilerWorkerLimit(3, LargeUnitSingleWorkerBytes, 8ull * MemoryHeadroomPerCompilerWorkerBytes) == 1,
-            "a large indivisible compilation unit must remain serialized under high reported memory");
+    Require(CompilerWorkerLimit(3, false, false, 8 * GiB) == 1, "cold admission must serialize");
+    Require(CompilerWorkerLimit(3, false, true, 7 * GiB) == 3,
+            "a completed exclusive warm-up must permit later ordinary units when headroom supports them");
+    Require(CompilerWorkerLimit(3, false, true, std::nullopt) == 1, "unknown headroom must serialize");
+    Require(CompilerWorkerLimit(3, false, true, 5 * GiB - 1) == 1, "pressure must reduce concurrency");
+    Require(CompilerWorkerLimit(3, false, true, 5 * GiB) == 2, "second worker threshold");
+    Require(CompilerWorkerLimit(3, false, true, 7 * GiB) == 3, "third worker threshold");
+    Require(CompilerWorkerLimit(99, false, true, 8 * GiB) == 3, "absolute cap");
+    Require(CompilerWorkerLimit(2, false, true, 8 * GiB) == 2, "user cap");
+    Require(CompilerWorkerLimit(0, false, true, 8 * GiB) == 1, "minimum one");
+    Require(CompilerWorkerLimit(3, true, true, 8 * GiB) == 1, "active or pending heavyweight must serialize");
+    Require(!CompilerLoad{8 * MiB - 1}.Exclusive() && CompilerLoad{8 * MiB}.Exclusive(), "source boundary");
+    Require(CompilerLoad{0, 49152}.Exclusive() && CompilerLoad{0, 0, 8192}.Exclusive(), "instruction and branch pressure");
+    Require(CompilerLoad{0, 0, 0, 2 * MiB}.Exclusive(), "large function must serialize");
+    Require(CompilerLoad{0, 0, 0, 0, true}.Exclusive(), "assembler must serialize");
+    Require(!CompilerLoad{8 * MiB - 1}.Compact() && CompilerLoad{8 * MiB}.Compact() &&
+                CompilerLoad{9 * MiB, 0, 0, 9 * MiB}.Compact(),
+            "large sources and outlier functions select compact codegen");
+    Require(CompilerStorageReady(GiB + 2 * MiB, MiB), "exact storage reserve");
+    Require(!CompilerStorageReady(GiB + 2 * MiB - 1, MiB), "active job reservation");
+    Require(!CompilerStorageReady(UINT64_MAX, UINT64_MAX), "storage overflow");
     Require(LargeCompilationHasStorageHeadroom(512u * mebibyte, true, 0),
             "small generated workloads must not be blocked by the large-workload reserve");
     Require(LargeCompilationHasStorageHeadroom(LargeSourceBytes, false, 0),
@@ -53,9 +61,11 @@ int main() {
     Require(!activity.Start(32) && !activity.Finish(0), "invalid or duplicate compiler activity events were accepted");
     CompileActivityTracker active(2);
     Require(active.Start(1), "active compiler job did not start");
+    Require(active.Phase(1, "IR") && !active.Phase(0, "IR"), "phase must belong to an active job");
     const auto activeSnapshot = active.Snapshot();
     Require(activeSnapshot.active == 1 && activeSnapshot.activeIndices.size() == 1 && activeSnapshot.activeIndices.front() == 1,
             "resource samples must retain bounded active job identities");
+    Require(activeSnapshot.phases.size() == 1 && activeSnapshot.phases[0] == "IR", "phase snapshot mismatch");
     Require(active.Finish(1), "active compiler job did not finish");
-    std::cout << "compilation policy and activity tests: 18 passed\n";
+    std::cout << "compilation policy and activity tests: 29 passed\n";
 }

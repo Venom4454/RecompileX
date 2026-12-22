@@ -53,7 +53,7 @@ void InterruptedPublicationRecovery() {
     {
         auto journal = RxConvert::ConversionJournal::Create(root, "interrupted", "input=synthetic.elf");
         directoryName = journal->DirectoryName();
-        Require(journal->Checkpoint("stage=stable checkpoint before publication", "sample=stable"), "stable checkpoint failed");
+        Require(journal->Checkpoint("exclusive compiler phase: Part0001.cpp LLVM optimizer pipeline setup", "sample=stable"), "stable checkpoint failed");
     }
     {
         std::ofstream interrupted(root / directoryName / "checkpoint.tmp-crash", std::ios::binary);
@@ -61,7 +61,7 @@ void InterruptedPublicationRecovery() {
     }
     const auto recovered = RxConvert::ConversionJournal::RecoverLatest(root);
     Require(recovered && recovered->state == "interrupted", "missing terminal marker was not classified as interrupted");
-    Require(recovered->report.find("stable checkpoint before publication") != std::string::npos,
+    Require(recovered->report.find("Part0001.cpp LLVM optimizer pipeline setup") != std::string::npos,
             "interrupted temporary publication replaced the prior checkpoint");
     Require(recovered->report.find("unpublished partial checkpoint") == std::string::npos,
             "recovery followed or included an unpublished temporary record");

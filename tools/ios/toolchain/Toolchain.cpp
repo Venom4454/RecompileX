@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -82,10 +83,12 @@ std::vector<VirtualFile> LoadHeaders(const std::filesystem::path& rxIncludeDirec
 }
 
 std::vector<std::string> GameCompileArguments(const std::filesystem::path& source, const std::filesystem::path& object,
-                                              const std::filesystem::path& generatedDirectory) {
-    return {"clang++", std::string("--target=") + GameTarget, "-std=c++20", "-w", "-O1", "-ffp-contract=off", "-fPIC",
+                                              const std::filesystem::path& generatedDirectory, bool compact) {
+    std::vector<std::string> arguments{"clang++", std::string("--target=") + GameTarget, "-std=c++20", "-w", compact ? "-O0" : "-O1", "-ffp-contract=off", "-fPIC",
             "-mcpu=apple-a12", "-nostdinc", "-nostdinc++", "-DRX_FREESTANDING", "-I", HeaderRoot, "-I", generatedDirectory.string(),
             "-c", source.string(), "-o", object.string()};
+    if (compact) arguments.insert(arguments.begin() + 1, "-DRX_COMPACT_ARITHMETIC");
+    return arguments;
 }
 
 std::vector<std::string> GameAssembleArguments(const std::filesystem::path& source, const std::filesystem::path& object,
@@ -102,7 +105,8 @@ std::vector<std::string> GameLinkArguments(const std::vector<std::filesystem::pa
     return arguments;
 }
 
-Result Compile(const std::vector<std::string>& arguments, const std::vector<VirtualFile>& files) {
+static Result CompileObserved(const std::vector<std::string>& arguments, const std::vector<VirtualFile>& files,
+                              const std::function<void(const char*)>& phase) {
     const auto argv = Pointers(arguments);
     InitializeTargets();
     Result result;
@@ -112,7 +116,7 @@ Result Compile(const std::vector<std::string>& arguments, const std::vector<Virt
                                          new clang::TextDiagnosticPrinter(stream, options.get()));
     auto memory = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
     for (const auto& file : files)
-        if (!memory->addFile(file.path, 0, llvm::MemoryBuffer::getMemBufferCopy(file.contents, file.path)))
+        if (!memory->addFile(file.path, 0, llvm::MemoryBuffer::getMemBuffer(file.contents, file.path)))
             throw std::invalid_argument("conflicting virtual file " + file.path);
     auto overlay = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
     overlay->pushOverlay(memory);
@@ -126,6 +130,7 @@ Result Compile(const std::vector<std::string>& arguments, const std::vector<Virt
         if (tool == "clang::as" && mode == "-cc1as") {
             stream.flush();
             std::lock_guard lock(assemblerLock);
+            if (phase) phase("assembler");
             if (cc1as_main(llvm::ArrayRef(frontend).drop_front(), argv.front(), nullptr) == 0) return true;
             stream << "error: the assembler failed; its messages went to standard error\n";
             return false;
@@ -140,7 +145,18 @@ Result Compile(const std::vector<std::string>& arguments, const std::vector<Virt
             return false;
         instance->createDiagnostics(new clang::TextDiagnosticPrinter(stream, &instance->getDiagnosticOpts()), true);
         instance->createFileManager(overlay);
-        return clang::ExecuteCompilerInvocation(instance.get());
+        const bool emittingObject = instance->getFrontendOpts().ProgramAction == clang::frontend::EmitObj;
+        if (phase && !emittingObject) phase("Clang auxiliary frontend");
+        if (phase && emittingObject) {
+            phase("Clang frontend and IR generation");
+            instance->getCodeGenOpts().PassBuilderCallbacks.emplace_back([phase](llvm::PassBuilder&) {
+                phase("LLVM optimizer pipeline setup, exact machine-code start unavailable");
+            });
+        }
+        const bool success = clang::ExecuteCompilerInvocation(instance.get());
+        instance.reset();
+        if (phase && emittingObject && success) phase("object emitted, compiler instance released");
+        return success;
     };
     result.success = !compilation->getJobs().empty();
     for (const auto& job : compilation->getJobs()) {
@@ -155,6 +171,10 @@ Result Compile(const std::vector<std::string>& arguments, const std::vector<Virt
     return result;
 }
 
+Result Compile(const std::vector<std::string>& arguments, const std::vector<VirtualFile>& files) {
+    return CompileObserved(arguments, files, {});
+}
+
 std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& commands, const std::vector<VirtualFile>& files, unsigned jobs,
                                const std::atomic_bool* cancelled, const std::function<void(std::size_t, const Result&)>& finished,
                                const CompileObserver& observer, const CompileAdmission& admission) {
@@ -164,19 +184,10 @@ std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& comm
     std::mutex scheduleLock;
     std::condition_variable scheduleReady;
     std::size_t next = 0;
-    unsigned activeWorkers = 0;
+    std::vector<std::size_t> active;
+    std::exception_ptr admissionFailure;
     const auto count = std::max(1u, std::min<unsigned>(jobs, static_cast<unsigned>(commands.size())));
-    const auto decide = [&](unsigned active) {
-        CompileAdmissionDecision decision{count, 0, false};
-        if (!admission) return decision;
-        try {
-            decision = admission(active);
-        } catch (...) {
-            decision.workerLimit = 1;
-        }
-        decision.workerLimit = std::clamp(decision.workerLimit, 1u, count);
-        return decision;
-    };
+    active.reserve(count);
     const auto emit = [&](const CompileEvent& event) {
         if (!observer) return;
         try {
@@ -193,10 +204,19 @@ std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& comm
                 std::unique_lock lock(scheduleLock);
                 for (;;) {
                     if (failed.load() || (cancelled && cancelled->load()) || next >= commands.size()) return;
-                    decision = decide(activeWorkers);
-                    if (activeWorkers < decision.workerLimit) {
+                    try {
+                        decision = admission ? admission(next, active) : CompileAdmissionDecision{count, 0, false};
+                    } catch (...) {
+                        admissionFailure = std::current_exception();
+                        failed = true;
+                        scheduleReady.notify_all();
+                        return;
+                    }
+                    decision.workerLimit = std::clamp(decision.workerLimit, 1u, count);
+                    if (active.size() < decision.workerLimit) {
                         index = next++;
-                        currentWorkers = ++activeWorkers;
+                        active.push_back(index);
+                        currentWorkers = static_cast<unsigned>(active.size());
                         break;
                     }
                     scheduleReady.wait(lock);
@@ -229,7 +249,15 @@ std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& comm
             emit(start);
             Result result;
             try {
-                result = Compile(command, files);
+                result = CompileObserved(command, files, [&](const char* phase) {
+                    if (!observer) return;
+                    CompileEvent update;
+                    update.index = index;
+                    update.phase = phase;
+                    update.sourceName = start.sourceName;
+                    update.elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count();
+                    emit(update);
+                });
             } catch (const std::exception& error) {
                 result.diagnostics = std::string("error: ") + error.what() + '\n';
             } catch (...) {
@@ -237,16 +265,10 @@ std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& comm
             }
             if (!result.success) failed = true;
             const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count();
-            unsigned remainingWorkers = 0;
-            {
-                std::lock_guard lock(scheduleLock);
-                remainingWorkers = --activeWorkers;
-            }
             CompileEvent completion;
             completion.index = index;
             completion.total = commands.size();
             completion.workerLimit = decision.workerLimit;
-            completion.activeWorkers = remainingWorkers;
             completion.availableMemoryBytes = decision.availableMemoryBytes;
             completion.availableMemoryKnown = decision.availableMemoryKnown;
             completion.sourceName = start.sourceName;
@@ -261,24 +283,32 @@ std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& comm
                 completion.objectBytes = static_cast<std::uint64_t>(objectLength);
                 completion.objectBytesKnown = true;
             }
-            emit(completion);
-            scheduleReady.notify_all();
-            std::lock_guard lock(reportLock);
-            results[index] = std::move(result);
-            if (finished) {
-                try {
-                    finished(index, results[index]);
-                } catch (const std::exception& error) {
-                    results[index].diagnostics += std::string("warning: compiler completion callback failed: ") + error.what() + '\n';
-                } catch (...) {
-                    results[index].diagnostics += "warning: compiler completion callback failed\n";
+            {
+                std::lock_guard lock(reportLock);
+                results[index] = std::move(result);
+                if (finished) {
+                    try {
+                        finished(index, results[index]);
+                    } catch (const std::exception& error) {
+                        results[index].diagnostics += std::string("warning: compiler completion callback failed: ") + error.what() + '\n';
+                    } catch (...) {
+                        results[index].diagnostics += "warning: compiler completion callback failed\n";
+                    }
                 }
             }
+            {
+                std::lock_guard lock(scheduleLock);
+                std::erase(active, index);
+                completion.activeWorkers = static_cast<unsigned>(active.size());
+            }
+            emit(completion);
+            scheduleReady.notify_all();
         }
     };
     std::vector<llvm::thread> threads;
     for (unsigned index = 0; index < count; ++index) threads.emplace_back(std::optional<unsigned>(ThreadStackBytes), work);
     for (auto& thread : threads) thread.join();
+    if (admissionFailure) std::rethrow_exception(admissionFailure);
     return results;
 }
 

@@ -35,5 +35,10 @@ int main() {
             "complete functions should move when they exceed remaining target room");
     Require(!rx::StartTranslationPart(40u * mebibyte, 30u * mebibyte, 64u * mebibyte, 3, 4),
             "last unit must accept all remaining complete functions");
-    std::cout << "translation partition tests: 9 passed\n";
+    Require(rx::FunctionBudget(60, 2, 0, 1024) == 256, "dense instructions lost their charge");
+    Require(rx::FunctionBudget(400, 2, 2, 1024) == 912, "control flow must count toward the unit budget");
+    Require(rx::FunctionBudget(60, std::numeric_limits<std::size_t>::max(), 0, 1024) == 1024, "instruction budget must saturate");
+    Require(rx::FunctionBudget(60, 1, std::numeric_limits<std::size_t>::max(), 1024) == 1024, "label budget must saturate");
+    Require(rx::FunctionBudget(60, 1, std::numeric_limits<std::size_t>::max(), 0) == 60, "fixed-count mode must keep byte weights");
+    std::cout << "translation partition tests: 14 passed\n";
 }

@@ -1,10 +1,19 @@
 #ifndef CORE_RECOMPILER_SRC_TRANSLATIONPARTITION_HPP
 #define CORE_RECOMPILER_SRC_TRANSLATIONPARTITION_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <span>
 
 namespace rx {
+
+constexpr std::size_t FunctionBudget(std::size_t bytes, std::size_t instructions, std::size_t labels, std::size_t budget) {
+    if (!budget) return bytes;
+    if (bytes >= budget || instructions > budget / 128) return budget;
+    const auto base = std::max(bytes, instructions * 128);
+    if (labels > (budget - base) / 256) return budget;
+    return base + labels * 256;
+}
 
 constexpr std::size_t TranslationPartCount(std::span<const std::size_t> functionSizes, std::size_t targetBytes,
                                            std::size_t fallbackParts) {

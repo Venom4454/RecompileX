@@ -50,6 +50,12 @@ int main(int argc, char** argv) {
     const std::filesystem::path root = argv[1];
     std::filesystem::remove_all(root);
     std::filesystem::create_directory(root);
+    const auto identity = RxConvert::ObjectKeyMaterial("headers", "source", {"-O1", "/one/part.cpp"}, "/one");
+    Require(identity == "headers\nsource\n-O1\n@/part.cpp\n", "cache encoding changed");
+    Require(identity == RxConvert::ObjectKeyMaterial("headers", "source", {"-O1", "/two/part.cpp"}, "/two"), "work directory invalidated cache");
+    Require(identity != RxConvert::ObjectKeyMaterial("headers", "source", {"-O0", "/one/part.cpp"}, "/one"), "optimization flag ignored");
+    Require(identity != RxConvert::ObjectKeyMaterial("headers", "changed", {"-O1", "/one/part.cpp"}, "/one"), "source digest ignored");
+    Require(identity != RxConvert::ObjectKeyMaterial("different", "source", {"-O1", "/one/part.cpp"}, "/one"), "compiler/header identity ignored");
     const auto source = root / "compiled.o";
     std::vector<unsigned char> bytes(41);
     Put32(bytes, 0, 0xfeedfacfu);
@@ -76,6 +82,11 @@ int main(int argc, char** argv) {
     Write(checksum, std::vector<unsigned char>{'b', 'a', 'd', '\n'});
     Require(!RxConvert::CachedObjectMatches(object, checksum, digest), "mismatched digest metadata was accepted");
     Require(RxConvert::PublishCachedObject(source, object, checksum, digest), "cache did not recover from mismatched digest metadata");
+    std::ofstream(checksum, std::ios::app) << "incomplete replacement\n";
+    Require(!RxConvert::CachedObjectMatches(object, checksum, digest), "trailing digest data accepted");
+    std::filesystem::remove(checksum);
+    Require(!RxConvert::CachedObjectMatches(object, checksum, digest), "object-only interruption accepted");
+    Require(RxConvert::PublishCachedObject(source, object, checksum, digest), "interrupted entry repair failed");
     const auto invalid = root / "invalid.o";
     Write(invalid, std::vector<unsigned char>{0, 1, 2});
     Require(!RxConvert::PublishCachedObject(invalid, object, checksum, digest), "non-Mach-O object was published");
@@ -84,5 +95,5 @@ int main(int argc, char** argv) {
     Require(!RxConvert::CachedObjectMatches(orphan, root / "interrupted.sha256", digest),
             "orphaned interrupted object was treated as a completed cache hit");
     std::filesystem::remove_all(root);
-    std::cout << "compilation cache tests: 8 passed\n";
+    std::cout << "compilation cache tests: 18 passed\n";
 }

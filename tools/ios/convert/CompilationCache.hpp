@@ -8,11 +8,26 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace RxConvert {
 
 using ObjectDigest = std::function<std::string(const std::filesystem::path&)>;
+
+inline std::string ObjectKeyMaterial(const std::string& common, const std::string& sourceDigest,
+                                     const std::vector<std::string>& arguments, const std::filesystem::path& root) {
+    const auto prefix = root.string();
+    if (prefix.empty()) throw std::invalid_argument("empty compiler work path");
+    auto material = common + "\n" + sourceDigest + "\n";
+    for (auto argument : arguments) {
+        for (auto at = argument.find(prefix); at != std::string::npos; at = argument.find(prefix, at + 1))
+            argument.replace(at, prefix.size(), "@");
+        material += argument + "\n";
+    }
+    return material;
+}
 
 inline bool CachedObjectMatches(const std::filesystem::path& object, const std::filesystem::path& digestPath,
                                 const ObjectDigest& digest) {
@@ -26,7 +41,7 @@ inline bool CachedObjectMatches(const std::filesystem::path& object, const std::
     if (error || digestBytes == 0 || digestBytes > 128) return false;
     std::ifstream input(digestPath, std::ios::binary);
     std::string expected;
-    if (!input || !std::getline(input, expected) || expected.empty() || expected.size() > 96) return false;
+    if (!input || !std::getline(input, expected) || expected.empty() || expected.size() > 96 || input.peek() != std::char_traits<char>::eof()) return false;
     try {
         return digest(object) == expected;
     } catch (const std::exception&) {
@@ -43,7 +58,13 @@ inline bool PublishCachedObject(const std::filesystem::path& source, const std::
     const auto digestPart = digestPath.string() + ".part-" + nonce;
     std::error_code error;
     if (!IsArm64MachObject(source)) return false;
-    if (!std::filesystem::copy_file(source, objectPart, std::filesystem::copy_options::none, error) || error) return false;
+    if (!std::filesystem::copy_file(source, objectPart, std::filesystem::copy_options::none, error) || error) {
+        if (error != std::errc::file_exists) {
+            std::error_code ignored;
+            std::filesystem::remove(objectPart, ignored);
+        }
+        return false;
+    }
     const auto removeParts = [&] {
         std::error_code ignored;
         std::filesystem::remove(objectPart, ignored);
@@ -71,7 +92,7 @@ inline bool PublishCachedObject(const std::filesystem::path& source, const std::
     {
         std::ofstream output(digestPart, std::ios::binary | std::ios::out);
         output << value << '\n';
-        output.flush();
+        output.close();
         if (!output) {
             removeParts();
             return false;

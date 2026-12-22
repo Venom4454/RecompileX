@@ -14,11 +14,12 @@
 
 namespace RxConvert {
 
-inline constexpr std::size_t TranslationUnitTargetBytes = 64u * 1024u * 1024u;
+inline constexpr std::size_t TranslationUnitTargetBytes = 8u * 1024u * 1024u;
 
 struct ConvertOptions {
     unsigned jobs = 2;
     std::size_t parts = 0;
+    bool releaseCachedSources = false;
     std::string executableName = "RxPlayer";
     std::filesystem::path playerUpdate;
     std::filesystem::path cache;

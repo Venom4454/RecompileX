@@ -31,8 +31,14 @@ template <typename T>
     flags.pf = EvenParity(result);
 }
 
+#if defined(RX_COMPACT_ARITHMETIC)
+#define RX_ARITHMETIC_ATTRIBUTE [[gnu::noinline, gnu::visibility("hidden")]]
+#else
+#define RX_ARITHMETIC_ATTRIBUTE [[gnu::always_inline]]
+#endif
+
 template <typename T>
-[[gnu::always_inline]] inline T Add(Flags& flags, T left, T right) {
+RX_ARITHMETIC_ATTRIBUTE inline T Add(Flags& flags, T left, T right) {
     const T result = static_cast<T>(left + right);
     flags.cf = result < left;
     flags.of = Msb(static_cast<T>((left ^ result) & (right ^ result)));
@@ -42,7 +48,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Adc(Flags& flags, T left, T right) {
+RX_ARITHMETIC_ATTRIBUTE inline T Adc(Flags& flags, T left, T right) {
     const bool carry = flags.cf;
     const T partial = static_cast<T>(left + right);
     const T result = static_cast<T>(partial + (carry ? 1 : 0));
@@ -54,7 +60,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Sub(Flags& flags, T left, T right) {
+RX_ARITHMETIC_ATTRIBUTE inline T Sub(Flags& flags, T left, T right) {
     const T result = static_cast<T>(left - right);
     flags.cf = left < right;
     flags.of = Msb(static_cast<T>((left ^ right) & (left ^ result)));
@@ -64,7 +70,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Sbb(Flags& flags, T left, T right) {
+RX_ARITHMETIC_ATTRIBUTE inline T Sbb(Flags& flags, T left, T right) {
     const bool borrow = flags.cf;
     const T result = static_cast<T>(left - right - (borrow ? 1 : 0));
     flags.cf = borrow ? left <= right : left < right;
@@ -75,7 +81,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Logic(Flags& flags, T result) {
+RX_ARITHMETIC_ATTRIBUTE inline T Logic(Flags& flags, T result) {
     flags.cf = false;
     flags.of = false;
     flags.af = false;
@@ -84,7 +90,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Inc(Flags& flags, T value) {
+RX_ARITHMETIC_ATTRIBUTE inline T Inc(Flags& flags, T value) {
     const T result = static_cast<T>(value + 1);
     flags.of = result == (T{1} << (Bits<T> - 1));
     flags.af = (result & 0xF) == 0;
@@ -93,7 +99,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Dec(Flags& flags, T value) {
+RX_ARITHMETIC_ATTRIBUTE inline T Dec(Flags& flags, T value) {
     const T result = static_cast<T>(value - 1);
     flags.of = value == (T{1} << (Bits<T> - 1));
     flags.af = (value & 0xF) == 0;
@@ -102,7 +108,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Neg(Flags& flags, T value) {
+RX_ARITHMETIC_ATTRIBUTE inline T Neg(Flags& flags, T value) {
     const T result = static_cast<T>(T{0} - value);
     flags.cf = value != 0;
     flags.of = value == (T{1} << (Bits<T> - 1));
@@ -112,12 +118,12 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline unsigned ShiftCount(std::uint8_t count) {
+RX_ARITHMETIC_ATTRIBUTE inline unsigned ShiftCount(std::uint8_t count) {
     return count & (Bits<T> == 64 ? 63u : 31u);
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Shl(Flags& flags, T value, std::uint8_t rawCount) {
+RX_ARITHMETIC_ATTRIBUTE inline T Shl(Flags& flags, T value, std::uint8_t rawCount) {
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;
     const T result = count >= Bits<T> ? T{0} : static_cast<T>(value << count);
@@ -129,7 +135,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T ShiftLeftDouble(Flags& flags, T value, T fill, std::uint8_t rawCount) {
+RX_ARITHMETIC_ATTRIBUTE inline T ShiftLeftDouble(Flags& flags, T value, T fill, std::uint8_t rawCount) {
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;
     using Wide = std::conditional_t<(sizeof(T) < 8), std::uint64_t, unsigned __int128>;
@@ -143,7 +149,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T ShiftRightDouble(Flags& flags, T value, T fill, std::uint8_t rawCount) {
+RX_ARITHMETIC_ATTRIBUTE inline T ShiftRightDouble(Flags& flags, T value, T fill, std::uint8_t rawCount) {
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;
     using Wide = std::conditional_t<(sizeof(T) < 8), std::uint64_t, unsigned __int128>;
@@ -157,7 +163,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Shr(Flags& flags, T value, std::uint8_t rawCount) {
+RX_ARITHMETIC_ATTRIBUTE inline T Shr(Flags& flags, T value, std::uint8_t rawCount) {
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;
     const T result = count >= Bits<T> ? T{0} : static_cast<T>(value >> count);
@@ -169,7 +175,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Sar(Flags& flags, T value, std::uint8_t rawCount) {
+RX_ARITHMETIC_ATTRIBUTE inline T Sar(Flags& flags, T value, std::uint8_t rawCount) {
     using Signed = std::make_signed_t<T>;
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;
@@ -183,7 +189,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Rol(Flags& flags, T value, std::uint8_t rawCount) {
+RX_ARITHMETIC_ATTRIBUTE inline T Rol(Flags& flags, T value, std::uint8_t rawCount) {
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;
     const unsigned rotate = count % Bits<T>;
@@ -194,7 +200,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Ror(Flags& flags, T value, std::uint8_t rawCount) {
+RX_ARITHMETIC_ATTRIBUTE inline T Ror(Flags& flags, T value, std::uint8_t rawCount) {
     const unsigned count = ShiftCount<T>(rawCount);
     if (count == 0) return value;
     const unsigned rotate = count % Bits<T>;
@@ -205,7 +211,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T ImulTruncate(Flags& flags, T left, T right) {
+RX_ARITHMETIC_ATTRIBUTE inline T ImulTruncate(Flags& flags, T left, T right) {
     using Signed = std::make_signed_t<T>;
     if constexpr (Bits<T> == 64) {
         const __int128 full = static_cast<__int128>(static_cast<Signed>(left)) * static_cast<Signed>(right);
@@ -229,7 +235,7 @@ struct WideResult {
 };
 
 template <typename T>
-[[gnu::always_inline]] inline WideResult<T> Mul(Flags& flags, T left, T right) {
+RX_ARITHMETIC_ATTRIBUTE inline WideResult<T> Mul(Flags& flags, T left, T right) {
     if constexpr (Bits<T> == 64) {
         const unsigned __int128 full = static_cast<unsigned __int128>(left) * right;
         const WideResult<T> result{static_cast<T>(full), static_cast<T>(full >> 64)};
@@ -246,7 +252,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline WideResult<T> Imul(Flags& flags, T left, T right) {
+RX_ARITHMETIC_ATTRIBUTE inline WideResult<T> Imul(Flags& flags, T left, T right) {
     using Signed = std::make_signed_t<T>;
     if constexpr (Bits<T> == 64) {
         const __int128 full = static_cast<__int128>(static_cast<Signed>(left)) * static_cast<Signed>(right);
@@ -264,7 +270,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline WideResult<T> Div(GuestContext* context, std::uint64_t address, T high, T low, T divisor) {
+RX_ARITHMETIC_ATTRIBUTE inline WideResult<T> Div(GuestContext* context, std::uint64_t address, T high, T low, T divisor) {
     if (divisor == 0) DivideError(context, address);
     if constexpr (Bits<T> == 64) {
         const unsigned __int128 dividend = (static_cast<unsigned __int128>(high) << 64) | low;
@@ -280,7 +286,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline WideResult<T> Idiv(GuestContext* context, std::uint64_t address, T high, T low, T divisor) {
+RX_ARITHMETIC_ATTRIBUTE inline WideResult<T> Idiv(GuestContext* context, std::uint64_t address, T high, T low, T divisor) {
     using Signed = std::make_signed_t<T>;
     if (divisor == 0) DivideError(context, address);
     if constexpr (Bits<T> == 64) {
@@ -301,7 +307,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T BitExtract(T source, unsigned start, unsigned length) {
+RX_ARITHMETIC_ATTRIBUTE inline T BitExtract(T source, unsigned start, unsigned length) {
     constexpr unsigned bits = sizeof(T) * 8;
     if (start >= bits) return 0;
     const T shifted = static_cast<T>(source >> start);
@@ -310,14 +316,14 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T ZeroHighBits(T source, unsigned index) {
+RX_ARITHMETIC_ATTRIBUTE inline T ZeroHighBits(T source, unsigned index) {
     constexpr unsigned bits = sizeof(T) * 8;
     if (index >= bits) return source;
     return static_cast<T>(source & ((T{1} << index) - 1));
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Deposit(T source, T mask) {
+RX_ARITHMETIC_ATTRIBUTE inline T Deposit(T source, T mask) {
     T result = 0;
     for (T bit = 1; mask != 0; bit = static_cast<T>(bit << 1)) {
         const T lowest = static_cast<T>(mask & (0 - mask));
@@ -328,7 +334,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T Extract(T source, T mask) {
+RX_ARITHMETIC_ATTRIBUTE inline T Extract(T source, T mask) {
     T result = 0;
     for (T bit = 1; mask != 0; bit = static_cast<T>(bit << 1)) {
         const T lowest = static_cast<T>(mask & (0 - mask));
@@ -339,7 +345,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline T RotateRight(T value, unsigned count) {
+RX_ARITHMETIC_ATTRIBUTE inline T RotateRight(T value, unsigned count) {
     constexpr unsigned bits = sizeof(T) * 8;
     count &= bits - 1;
     if (count == 0) return value;
@@ -347,7 +353,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline void RepeatMove(std::uint64_t& destination, std::uint64_t& source, std::uint64_t& count) {
+RX_ARITHMETIC_ATTRIBUTE inline void RepeatMove(std::uint64_t& destination, std::uint64_t& source, std::uint64_t& count) {
     const std::uint64_t bytes = count * sizeof(T);
     if (count != 0 && (destination <= source || destination >= source + bytes)) {
         std::memmove(reinterpret_cast<void*>(destination), reinterpret_cast<const void*>(source), bytes);
@@ -365,7 +371,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline void RepeatStore(std::uint64_t& destination, std::uint64_t& count, T value) {
+RX_ARITHMETIC_ATTRIBUTE inline void RepeatStore(std::uint64_t& destination, std::uint64_t& count, T value) {
     if constexpr (sizeof(T) == 1) {
         std::memset(reinterpret_cast<void*>(destination), value, count);
         destination += count;
@@ -380,7 +386,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline void RepeatCompare(Flags& flags, std::uint64_t& destination, std::uint64_t& source, std::uint64_t& count, bool whileEqual) {
+RX_ARITHMETIC_ATTRIBUTE inline void RepeatCompare(Flags& flags, std::uint64_t& destination, std::uint64_t& source, std::uint64_t& count, bool whileEqual) {
     while (count != 0) {
         Sub<T>(flags, Load<T>(source), Load<T>(destination));
         destination += sizeof(T);
@@ -391,7 +397,7 @@ template <typename T>
 }
 
 template <typename T>
-[[gnu::always_inline]] inline void RepeatScan(Flags& flags, std::uint64_t& destination, std::uint64_t& count, T value, bool whileEqual) {
+RX_ARITHMETIC_ATTRIBUTE inline void RepeatScan(Flags& flags, std::uint64_t& destination, std::uint64_t& count, T value, bool whileEqual) {
     while (count != 0) {
         Sub<T>(flags, value, Load<T>(destination));
         destination += sizeof(T);
@@ -401,5 +407,7 @@ template <typename T>
 }
 
 }
+
+#undef RX_ARITHMETIC_ATTRIBUTE
 
 #endif

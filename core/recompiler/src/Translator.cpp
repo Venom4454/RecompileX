@@ -137,7 +137,12 @@ public:
                     const JumpImports& jumps, std::ostream& output, const TranslationProgress* progress = nullptr)
         : image_(image), starts_(starts), function_(function), report_(report), jumps_(jumps), out_(output), progress_(progress) {}
 
-    void Emit(const char* linkage = "static ") {
+    std::size_t Labels() const {
+        return indirectJump_ ? instructionCount_ : labels_.size();
+    }
+
+    void Emit(const char* linkage = "static ", bool localDeclarations = false) {
+        localDeclarations_ = localDeclarations;
         Decode();
         Analyze();
         out_ << linkage << "void " << FunctionName(function_.address) << "(rx::GuestContext* ctx) {\n";
@@ -520,10 +525,17 @@ private:
         return "rx_module_base + " + Literal(target);
     }
 
+    bool localDeclarations_ = false;
+
+    void DeclareTarget(std::uint64_t target) {
+        if (localDeclarations_) Line(std::format("[[gnu::visibility(\"hidden\")]] void {}(rx::GuestContext*);", FunctionName(target)));
+    }
+
     void EmitTransfer(std::uint64_t source, std::uint64_t target) {
         if (std::binary_search(labels_.begin(), labels_.end(), target)) {
             Line("goto " + LabelName(target) + ";");
         } else if (std::binary_search(starts_.begin(), starts_.end(), target)) {
+            DeclareTarget(target);
             Line(std::format("{}{}(ctx); return;", SyncOut(), FunctionName(target)));
         } else if (JumpImportOf(target) == JumpImport::LongJump) {
             EmitJumpImport(JumpImport::LongJump, {});
@@ -546,6 +558,7 @@ private:
             }
             Line(std::format("r4 -= 8; rx::Store<std::uint64_t>(r4, {});", returnAddress));
             if (std::binary_search(starts_.begin(), starts_.end(), target)) {
+                DeclareTarget(target);
                 Line(std::format("{}{}(ctx); {}", SyncOut(), FunctionName(target), SyncIn()));
             } else {
                 Line(std::format("{}rx::Dispatch(ctx, {}, {}); {}", SyncOut(), Address(decoded), TargetOf(target), SyncIn()));
@@ -2157,7 +2170,10 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
                                             const TranslationProgress& progress, std::size_t targetPartBytes) {
     if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
     const auto starts = FunctionStarts(functions);
+    const bool localDeclarations = targetPartBytes && functions.size() >= 4096;
     std::vector<std::size_t> functionSizes;
+    std::vector<std::size_t> sourceSizes;
+    sourceSizes.reserve(functions.size());
     functionSizes.reserve(functions.size());
     TranslationReport report;
     std::size_t total = 0;
@@ -2170,10 +2186,13 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
         CountingBuffer buffer;
         std::ostream output(&buffer);
         FunctionEmitter emitter(image, starts, functions[index], report, jumps, output, &progress);
-        emitter.Emit("");
+        const auto before = report.instructions;
+        emitter.Emit("", localDeclarations);
         const auto bytes = buffer.Count();
-        AddSourceBytes(bytes, total);
-        functionSizes.push_back(bytes);
+        const auto cost = FunctionBudget(bytes, report.instructions - before, emitter.Labels(), targetPartBytes);
+        AddSourceBytes(cost, total);
+        functionSizes.push_back(cost);
+        sourceSizes.push_back(bytes);
         report.largestFunctionSourceBytes = std::max(report.largestFunctionSourceBytes, bytes);
         ++report.functions;
         checkpoint("sized functions", index + 1);
@@ -2231,7 +2250,18 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
         path = directory / PartName(index);
         output.open(path, std::ios::binary | std::ios::trunc);
         if (!output) throw std::runtime_error("cannot create translated source " + path.filename().string());
-        output << "#include \"Module.hpp\"\n\nnamespace rx_guest {\n\n";
+        if (localDeclarations)
+            output << "#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n#pragma GCC visibility push(hidden)\nnamespace rx_guest {\n\n";
+        else
+            output << "#include \"Module.hpp\"\n\nnamespace rx_guest {\n\n";
+    };
+    const auto closePart = [&] {
+        source << "}\n";
+        if (localDeclarations) source << "#pragma GCC visibility pop\n";
+        source.flush();
+        CheckStream(source, currentPath);
+        source.close();
+        CheckStream(source, currentPath);
     };
     openPart(part, source, currentPath);
     TranslationReport emittedReport;
@@ -2239,11 +2269,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
         const auto bytes = functionSizes[index];
         if (bytes > std::numeric_limits<std::size_t>::max() - inPart) throw std::length_error("translation part size overflows");
         if (StartTranslationPart(inPart, bytes, budget, part, parts)) {
-            source << "}\n";
-            source.flush();
-            CheckStream(source, currentPath);
-            source.close();
-            CheckStream(source, currentPath);
+            closePart();
             const auto currentBytes = FileSize(currentPath);
             report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, currentBytes);
             ++part;
@@ -2252,27 +2278,24 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
             openPart(part, source, currentPath);
         }
         FunctionEmitter emitter(image, starts, functions[index], emittedReport, jumps, source, &progress);
-        emitter.Emit("");
+        const auto before = emittedReport.instructions;
+        emitter.Emit("", localDeclarations);
+        auto& complexity = report.partComplexity[PartName(part)];
+        complexity.instructions += emittedReport.instructions - before;
+        complexity.labels += emitter.Labels();
+        complexity.largestFunction = std::max(complexity.largestFunction, sourceSizes[index]);
         ++emittedReport.functions;
         CheckStream(source, currentPath);
         inPart += bytes;
         remaining -= bytes;
         checkpoint("emitted functions", index + 1);
     }
-    source << "}\n";
-    source.flush();
-    CheckStream(source, currentPath);
-    source.close();
-    CheckStream(source, currentPath);
+    closePart();
     auto currentBytes = FileSize(currentPath);
     report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, currentBytes);
     while (++part < parts) {
         openPart(part, source, currentPath);
-        source << "}\n";
-        source.flush();
-        CheckStream(source, currentPath);
-        source.close();
-        CheckStream(source, currentPath);
+        closePart();
         currentBytes = FileSize(currentPath);
         report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, currentBytes);
     }
