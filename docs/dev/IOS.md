@@ -43,6 +43,22 @@ test starts with original game files selected locally on iPhone and completes
 native x86-64 translation, ARM64 compilation, Mach-O linking, branded unsigned
 IPA export and LiveContainer signing/import with networking disabled.
 
+The compiler stage now persists one checkpoint for each source/object job,
+including size, cache miss, worker admission, elapsed time, object size and
+success. A 15-second active-compiler sampler records job IDs/counts and the
+RxProbe journal attaches the current physical footprint, kernel lifetime
+physical-footprint peak, system-reported available process memory and free
+storage when available. The compiler's internal phase is not observable.
+The default generated-source target is 64 MiB, but guest functions remain
+indivisible; any one function may exceed the target. A source unit at least
+48 MiB is serialized. Smaller units are admitted up to the requested worker
+count and one worker per GiB of current iOS-reported available process memory;
+the check runs again before each later job, and already-active jobs complete
+normally. This is a conservative heuristic, not a memory safety guarantee.
+The native converter also checks a 1 GiB free-storage floor for generated
+source at least 1 GiB; it cannot predict output-object, cache or link size.
+No large PRAGMATA object has yet been compiled or linked with this change.
+
 `tools/ios/convert_game.py` remains the Linux/reference orchestration. It
 launches SELF unwrapping, CMake-built C++ `relinker`, `rx` and `rx_image`,
 `clang++-18` for generated C++, `clang-18` for assembly, `llvm-readelf`,
@@ -432,6 +448,16 @@ conversion, recording whether translation completes, native compilation and
 linking finish, and the resulting physical gameplay state. This Linux
 workspace cannot execute the Mac-only driver, Xcode syntax checks or device
 acceptance.
+
+If native conversion stops, relaunch RxProbe before starting another attempt
+and use the existing previous-conversion Copy/Export controls to save the
+recovered journal locally. Preserve the last `compiler job started` record,
+active job IDs, source size, worker limit, available-process-memory point
+sample, current footprint, kernel lifetime peak, free-storage point sample,
+last completed object count, elapsed time, and any failure/cancel state. The
+internal Clang phase is not directly observable. Do not substitute an iOS
+Analytics absence for a successful conversion, and do not include game files
+or generated game source in the report.
 
 The preflight selects `xcrun --find clang++`, uses the macOS SDK for host
 tests, runs the host and sanitizer suites, generates a fresh base iOS Xcode

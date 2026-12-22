@@ -14,7 +14,7 @@
 namespace {
 
 int Usage() {
-    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count>) [--function <name>]... [--report]\n";
+    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count> [--target-part-bytes <bytes>]) [--function <name>]... [--report]\n";
     return 2;
 }
 
@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
         std::string output;
         std::string directory;
         std::size_t parts = 0;
+        std::size_t targetPartBytes = 0;
         std::vector<std::string> names;
         bool report = false;
         for (int index = 1; index < argc; ++index) {
@@ -34,11 +35,13 @@ int main(int argc, char** argv) {
             else if (argument == "--function" && index + 1 < argc) names.push_back(argv[++index]);
             else if (argument == "--output-dir" && index + 1 < argc) directory = argv[++index];
             else if (argument == "--parts" && index + 1 < argc) parts = std::stoul(argv[++index]);
+            else if (argument == "--target-part-bytes" && index + 1 < argc) targetPartBytes = std::stoull(argv[++index]);
             else if (argument == "--report") report = true;
             else if (!argument.empty() && argument[0] != '-' && input.empty()) input = argument;
             else return Usage();
         }
-        if (input.empty() || output.empty() == directory.empty() || directory.empty() != (parts == 0)) return Usage();
+        if (input.empty() || output.empty() == directory.empty() || directory.empty() != (parts == 0) ||
+            (targetPartBytes != 0 && directory.empty())) return Usage();
 
         const auto image = rx::ElfImage::Load(input);
         const auto jumps = rx::ReadJumpImports(input);
@@ -69,7 +72,7 @@ int main(int argc, char** argv) {
             summary = translation.report;
         } else {
             summary = rx::TranslateSplitToDirectory(image, functions, parts, jumps, directory,
-                [](std::string_view checkpoint) { std::cerr << "rx: " << checkpoint << '\n'; });
+                [](std::string_view checkpoint) { std::cerr << "rx: " << checkpoint << '\n'; }, targetPartBytes);
         }
         std::cout << "rx: " << summary.functions << " functions, " << summary.instructions << " instructions, " << summary.unsupportedInstructions
                   << " without a translation, " << summary.traps << " traps, " << summary.generatedSourceBytes << " generated source bytes, "

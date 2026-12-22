@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import re
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -172,52 +173,78 @@ def write_fixture(path, payload_mib=1, executable_kib=64, functions=256, data_ba
     return executable_size
 
 
-def run_translation(executable, fixture, output_dir, parts):
-    process = subprocess.Popen([executable, str(fixture), "--output-dir", str(output_dir), "--parts", str(parts)],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def run_translation(executable, fixture, output_dir, parts, target_part_bytes=None):
+    command = [executable, str(fixture), "--output-dir", str(output_dir), "--parts", str(parts)]
+    if target_part_bytes is not None:
+        command.extend(["--target-part-bytes", str(target_part_bytes)])
     peak_rss = 0
     samples = 0
     started = time.perf_counter()
-    while process.poll() is None:
-        if sys.platform.startswith("linux"):
-            status = Path(f"/proc/{process.pid}/status")
-            if status.exists():
-                for line in status.read_text().splitlines():
-                    if line.startswith("VmRSS:"):
-                        peak_rss = max(peak_rss, int(line.split()[1]) * 1024)
-                        samples += 1
-                        break
-        elif sys.platform == "darwin":
-            sample = subprocess.run(["ps", "-o", "rss=", "-p", str(process.pid)], check=False,
-                                    capture_output=True, text=True)
-            if sample.returncode == 0 and sample.stdout.strip().isdigit():
-                peak_rss = max(peak_rss, int(sample.stdout.strip()) * 1024)
-                samples += 1
-        time.sleep(0.01)
-    stdout, stderr = process.communicate()
+    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        process = subprocess.Popen(command, stdout=stdout_file, stderr=stderr_file)
+        while process.poll() is None:
+            if sys.platform.startswith("linux"):
+                status = Path(f"/proc/{process.pid}/status")
+                if status.exists():
+                    with status.open("r", encoding="ascii") as status_file:
+                        for line in status_file:
+                            if line.startswith("VmRSS:"):
+                                peak_rss = max(peak_rss, int(line.split()[1]) * 1024)
+                                samples += 1
+                                break
+            elif sys.platform == "darwin":
+                sample = subprocess.run(["ps", "-o", "rss=", "-p", str(process.pid)], check=False,
+                                        capture_output=True, text=True)
+                if sample.returncode == 0 and sample.stdout.strip().isdigit():
+                    peak_rss = max(peak_rss, int(sample.stdout.strip()) * 1024)
+                    samples += 1
+            time.sleep(0.1)
+        return_code = process.wait()
+        stdout_file.flush()
+        stderr_file.flush()
+        stdout_file.seek(0)
+        stdout = stdout_file.read(1024 * 1024).decode("utf-8", errors="replace")
+        stderr_file.seek(0, 2)
+        stderr_size = stderr_file.tell()
+        stderr_file.seek(max(0, stderr_size - 64 * 1024))
+        stderr = stderr_file.read(64 * 1024).decode("utf-8", errors="replace")
+        if stderr_size > 64 * 1024:
+            stderr = "[earlier diagnostics omitted; retained tail follows]\n" + stderr
     elapsed = time.perf_counter() - started
-    if process.returncode:
-        raise RuntimeError(f"rx failed ({process.returncode}): {stdout}\n{stderr}")
+    if return_code:
+        raise RuntimeError(f"rx failed ({return_code}): {stdout}\n{stderr}")
     return stdout, stderr, elapsed, peak_rss, samples
 
 
 def inventory(directory):
     result = {}
     for path in directory.iterdir():
-        result[path.name] = (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            while block := source.read(1024 * 1024):
+                digest.update(block)
+        result[path.name] = (path.stat().st_size, digest.hexdigest())
     return result
 
 
 def verify_indirect_dispatch(directory):
-    cases = []
-    for path in directory.glob("Part*.cpp"):
-        source = path.read_text()
-        if "rx_jump_target" in source:
-            cases.extend(re.findall(r"^\s*case (0x[0-9a-f]+ull): goto L_", source, re.MULTILINE))
-    if not cases:
+    found = 0
+    with tempfile.TemporaryDirectory(prefix="recompilex-dispatch-index-") as scratch:
+        with sqlite3.connect(Path(scratch) / "cases.sqlite") as database:
+            database.execute("CREATE TABLE cases (label TEXT PRIMARY KEY)")
+            for path in sorted(directory.glob("Part*.cpp")):
+                with path.open("r", encoding="utf-8") as source:
+                    for line in source:
+                        match = re.match(r"^\s*case (0x[0-9a-f]+ull): goto L_", line)
+                        if match is None:
+                            continue
+                        found += 1
+                        try:
+                            database.execute("INSERT INTO cases VALUES (?)", (match.group(1),))
+                        except sqlite3.IntegrityError as error:
+                            raise RuntimeError("indirect-jump dispatch contains duplicate case labels") from error
+    if not found:
         raise RuntimeError("synthetic indirect jump did not emit a dispatch table")
-    if len(cases) != len(set(cases)):
-        raise RuntimeError("indirect-jump dispatch contains duplicate case labels")
 
 
 def main():
@@ -258,9 +285,47 @@ def main():
             verify_indirect_dispatch(output)
         if any(run != runs[0] for run in runs[1:]):
             raise RuntimeError("repeated translation output is not byte deterministic")
+        target_outputs = []
+        for index in range(2):
+            output = root / f"target-output-{index}"
+            stdout, stderr, elapsed, peak_rss, samples = run_translation(
+                args.rx, fixture, output, args.parts, target_part_bytes=64 * 1024)
+            target_outputs.append(inventory(output))
+            parts_found = list(output.glob("Part*.cpp"))
+            if len(parts_found) < 2:
+                raise RuntimeError("targeted source-size partitioning did not emit multiple complete units")
+            match = re.search(r"rx: \d+ functions, \d+ instructions, 0 without a translation, 0 traps, \d+ generated source bytes, (\d+) largest function bytes, (\d+) largest compilation unit bytes", stdout)
+            if match is None:
+                raise RuntimeError("targeted partition translation omitted unit metrics")
+            largest_function = int(match.group(1))
+            largest_part = max(path.stat().st_size for path in parts_found)
+            if largest_part > max(64 * 1024, largest_function) + 4096:
+                raise RuntimeError(f"source unit exceeded the target by more than one indivisible function: {largest_part=}, {largest_function=}")
+            verify_indirect_dispatch(output)
+            print(f"targeted partition run={index + 1} target_bytes={64 * 1024} units={len(parts_found)} elapsed_seconds={elapsed:.3f} "
+                  f"sampled_peak_rss_bytes={peak_rss if samples else 'unavailable'} rss_samples={samples}")
+            print(stdout.strip())
+            if stderr.strip():
+                print(stderr.strip())
+            if not re.search(r"rx: \d+ functions, \d+ instructions, 0 without a translation", stdout):
+                raise RuntimeError("targeted partition translation reported incomplete coverage")
+        if any(run != target_outputs[0] for run in target_outputs[1:]):
+            raise RuntimeError("size-targeted translation output is not byte deterministic")
+        large_function = root / "one-large-function.elf"
+        write_fixture(large_function, payload_mib=max(args.payload_mib, 2), executable_kib=64, functions=1)
+        large_output = root / "one-large-function-output"
+        large_stdout, _, large_elapsed, large_peak_rss, large_samples = run_translation(
+            args.rx, large_function, large_output, args.parts, target_part_bytes=64 * 1024)
+        large_match = re.search(r"rx: 1 functions, (\d+) instructions, 0 without a translation, 0 traps, \d+ generated source bytes, (\d+) largest function bytes, (\d+) largest compilation unit bytes", large_stdout)
+        if large_match is None or int(large_match.group(2)) <= 64 * 1024 or len(list(large_output.glob("Part*.cpp"))) != 1:
+            raise RuntimeError("a generated function above the target was split or emitted into empty units")
+        print(f"indivisible large-function run elapsed_seconds={large_elapsed:.3f} "
+              f"sampled_peak_rss_bytes={large_peak_rss if large_samples else 'unavailable'} rss_samples={large_samples}")
+        print(large_stdout.strip())
         if args.guest_image_test:
             compact_fixture = root / "synthetic-compact.elf"
-            write_fixture(compact_fixture, args.payload_mib, args.executable_kib, args.functions, 0x100200000)
+            compact_data_base = 0x100000000 + args.executable_kib * 1024 + 0x100000
+            write_fixture(compact_fixture, args.payload_mib, args.executable_kib, args.functions, compact_data_base)
             checked = subprocess.run([args.guest_image_test, str(compact_fixture)], check=False, capture_output=True, text=True)
             if checked.returncode:
                 raise RuntimeError(f"jump import path comparison failed: {checked.stdout}\n{checked.stderr}")

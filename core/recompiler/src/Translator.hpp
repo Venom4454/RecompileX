@@ -53,7 +53,7 @@ TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol
 SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps = {});
 TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts,
                                             const JumpImports& jumps, const std::filesystem::path& directory,
-                                            const TranslationProgress& progress = {});
+                                            const TranslationProgress& progress = {}, std::size_t targetPartBytes = 0);
 
 }
 

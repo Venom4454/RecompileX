@@ -69,6 +69,19 @@ $cxx "${strict[@]}" "$repo_root/core/recompiler/player/tests/TaskMemoryMetrics.c
 "$cxx" "${common[@]}" "$repo_root/core/recompiler/player/tests/TaskMemoryMetrics.cpp" -o "$build_dir/task_memory_metrics_tests"
 "$build_dir/task_memory_metrics_tests"
 
+"$cxx" "${strict[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/tests/TranslationPartitionTests.cpp"
+"$cxx" "${common[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/tests/TranslationPartitionTests.cpp" -o "$build_dir/translation_partition_tests"
+"$build_dir/translation_partition_tests"
+"$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/tests/CompilationPolicyTests.cpp"
+"$cxx" "${common[@]}" "$repo_root/tools/ios/convert/tests/CompilationPolicyTests.cpp" -o "$build_dir/compilation_policy_tests"
+"$build_dir/compilation_policy_tests"
+"$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/tests/NativeObjectTests.cpp"
+"$cxx" "${common[@]}" "$repo_root/tools/ios/convert/tests/NativeObjectTests.cpp" -o "$build_dir/native_object_tests"
+"$build_dir/native_object_tests" "$build_dir/native-object-fixtures"
+"$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/tests/CompilationCacheTests.cpp"
+"$cxx" "${common[@]}" "$repo_root/tools/ios/convert/tests/CompilationCacheTests.cpp" -o "$build_dir/compilation_cache_tests"
+"$build_dir/compilation_cache_tests" "$build_dir/compilation-cache-fixtures"
+
 "$cxx" "${common[@]}" "$repo_root/tools/ios/convert/ConversionJournal.cpp" \
     "$repo_root/tools/ios/convert/tests/ConversionJournalTests.cpp" -pthread -o "$build_dir/conversion_journal_tests"
 "$build_dir/conversion_journal_tests"

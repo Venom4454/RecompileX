@@ -129,7 +129,7 @@ struct ConversionReportThrottle {
 static bool ConversionStageTransition(std::string_view message) {
     return message.ends_with("...") || message.find(" done in ") != std::string_view::npos ||
         message.find(" complete:") != std::string_view::npos || message.starts_with("player library") ||
-        message.starts_with("player holds ");
+        message.starts_with("player holds ") || message.starts_with("native compilation starting");
 }
 
 @interface RxProbeController : UIViewController <UIDocumentPickerDelegate>
@@ -807,6 +807,7 @@ static bool ConversionStageTransition(std::string_view message) {
         try {
             RxConvert::ConvertOptions options;
             options.jobs = jobs;
+            options.availableProcessMemory = [] { return std::optional<std::uint64_t>(static_cast<std::uint64_t>(os_proc_available_memory())); };
             NSURL* cacheRoot = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject
                 URLByAppendingPathComponent:@"ConvertCache" isDirectory:YES];
             options.cache = cacheRoot.fileSystemRepresentation;
@@ -825,6 +826,7 @@ static bool ConversionStageTransition(std::string_view message) {
                             work.fileSystemRepresentation, ipaURL.fileSystemRepresentation, zipURL.fileSystemRepresentation,
                             RxToolchain::EmbeddedHeaders(), options,
                             [self, journal, documents, throttle, homePath](const std::string& message) {
+                              @autoreleasepool {
                                 std::string safe = message;
                                 if (!homePath.empty()) {
                                     std::size_t offset = 0;
@@ -835,15 +837,17 @@ static bool ConversionStageTransition(std::string_view message) {
                                 }
                                 const auto now = std::chrono::steady_clock::now();
                                 const bool stage = ConversionStageTransition(safe);
+                                const bool compilerJob = safe.starts_with("compiler job started:") || safe.starts_with("compiler job finished:");
+                                const bool compilerResource = safe.starts_with("compiler resource sample:");
                                 bool checkpoint = false;
                                 bool progress = false;
                                 bool resourceSample = false;
                                 bool updateUi = false;
                                 {
                                     std::lock_guard lock(throttle->mutex);
-                                    checkpoint = stage || now - throttle->lastCheckpoint >= std::chrono::seconds(5);
-                                    progress = stage || now - throttle->lastProgress >= std::chrono::seconds(1);
-                                    resourceSample = stage || now - throttle->lastResource >= std::chrono::seconds(15);
+                                    checkpoint = stage || compilerJob || now - throttle->lastCheckpoint >= std::chrono::seconds(5);
+                                    progress = stage || compilerJob || now - throttle->lastProgress >= std::chrono::seconds(1);
+                                    resourceSample = stage || compilerResource || now - throttle->lastResource >= std::chrono::seconds(15);
                                     updateUi = stage || now - throttle->lastUi >= std::chrono::milliseconds(750);
                                     if (checkpoint) throttle->lastCheckpoint = now;
                                     if (progress) throttle->lastProgress = now;
@@ -865,6 +869,7 @@ static bool ConversionStageTransition(std::string_view message) {
                                     if (!resources.empty()) text = [text stringByAppendingFormat:@"\n%s", resources.c_str()];
                                     [self report:text];
                                 }
+                              }
                             }, &conversionCancelled));
                     } catch (...) {
                         *conversionFailure = std::current_exception();

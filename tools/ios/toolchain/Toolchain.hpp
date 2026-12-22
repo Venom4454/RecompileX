@@ -22,6 +22,33 @@ struct Result {
     std::string diagnostics;
 };
 
+struct CompileEvent {
+    bool started = false;
+    std::size_t index = 0;
+    std::size_t total = 0;
+    unsigned workerLimit = 0;
+    unsigned activeWorkers = 0;
+    std::string sourceName;
+    std::string objectName;
+    std::uint64_t sourceBytes = 0;
+    bool sourceBytesKnown = false;
+    std::uint64_t objectBytes = 0;
+    bool objectBytesKnown = false;
+    std::uint64_t availableMemoryBytes = 0;
+    bool availableMemoryKnown = false;
+    double elapsedSeconds = 0;
+    bool success = false;
+};
+
+struct CompileAdmissionDecision {
+    unsigned workerLimit = 1;
+    std::uint64_t availableMemoryBytes = 0;
+    bool availableMemoryKnown = false;
+};
+
+using CompileObserver = std::function<void(const CompileEvent&)>;
+using CompileAdmission = std::function<CompileAdmissionDecision(unsigned activeWorkers)>;
+
 inline constexpr const char* HeaderRoot = "/recompilex/include";
 inline constexpr const char* GameTarget = "arm64-apple-ios18.0";
 
@@ -36,7 +63,8 @@ std::vector<std::string> GameLinkArguments(const std::vector<std::filesystem::pa
 Result Compile(const std::vector<std::string>& arguments, const std::vector<VirtualFile>& files);
 std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& commands, const std::vector<VirtualFile>& files, unsigned jobs,
                                const std::atomic_bool* cancelled = nullptr,
-                               const std::function<void(std::size_t index, const Result& result)>& finished = {});
+                               const std::function<void(std::size_t index, const Result& result)>& finished = {},
+                               const CompileObserver& observer = {}, const CompileAdmission& admission = {});
 Result Link(const std::vector<std::string>& arguments);
 
 struct Challenge {

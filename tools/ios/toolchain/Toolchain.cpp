@@ -21,8 +21,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -154,30 +156,127 @@ Result Compile(const std::vector<std::string>& arguments, const std::vector<Virt
 }
 
 std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& commands, const std::vector<VirtualFile>& files, unsigned jobs,
-                               const std::atomic_bool* cancelled, const std::function<void(std::size_t, const Result&)>& finished) {
+                               const std::atomic_bool* cancelled, const std::function<void(std::size_t, const Result&)>& finished,
+                               const CompileObserver& observer, const CompileAdmission& admission) {
     std::vector<Result> results(commands.size());
-    std::atomic_size_t next = 0;
     std::atomic_bool failed = false;
     std::mutex reportLock;
+    std::mutex scheduleLock;
+    std::condition_variable scheduleReady;
+    std::size_t next = 0;
+    unsigned activeWorkers = 0;
+    const auto count = std::max(1u, std::min<unsigned>(jobs, static_cast<unsigned>(commands.size())));
+    const auto decide = [&](unsigned active) {
+        CompileAdmissionDecision decision{count, 0, false};
+        if (!admission) return decision;
+        try {
+            decision = admission(active);
+        } catch (...) {
+            decision.workerLimit = 1;
+        }
+        decision.workerLimit = std::clamp(decision.workerLimit, 1u, count);
+        return decision;
+    };
+    const auto emit = [&](const CompileEvent& event) {
+        if (!observer) return;
+        try {
+            observer(event);
+        } catch (...) {
+        }
+    };
     const auto work = [&] {
         for (;;) {
-            if (failed.load() || (cancelled && cancelled->load())) return;
-            const auto index = next.fetch_add(1);
-            if (index >= commands.size()) return;
+            std::size_t index = 0;
+            unsigned currentWorkers = 0;
+            CompileAdmissionDecision decision;
+            {
+                std::unique_lock lock(scheduleLock);
+                for (;;) {
+                    if (failed.load() || (cancelled && cancelled->load()) || next >= commands.size()) return;
+                    decision = decide(activeWorkers);
+                    if (activeWorkers < decision.workerLimit) {
+                        index = next++;
+                        currentWorkers = ++activeWorkers;
+                        break;
+                    }
+                    scheduleReady.wait(lock);
+                }
+            }
+            const auto& command = commands[index];
+            std::filesystem::path source;
+            std::filesystem::path object;
+            for (std::size_t argument = 0; argument < command.size(); ++argument) {
+                if (command[argument] == "-c" && argument + 1 < command.size()) source = command[argument + 1];
+                if (command[argument] == "-o" && argument + 1 < command.size()) object = command[argument + 1];
+            }
+            const auto startedAt = std::chrono::steady_clock::now();
+            CompileEvent start;
+            start.started = true;
+            start.index = index;
+            start.total = commands.size();
+            start.workerLimit = decision.workerLimit;
+            start.activeWorkers = currentWorkers;
+            start.availableMemoryBytes = decision.availableMemoryBytes;
+            start.availableMemoryKnown = decision.availableMemoryKnown;
+            start.sourceName = source.filename().string();
+            start.objectName = object.filename().string();
+            std::error_code sourceError;
+            const auto sourceLength = std::filesystem::file_size(source, sourceError);
+            if (!sourceError && sourceLength <= std::numeric_limits<std::uint64_t>::max()) {
+                start.sourceBytes = static_cast<std::uint64_t>(sourceLength);
+                start.sourceBytesKnown = true;
+            }
+            emit(start);
             Result result;
             try {
-                result = Compile(commands[index], files);
+                result = Compile(command, files);
             } catch (const std::exception& error) {
                 result.diagnostics = std::string("error: ") + error.what() + '\n';
+            } catch (...) {
+                result.diagnostics = "error: compiler job terminated with an unknown native exception\n";
             }
             if (!result.success) failed = true;
+            const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count();
+            unsigned remainingWorkers = 0;
+            {
+                std::lock_guard lock(scheduleLock);
+                remainingWorkers = --activeWorkers;
+            }
+            CompileEvent completion;
+            completion.index = index;
+            completion.total = commands.size();
+            completion.workerLimit = decision.workerLimit;
+            completion.activeWorkers = remainingWorkers;
+            completion.availableMemoryBytes = decision.availableMemoryBytes;
+            completion.availableMemoryKnown = decision.availableMemoryKnown;
+            completion.sourceName = start.sourceName;
+            completion.objectName = start.objectName;
+            completion.sourceBytes = start.sourceBytes;
+            completion.sourceBytesKnown = start.sourceBytesKnown;
+            completion.elapsedSeconds = elapsed;
+            completion.success = result.success;
+            std::error_code objectError;
+            const auto objectLength = std::filesystem::file_size(object, objectError);
+            if (!objectError && objectLength <= std::numeric_limits<std::uint64_t>::max()) {
+                completion.objectBytes = static_cast<std::uint64_t>(objectLength);
+                completion.objectBytesKnown = true;
+            }
+            emit(completion);
+            scheduleReady.notify_all();
             std::lock_guard lock(reportLock);
             results[index] = std::move(result);
-            if (finished) finished(index, results[index]);
+            if (finished) {
+                try {
+                    finished(index, results[index]);
+                } catch (const std::exception& error) {
+                    results[index].diagnostics += std::string("warning: compiler completion callback failed: ") + error.what() + '\n';
+                } catch (...) {
+                    results[index].diagnostics += "warning: compiler completion callback failed\n";
+                }
+            }
         }
     };
     std::vector<llvm::thread> threads;
-    const auto count = std::max(1u, std::min<unsigned>(jobs, static_cast<unsigned>(commands.size())));
     for (unsigned index = 0; index < count; ++index) threads.emplace_back(std::optional<unsigned>(ThreadStackBytes), work);
     for (auto& thread : threads) thread.join();
     return results;

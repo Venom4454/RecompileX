@@ -8,10 +8,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace RxConvert {
+
+inline constexpr std::size_t TranslationUnitTargetBytes = 64u * 1024u * 1024u;
 
 struct ConvertOptions {
     unsigned jobs = 2;
@@ -19,6 +22,7 @@ struct ConvertOptions {
     std::string executableName = "RxPlayer";
     std::filesystem::path playerUpdate;
     std::filesystem::path cache;
+    std::function<std::optional<std::uint64_t>()> availableProcessMemory;
 };
 
 struct StageTime {

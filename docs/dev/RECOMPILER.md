@@ -4,14 +4,18 @@
 
 ## Large executable translation and current limits
 
-The user reports a PRAGMATA `eboot.bin` of about 220 MB. On December 21,
-2026, the physical iPhone conversion completed base-IPA processing, SELF
-unwrapping and relinking, then ended a few seconds after the UI entered
-`translate...`. It reported 1,654 NID references processed, but no translation
-completion, native compilation or native link. The cause has not been
-established. Memory pressure is a hypothesis; a native fault, assertion, stack
-exhaustion, overflow or malformed analysis state remain possible. The reported
-PLT replacement messages are not evidence of title-specific failures.
+The user reports a PRAGMATA `eboot.bin` of about 220 MB. The latest physical
+iPhone run completed translation of a 224,287,088-byte relinked ELF: 328,655
+functions and 32,036,061 instructions translated in 52.8 seconds into
+5,902,705,266 bytes of C++ (about 26.3 times the relinked file size). Guest
+image output completed in 0.7 seconds. The largest generated function was
+56,690,713 bytes and the largest source unit 186,582,279 bytes. Native
+compilation started with 35 cache misses and up to three workers, then the app
+terminated before later job progress. Linking and gameplay were not reached.
+The persistent journal recovered the attempt, but no matching system crash
+report was available. The cause remains unknown; memory/storage exhaustion,
+Jetsam, a compiler fault, stack failure and other defects are hypotheses only.
+The reported PLT replacement messages do not justify title-specific changes.
 
 The large-file path now avoids two unnecessary allocations before translation.
 `ElfImage::Load` maps the ELF file read-only and serves file-backed load
@@ -28,9 +32,11 @@ does not retain every generated function string and every output-part buffer
 at once. The in-memory `TranslateSplit` API remains for existing callers, but
 the integrated iOS conversion calls `TranslateSplitToDirectory`. The second
 pass checks that function, instruction, unsupported-instruction and trap
-counts match the first pass. The existing generated-source/object cache is
-unchanged: completed objects remain content- and toolchain-keyed. Translation
-does not yet resume from checkpoints.
+counts match the first pass. The split writer now supports deterministic
+byte-target partitioning while keeping each guest function whole. The iOS
+default target is 64 MiB; an indivisible function may exceed it. An explicit
+fixed `--parts` setting keeps its existing behavior. Translation does not yet
+resume from checkpoints.
 
 Measured on this Linux workspace with GCC 14.2 and an equivalent deterministic
 synthetic 16 MiB ELF, 64 KiB executable segment, 512 functions, 63,486 decoded
@@ -137,26 +143,70 @@ check the returned structure count before reporting physical-footprint fields.
 The Objective-C++ and Apple API changes have not been built in this Linux
 workspace.
 
-Downstream compiler and linker scalability remains unmeasured with large
-translation output. On iOS the source is compiled through in-process Clang and
-linked through in-process LLD. `CompileAll` uses at most the requested 1–3
-workers; these jobs do not affect the serialized translator. Current source
-shows that each `Compile` builds a separate in-memory VFS and copies the
-embedded header strings for each compiler invocation. This may multiply header
-memory across workers; no LLVM build environment is available here to validate
-a safe shared-buffer change. Generated objects are retained until the complete
-link, cache publication duplicates completed object files, and native LLD sees
-the full object list. No large-object compile/link RSS or storage measurements
-are available. The object cache is unchanged and only completed cache entries
-are reusable. Translation itself is not checkpoint-resumable.
+### Native compiler admission, diagnostics and cache state
 
-The December 21 physical PRAGMATA attempt still ends after `translate...` with
-no established cause. The synthetic improvements do not prove the 220 MB
-input's executable segment density, unwind/function distribution, behavior on
-iPhone memory pressure, or conversion compatibility. There is no PRAGMATA
-physical acceptance from this work. Next device testing must use the full
-`rxprobe-toolchain-ipa` app and capture the persisted conversion journal after
-translation; no build is started by this change.
+`CompileAll` remains in-process Clang/assembler work; the change does not
+replace LLVM or alter the `-O1` target arguments. It records each cache miss's
+stable source/object basename, source size, worker bound, start and finish,
+elapsed time, output size and success. A compiler-internal phase is not
+exposed by the current API, so persisted diagnostics identify only an active
+compiler call, not an inferred frontend or optimizer phase. While compilation
+is active, a 15-second sampler records active job IDs and counts; RxProbe
+associates current process footprint, the kernel lifetime footprint peak,
+system-reported available process memory and free storage with those samples.
+Stage and per-job start events are persisted immediately through the bounded
+conversion journal.
+
+Workers are admitted dynamically. The selected count is an upper bound. A
+source unit at least 48 MiB is run alone. Otherwise current
+`os_proc_available_memory()` on iOS gates newly admitted workers at one worker
+per GiB of reported available memory, with at least one worker allowed to make
+progress. Active jobs are not killed when pressure changes; a waiting worker
+rechecks memory after a job completes. The GiB headroom is an initial
+heuristic, not a benchmarked per-worker requirement or guarantee against
+system termination. Hosts without a memory callback retain the requested
+upper bound. Large generated-source workloads (at least 1 GiB) also require a
+1 GiB free-storage floor when the volume query succeeds; this is a minimum,
+not an estimate of object/cache/link output.
+
+New object-cache entries use a temporary ARM64 `MH_OBJECT` and a SHA-256
+sidecar. A hit requires a non-symlink regular object, a valid bounded Mach-O
+header/load-command area and a matching digest. The cache key continues to
+bind generated source, compiler version, arguments, headers and image inputs.
+Interrupted publication or a missing/changed sidecar is a miss. Older
+digest-less `.o` objects are preserved but are not reused; this can cause a
+one-time recompile. Automatic pruning remains absent so one title's conversion
+does not delete unrelated cache data. Objects are still retained through the
+complete link. LLVM header copies, large-object Clang RSS, object storage and
+LLD memory have not been measured here because this workspace has no CMake or
+pinned LLVM checkout.
+
+On a Linux host, the deterministic 4 MiB executable-segment fixture with 4,096
+varied functions and direct/conditional/indirect control flow produced
+4,176,486 translated instructions and 65,930,364 source bytes: fixed 8-way
+partitioning had an 8,228,380-byte largest unit in 2.913 s at 8,146,944
+sampled RSS bytes; the 64 KiB target used 1,145 complete-function units, a
+185,105-byte largest unit, 3.119 s and 8,015,872 sampled RSS bytes. A repeated
+target run was byte-identical (3.221 s/8,302,592 sampled RSS bytes). Source
+increased by 53,439 bytes from per-unit scaffolding. A 16 MiB executable
+segment/4,096 varied functions translated 16,759,398 instructions into
+259,027,161 source bytes. Fixed 8-way partitioning produced a 32,444,676-byte
+largest unit in 11.663 s at 20,787,200 sampled RSS bytes. Targeted output used
+3,193 complete-function units with a 452,703-byte largest unit in 12.456 s at
+20,660,224 sampled RSS bytes; the repeated output inventory was byte-identical.
+The largest unit fell about 71.7-fold; source grew by 149,695 bytes and this
+run took 0.793 s longer. A separate one-function 64 KiB executable fixture
+still produced one indivisible 4,522,388-byte unit (65,530 instructions).
+The stripped synthetic unwind fixture found 256/256 functions. These are
+translator-only host results, not Clang/LLD or phone results. RSS polling was
+at 100 ms and can miss brief peaks. No function is split at a text boundary.
+
+The next physical test requires the full `rxprobe-toolchain-ipa` application.
+Rerun local PRAGMATA conversion, confirm translation again, and capture
+compiler job-start/checkpoint/resource records through any interruption.
+Compiler success, linking, package creation, LiveContainer import, launch and
+gameplay remain separate acceptance gates. No build or physical retest was
+started by this work.
 
 ## How it works
 
@@ -167,9 +217,9 @@ x86-64 image ──► decode (Zydis) ──► one C++ function per guest funct
 1. **Find the functions.** `rx` reads them from the ELF symbol table. A shipped PS5 executable has none, so when there is no symbol table `rx` reads the function table that `PT_GNU_EH_FRAME` points to (`.eh_frame_hdr` and the FDE of each entry) and names each function `sub_<address>`. It then adds every target of a direct call or jump that lies in executable memory outside the known functions, up to the next known function, and repeats until it finds no more; a target whose first instruction is a RIP-relative indirect `jmp` is an import stub and is left to the PLT handling. Dreaming Sarah's code that runs its initializer arrays has no unwind entry and is found this way. A SELF taken from a title is first unwrapped with `tools/unwrap_self.py`, which only accepts decrypted containers.
 2. **Decode** every instruction with [Zydis](https://github.com/zyantific/zydis) (`3rdparty/zydis`, v4.1.1).
 3. **Emit C++.** Each guest function becomes `static void F_<address>(rx::GuestContext* ctx)`. Each instruction becomes a few lines of C++ that do exactly what the instruction does.
-4. **Compile** the C++ with clang `-O2`. The optimizer does most of the work that makes the result fast.
+4. **Compile** the C++ with Clang. The current in-process iOS target uses `-O1`; this change does not alter compiler optimization or claim runtime-performance effects.
 
-`rx <input> -o <file.cpp>` writes one file. For a title, `rx <input> --output-dir <directory> --parts <count>` writes `Module.hpp` with every function's declaration, `Module.cpp` with `rx_module_base`, the lookup table and the registration, and `Part0000.cpp` onwards with the functions in address order, balanced by size so the parts compile in parallel. The functions have hidden visibility, so they link across the parts without being exported; a guest module is one library.
+`rx <input> -o <file.cpp>` writes one file. For a title, `rx <input> --output-dir <directory> --parts <count>` writes fixed-count `Part*.cpp` files. Adding `--target-part-bytes <bytes>` selects deterministic whole-function-aware source units near that target; the iOS converter uses 64 MiB by default. `Module.hpp` declares each function and `Module.cpp` writes `rx_module_base`, the lookup table and registration. Functions have hidden visibility, so they link across parts without being exported; a guest module is one library.
 
 ### Compiling without system headers
 

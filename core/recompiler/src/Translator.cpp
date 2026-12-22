@@ -1,4 +1,5 @@
 #include "Translator.hpp"
+#include "TranslationPartition.hpp"
 #include "CheckedSize.hpp"
 
 #include <Zydis/Zydis.h>
@@ -2153,7 +2154,7 @@ void AddSourceBytes(std::size_t bytes, std::size_t& total) {
 
 TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts,
                                             const JumpImports& jumps, const std::filesystem::path& directory,
-                                            const TranslationProgress& progress) {
+                                            const TranslationProgress& progress, std::size_t targetPartBytes) {
     if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
     const auto starts = FunctionStarts(functions);
     std::vector<std::size_t> functionSizes;
@@ -2177,6 +2178,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
         ++report.functions;
         checkpoint("sized functions", index + 1);
     }
+    parts = TranslationPartCount(functionSizes, targetPartBytes, parts);
     std::filesystem::create_directories(directory);
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         const auto name = entry.path().filename().string();
@@ -2222,7 +2224,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
     std::size_t part = 0;
     std::size_t inPart = 0;
     std::size_t remaining = total;
-    std::size_t budget = total / parts;
+    std::size_t budget = targetPartBytes ? targetPartBytes : total / parts;
     std::ofstream source;
     std::filesystem::path currentPath;
     const auto openPart = [&](std::size_t index, std::ofstream& output, std::filesystem::path& path) {
@@ -2235,8 +2237,8 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
     TranslationReport emittedReport;
     for (std::size_t index = 0; index < functions.size(); ++index) {
         const auto bytes = functionSizes[index];
-        if (bytes / 2 > std::numeric_limits<std::size_t>::max() - inPart) throw std::length_error("translation part size overflows");
-        if (inPart != 0 && inPart + bytes / 2 > budget && part + 1 < parts) {
+        if (bytes > std::numeric_limits<std::size_t>::max() - inPart) throw std::length_error("translation part size overflows");
+        if (StartTranslationPart(inPart, bytes, budget, part, parts)) {
             source << "}\n";
             source.flush();
             CheckStream(source, currentPath);
@@ -2246,7 +2248,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
             report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, currentBytes);
             ++part;
             inPart = 0;
-            budget = remaining / (parts - part);
+            budget = targetPartBytes ? targetPartBytes : remaining / (parts - part);
             openPart(part, source, currentPath);
         }
         FunctionEmitter emitter(image, starts, functions[index], emittedReport, jumps, source, &progress);
