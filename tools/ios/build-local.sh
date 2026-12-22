@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(cd -- "$script_dir/../.." && pwd)
+script_path=${BASH_SOURCE[0]}
+case "$script_path" in
+    */*) ;;
+    *) script_path="$PWD/$script_path" ;;
+esac
+script_dir=${script_path%/*}
+if [ -z "$script_dir" ]; then
+    script_dir=/
+fi
+script_dir=$(cd -P -- "$script_dir" && pwd)
+repo_root=$(cd -P -- "$script_dir/../.." && pwd)
 
-if [ -x /opt/homebrew/bin/brew ]; then
-    if ! brew_environment=$(/opt/homebrew/bin/brew shellenv); then
+brew_command=$(command -v brew 2>/dev/null || true)
+if [ -n "$brew_command" ] && [ -x "$brew_command" ]; then
+    if ! brew_environment=$("$brew_command" shellenv); then
         echo "Homebrew shell environment initialization failed." >&2
         exit 1
     fi
     eval "$brew_environment"
-elif command -v brew >/dev/null 2>&1; then
-    if ! brew_environment=$(brew shellenv); then
+elif [ -x /opt/homebrew/bin/brew ]; then
+    if ! brew_environment=$(/opt/homebrew/bin/brew shellenv); then
         echo "Homebrew shell environment initialization failed." >&2
         exit 1
     fi

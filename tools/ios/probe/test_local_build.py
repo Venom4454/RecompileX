@@ -646,7 +646,7 @@ class LocalBuildTests(unittest.TestCase):
             self.assertNotEqual(second.returncode, 0)
             self.assertEqual(launcher.read_text(encoding="utf-8"), original)
 
-    def test_detached_worker_keeps_lock_and_records_platform_failure(self):
+    def test_detached_worker_keeps_lock_and_records_failure_state(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             repo = root / "repo"
@@ -661,7 +661,8 @@ class LocalBuildTests(unittest.TestCase):
                 local_build.time.sleep(0.05)
                 state = local_build.read_json(state_path)
             self.assertEqual(state["state"], "failed")
-            self.assertIn("require macOS", state["failure"])
+            self.assertIsInstance(state.get("failure"), str)
+            self.assertTrue(state["failure"])
             while local_build.build_lock_active(repo)[0] and local_build.time.monotonic() < deadline:
                 local_build.time.sleep(0.05)
             self.assertFalse(local_build.build_lock_active(repo)[0])

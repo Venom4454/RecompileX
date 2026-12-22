@@ -118,7 +118,7 @@ reset or discard unique commits or edits to recover repository access.
   ccache path, and uses a 4 GB ccache limit; four-job LLVM builds remain gated
   by explicit `--allow-llvm-rebuild`. Do not share a revision-bound preflight
   across attempts without proving all compiler/SDK/dependency inputs match.
-  The portability/lifecycle hardening is published in `72d4d3de30243a64ec68301c1df0641c088a4280`; the 30-test Linux process/preflight suite passes. Darwin lock inheritance, detached Termius behavior, environment setup and baseline migration still need a read-only/local Mac acceptance pass.
+  The portability/lifecycle hardening is published in `72d4d3de30243a64ec68301c1df0641c088a4280`; the 30-test Linux process/preflight suite passes. The first M4 run at `9f3e6edb8cf0f33eaccad48174df9a18cd42a06c` confirmed launcher setup, doctor, LLVM cache validation and historical baseline migration, then exposed two host-preflight portability defects before any integrated build. The detached-worker test now verifies failure state and lock release without asserting a platform-specific message; the launcher uses Bash built-ins to resolve script paths and tests the PATH-selected Homebrew command before its absolute fallback. These corrections still need read-only M4 preflight acceptance. Preserve the LLVM prefix, existing cache and migrated baseline. The next priority after preflight is a new IPA for physical PRAGMATA testing.
   See [iOS local build instructions](IOS.md#unified-local-mac-mini-build).
 - **Dreaming Sarah gameplay milestone (initial interactive scenes achieved; full offline acceptance remains open).**
   The user reports that physical iPhone Duo testing on December 15, 2026,
