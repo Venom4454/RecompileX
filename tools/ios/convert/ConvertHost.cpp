@@ -15,6 +15,12 @@ int main(int argc, char** argv) {
         if (argc >= 9) options.parts = std::stoul(argv[8]);
         if (argc == 10) options.playerUpdate = argv[9];
         if (const char* cache = std::getenv("RX_CONVERT_CACHE"); cache != nullptr && *cache != '\0') options.cache = cache;
+        options.authorizeCompilation = [](const RxConvert::CompilePreflight& preflight) {
+            std::cerr << "compile preflight: " << preflight.verifiedHits << " verified hits, " << preflight.misses.size()
+                      << " misses, " << preflight.uncachedCppSourceBytes << " uncached C++ bytes. Type COMPILE to authorize.\n";
+            std::string response;
+            return static_cast<bool>(std::getline(std::cin, response)) && response == "COMPILE";
+        };
         const auto headers = RxToolchain::LoadHeaders(std::filesystem::path(argv[6]) / "rx");
         const auto start = std::chrono::steady_clock::now();
         const auto report = RxConvert::ConvertGame(argv[1], argv[2], argv[3], argv[4], argv[5], headers, options,

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 
 HOST = None
@@ -110,6 +111,41 @@ def make_base(path, frameworks=FRAMEWORKS, extra=(), executable=None, streamed=F
         target.close()
 
 
+def make_sparse_base_with_large_game_library(path, library_size):
+    small = Path(path).with_suffix(".small.ipa")
+    make_base(small)
+    raw = small.read_bytes()
+    eocd = raw.rfind(b"PK\x05\x06")
+    if eocd < 0:
+        raise AssertionError("synthetic base ZIP has no EOCD")
+    entry_count = struct.unpack_from("<H", raw, eocd + 10)[0]
+    central_size, central_offset = struct.unpack_from("<II", raw, eocd + 12)
+    central = raw[central_offset:central_offset + central_size]
+    checksum = 0
+    zeros = bytes(1 << 20)
+    remaining = library_size
+    while remaining:
+        size = min(remaining, len(zeros))
+        checksum = zlib.crc32(zeros[:size], checksum)
+        remaining -= size
+    name = GAME.encode()
+    local_offset = central_offset
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0, checksum, library_size, library_size, len(name), 0) + name
+    central_record = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0, 0, checksum,
+        library_size, library_size, len(name), 0, 0, 0, 0, 0o100755 << 16, local_offset) + name
+    new_central_offset = local_offset + len(local) + library_size
+    eocd_record = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, entry_count + 1, entry_count + 1,
+        central_size + len(central_record), new_central_offset, 0)
+    with open(path, "wb") as output:
+        output.write(raw[:central_offset])
+        output.write(local)
+        output.seek(library_size, os.SEEK_CUR)
+        output.write(central)
+        output.write(central_record)
+        output.write(eocd_record)
+    small.unlink()
+
+
 def run(*arguments):
     return subprocess.run([HOST, *map(str, arguments)], capture_output=True, text=True)
 
@@ -127,6 +163,69 @@ class GamePackageTests(unittest.TestCase):
 
     def package(self):
         return run("package", self.base, self.game, self.output, "RxPlayer")
+
+    def test_game_artifact_limits_raise_only_member_ceiling_within_zip32(self):
+        result = run("limits")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        limits = json.loads(result.stdout)
+        self.assertEqual(limits["libraryMemberBytes"], 3 * 1024**3)
+        self.assertEqual(limits["expandedArchiveBytes"], 3 * 1024**3)
+        self.assertEqual(limits["archiveBytes"], 0xfffffffe)
+        self.assertEqual(limits["zip32MemberBytes"], 0xfffffffe)
+
+    def test_oversized_game_artifact_reports_actual_size_and_safe_limits(self):
+        expected = 3 * 1024**3 + 1
+        try:
+            with self.game.open("wb") as library:
+                library.truncate(expected)
+        except OSError as error:
+            self.skipTest(f"sparse large-file fixture is unavailable: {error}")
+        result = run("inspect-large", self.game)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"game library size {expected} bytes", result.stderr)
+        self.assertIn(f"configured member limit of {3 * 1024**3} bytes", result.stderr)
+        self.assertIn("ZIP32 member maximum 4294967294 bytes", result.stderr)
+        wrapped = run("wrap", self.game, "large.ipa", self.output)
+        self.assertNotEqual(wrapped.returncode, 0)
+        self.assertIn(f"file size {expected} bytes", wrapped.stderr)
+        self.assertIn(f"configured ZIP32 wrapper member limit of {3 * 1024**3} bytes", wrapped.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_existing_game_ipa_with_large_library_is_inspected_with_profile_limits(self):
+        library_size = (1 << 30) + 1
+        make_sparse_base_with_large_game_library(self.base, library_size)
+        result = run("inspect-base", self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        base = json.loads(result.stdout)
+        self.assertTrue(base["hasGameLibrary"])
+        self.assertGreater(base["expandedBytes"], library_size)
+
+    def test_linked_game_recovery_is_validated_and_never_overwrites(self):
+        self.game.write_bytes(make_game())
+        make_base(self.base)
+        frameworks = FRAMEWORKS
+        result = run("persist-linked", self.root, "attempt-1", self.game, self.base, "RxPlayer", "PPSA02929", "Synthetic Game", *frameworks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(result.stdout)
+        library = Path(saved["library"])
+        manifest = Path(saved["manifest"])
+        self.assertTrue(library.is_file())
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(saved["sha256"], hashlib.sha256(library.read_bytes()).hexdigest())
+        self.assertEqual(saved["bytes"], library.stat().st_size)
+        self.assertIn("state=linked-library-validated", manifest.read_text())
+        self.assertIn('titleId="PPSA02929"', manifest.read_text())
+        self.assertIn("baseIPASHA256=" + hashlib.sha256(self.base.read_bytes()).hexdigest(), manifest.read_text())
+        retry = self.root / "package-retry.ipa"
+        package = run("package", self.base, library, retry, "RxPlayer")
+        self.assertEqual(package.returncode, 0, package.stderr)
+        with zipfile.ZipFile(retry) as archive:
+            self.assertEqual(archive.read(GAME), self.game.read_bytes())
+        self.assertEqual(saved["sha256"], hashlib.sha256(library.read_bytes()).hexdigest())
+        rejected = run("persist-linked", self.root, "attempt-1", self.game, self.base, "RxPlayer", "PPSA02929", "Synthetic Game", *frameworks)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("already exists", rejected.stderr)
+        self.assertEqual(saved["sha256"], hashlib.sha256(library.read_bytes()).hexdigest())
 
     def assertRejected(self, pattern):
         result = self.package()

@@ -22,6 +22,14 @@ struct RecoveredConversionJournal {
     std::string report;
 };
 
+struct ConversionJournalFinish {
+    bool resourcesPublished = false;
+    bool terminalPublished = false;
+    bool terminalDurable = false;
+    bool stageRecorded = false;
+    bool Complete() const { return resourcesPublished && terminalPublished && terminalDurable && stageRecorded; }
+};
+
 class ConversionJournal {
 public:
     static std::unique_ptr<ConversionJournal> Create(const std::filesystem::path& documents, std::string_view id,
@@ -36,6 +44,7 @@ public:
     bool Checkpoint(std::string_view detail, std::string_view resources);
     bool Progress(std::string_view detail);
     bool Finish(ConversionTerminalState state, std::string_view detail, std::string_view resources);
+    ConversionJournalFinish FinishDetailed(ConversionTerminalState state, std::string_view detail, std::string_view resources);
     std::string DirectoryName() const;
 
 private:

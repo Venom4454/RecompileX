@@ -56,6 +56,17 @@ int main(int argc, char** argv) {
     Require(identity != RxConvert::ObjectKeyMaterial("headers", "source", {"-O0", "/one/part.cpp"}, "/one"), "optimization flag ignored");
     Require(identity != RxConvert::ObjectKeyMaterial("headers", "changed", {"-O1", "/one/part.cpp"}, "/one"), "source digest ignored");
     Require(identity != RxConvert::ObjectKeyMaterial("different", "source", {"-O1", "/one/part.cpp"}, "/one"), "compiler/header identity ignored");
+    RxConvert::CompilePreflight preflight;
+    preflight.misses.push_back({"Image.s", "assembly cache not supported", 32ull << 20, 0, 0, true});
+    Require(!RxConvert::RequiresCompilationAuthorization(preflight), "small non-C++ assembly miss unnecessarily required confirmation");
+    preflight.misses.push_back({"Part0000.cpp", "object is absent", 7ull << 20, 100001, 1, false});
+    preflight.uncachedCppSourceBytes = 7ull << 20;
+    Require(RxConvert::RequiresCompilationAuthorization(preflight), "complex uncached C++ work did not require authorization");
+    preflight.misses = {{"Part0001.cpp", "object is absent", 4ull << 20, 100, 1, false}};
+    preflight.uncachedCppSourceBytes = 4ull << 20;
+    Require(!RxConvert::RequiresCompilationAuthorization(preflight), "small single C++ miss was classified as substantial");
+    preflight.misses.push_back({"Part0002.cpp", "digest mismatch", 4ull << 20, 100, 1, false});
+    Require(RxConvert::RequiresCompilationAuthorization(preflight), "multiple C++ misses did not require authorization");
     const auto source = root / "compiled.o";
     std::vector<unsigned char> bytes(41);
     Put32(bytes, 0, 0xfeedfacfu);
@@ -70,9 +81,12 @@ int main(int argc, char** argv) {
     const auto object = root / "cached.o";
     const auto checksum = root / "cached.sha256";
     const RxConvert::ObjectDigest digest = Digest;
+    const auto missing = RxConvert::InspectCachedObject(object, checksum, digest);
+    Require(!missing.valid && missing.reason == "object is absent", "missing cache entry reason is not actionable");
     Require(!RxConvert::CachedObjectMatches(object, checksum, digest), "missing cache entry was accepted");
     Require(RxConvert::PublishCachedObject(source, object, checksum, digest), "valid object did not publish to cache");
     Require(RxConvert::CachedObjectMatches(object, checksum, digest), "published cache entry did not verify");
+    Require(RxConvert::InspectCachedObject(object, checksum, digest).valid, "verified cache inspection rejected a valid hit");
     auto changed = bytes;
     changed.back() = 10;
     Write(object, changed);
@@ -80,6 +94,8 @@ int main(int argc, char** argv) {
     Require(RxConvert::PublishCachedObject(source, object, checksum, digest), "cache repair did not republish verified object");
     Require(RxConvert::CachedObjectMatches(object, checksum, digest), "repaired cache entry did not verify");
     Write(checksum, std::vector<unsigned char>{'b', 'a', 'd', '\n'});
+    const auto mismatched = RxConvert::InspectCachedObject(object, checksum, digest);
+    Require(!mismatched.valid && mismatched.reason == "object SHA-256 does not match its sidecar", "digest mismatch reason is not actionable");
     Require(!RxConvert::CachedObjectMatches(object, checksum, digest), "mismatched digest metadata was accepted");
     Require(RxConvert::PublishCachedObject(source, object, checksum, digest), "cache did not recover from mismatched digest metadata");
     std::ofstream(checksum, std::ios::app) << "incomplete replacement\n";
@@ -89,6 +105,8 @@ int main(int argc, char** argv) {
     Require(RxConvert::PublishCachedObject(source, object, checksum, digest), "interrupted entry repair failed");
     const auto invalid = root / "invalid.o";
     Write(invalid, std::vector<unsigned char>{0, 1, 2});
+    Require(RxConvert::InspectCachedObject(invalid, checksum, digest).reason == "object is not a valid arm64 Mach-O object",
+            "invalid Mach-O cache reason is not actionable");
     Require(!RxConvert::PublishCachedObject(invalid, object, checksum, digest), "non-Mach-O object was published");
     const auto orphan = root / "interrupted.o.part-test";
     std::filesystem::copy_file(source, orphan);

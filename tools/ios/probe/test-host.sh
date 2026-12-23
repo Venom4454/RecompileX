@@ -58,6 +58,7 @@ python3 "$script_dir/test_package_rx_probe_app.py"
 "$cxx" "${strict[@]}" "$script_dir/PlaintextExtractionSelfTest.cpp"
 "$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/SelfUnwrap.cpp"
 "$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/ConversionJournal.cpp"
+"$cxx" "${strict[@]}" "$repo_root/tools/ios/convert/LinkedGameRecovery.cpp"
 "$cxx" "${strict[@]}" "${includes[@]}" "$script_dir/Probe.cpp"
 "$cxx" "${strict[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/src/GuestImage.cpp"
 "$cxx" "${strict[@]}" "$repo_root/core/recompiler/tests/CheckedSize.cpp"
@@ -97,7 +98,8 @@ python3 "$repo_root/core/recompiler/tests/GuestImageStreaming.py" "$build_dir/gu
 "$cxx" "${common[@]}" "$script_dir/IpaArchive.cpp" "$script_dir/IpaArchiveHost.cpp" -lz -o "$build_dir/ipa_archive_host"
 python3 "$script_dir/test_ipa_archive.py" "$build_dir/ipa_archive_host"
 
-"$cxx" "${common[@]}" "$script_dir/IpaArchive.cpp" "$script_dir/GamePackage.cpp" "$script_dir/GamePackageHost.cpp" -lz -o "$build_dir/game_package_host"
+"$cxx" "${common[@]}" "$script_dir/IpaArchive.cpp" "$script_dir/GamePackage.cpp" \
+    "$repo_root/tools/ios/convert/LinkedGameRecovery.cpp" "$script_dir/GamePackageHost.cpp" -lz -o "$build_dir/game_package_host"
 python3 "$script_dir/test_game_package.py" "$build_dir/game_package_host"
 
 "$cxx" "${common[@]}" "$script_dir/IpaArchive.cpp" "$script_dir/GamePackage.cpp" "$script_dir/LinkInputs.cpp" "$script_dir/LinkInputsHost.cpp" -lz -o "$build_dir/link_inputs_host"

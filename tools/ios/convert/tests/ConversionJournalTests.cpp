@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <atomic>
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -86,6 +87,26 @@ void CancellationAndFailureStates() {
     std::filesystem::remove_all(root);
 }
 
+void NewerTerminalBeatsOlderInterruptedRun() {
+    const auto root = TemporaryDirectory();
+    {
+        auto interrupted = RxConvert::ConversionJournal::Create(root, "older-interrupted", "input=older.elf");
+        Require(interrupted->Checkpoint("stage=translation checkpoint", "sample=old"), "older interrupted checkpoint failed");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    {
+        auto failed = RxConvert::ConversionJournal::Create(root, "newer-failed", "input=newer.elf");
+        const auto finish = failed->FinishDetailed(RxConvert::ConversionTerminalState::Failed, "new package-bound failure", "sample=new");
+        Require(finish.Complete(), "durable terminal publication status was incomplete");
+        Require(finish.terminalPublished && finish.terminalDurable, "terminal marker publication was not reported durable");
+    }
+    const auto recovered = RxConvert::ConversionJournal::RecoverLatest(root);
+    Require(recovered && recovered->state == "failed", "older interrupted run hid a newer terminal failure");
+    Require(recovered->report.find("input=newer.elf") != std::string::npos, "newest run identity was not selected");
+    Require(recovered->report.find("input=older.elf") == std::string::npos, "stale older run was selected");
+    std::filesystem::remove_all(root);
+}
+
 void MalformedTerminalIsNotCompletion() {
     const auto root = TemporaryDirectory();
     {
@@ -102,6 +123,24 @@ void MalformedTerminalIsNotCompletion() {
     Require(recovered && recovered->state == "interrupted", "an unrecognized terminal state was accepted as completion");
     Require(recovered->report.find("Terminal marker is malformed") != std::string::npos,
             "malformed terminal state lacks a recovery diagnostic");
+    std::filesystem::remove_all(root);
+}
+
+void TerminalPublicationFailureIsExplicit() {
+    const auto root = TemporaryDirectory();
+    std::string name;
+    {
+        auto journal = RxConvert::ConversionJournal::Create(root, "terminal-failure", "input=synthetic.elf");
+        name = journal->DirectoryName();
+        std::filesystem::create_directory(root / name / "terminal");
+        const auto finish = journal->FinishDetailed(RxConvert::ConversionTerminalState::Failed, "terminal write injected failure", "");
+        Require(!finish.terminalPublished && !finish.terminalDurable, "failed terminal marker was reported published");
+        Require(!finish.Complete(), "failed terminal marker was reported as a complete journal finish");
+    }
+    const auto recovered = RxConvert::ConversionJournal::RecoverLatest(root);
+    Require(recovered && recovered->state == "interrupted", "missing terminal publication was not recovered as interrupted");
+    Require(recovered->report.find("terminal write injected failure") != std::string::npos,
+            "last available stage diagnostic did not survive terminal write failure");
     std::filesystem::remove_all(root);
 }
 
@@ -145,7 +184,9 @@ int main() {
         SaturationAndTerminal();
         InterruptedPublicationRecovery();
         CancellationAndFailureStates();
+        NewerTerminalBeatsOlderInterruptedRun();
         MalformedTerminalIsNotCompletion();
+        TerminalPublicationFailureIsExplicit();
         SymlinkAndConcurrentWrites();
         std::cout << "conversion journal rotation, terminal state, recovery and no-follow tests passed\n";
         return 0;

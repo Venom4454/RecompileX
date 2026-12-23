@@ -87,6 +87,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         add_subdirectory("${rx_root}/3rdparty/zydis" zydis EXCLUDE_FROM_ALL)
         add_library(rx_convert STATIC "${rx_root}/tools/ios/convert/Convert.cpp"
             "${rx_root}/tools/ios/convert/ConversionJournal.cpp"
+            "${rx_root}/tools/ios/convert/LinkedGameRecovery.cpp"
             "${rx_root}/tools/ios/convert/SelfUnwrap.cpp"
             "${rx_root}/core/recompiler/src/ElfImage.cpp" "${rx_root}/core/recompiler/src/Translator.cpp" "${rx_root}/core/recompiler/src/GuestImage.cpp")
         target_include_directories(rx_convert PUBLIC "${rx_root}/tools/ios/convert" "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${rx_root}/core/recompiler/src")
@@ -138,6 +139,7 @@ else()
         add_test(NAME ipa_archive_malformed COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/test_ipa_archive.py" $<TARGET_FILE:ipa_archive_host>)
         add_executable(game_package_host GamePackageHost.cpp)
+        target_sources(game_package_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../convert/LinkedGameRecovery.cpp")
         target_link_libraries(game_package_host PRIVATE probe_image)
         add_test(NAME game_package COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/test_game_package.py" $<TARGET_FILE:game_package_host>)

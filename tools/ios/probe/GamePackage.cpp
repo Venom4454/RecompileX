@@ -229,7 +229,9 @@ void ValidateExtra(Bytes bytes, std::size_t offset, std::size_t length) {
 Directory ReadDirectory(Input& input, const StreamLimits& limits) {
     CheckCancelled(limits);
     const auto size = input.Size();
-    if (size < 22 || size > limits.archiveBytes) throw std::runtime_error("ZIP archive size is outside the supported bounds");
+    if (size < 22 || size > limits.archiveBytes)
+        throw std::runtime_error("ZIP archive size " + std::to_string(size) + " bytes is outside the configured archive limit of " +
+            std::to_string(limits.archiveBytes) + " bytes (ZIP32 archive maximum 4294967294 bytes)");
     const auto tailLength = static_cast<std::size_t>(std::min<std::uint64_t>(size, 65557));
     const auto tailStart = size - tailLength;
     const auto tail = input.Read(tailStart, tailLength);
@@ -294,7 +296,9 @@ Directory ReadDirectory(Input& input, const StreamLimits& limits) {
         if (member.method == 0 && member.compressed != member.expanded) throw std::runtime_error("stored ZIP sizes disagree: " + member.path);
         if (member.expanded > limits.entryBytes || member.expanded > limits.expandedBytes ||
             directory.expanded > limits.expandedBytes - member.expanded)
-            throw std::runtime_error("ZIP expanded data exceeds the supported bounds");
+            throw std::runtime_error("ZIP member " + member.path + " expands to " + std::to_string(member.expanded) +
+                " bytes; accumulated expanded size " + std::to_string(directory.expanded) + " bytes exceeds configured per-member limit " +
+                std::to_string(limits.entryBytes) + " or aggregate expanded limit " + std::to_string(limits.expandedBytes) + " bytes");
         directory.expanded += member.expanded;
         directory.compressed += member.compressed;
         if (std::uint64_t(local) + 30 > centralOffset) throw std::runtime_error("ZIP local header overlaps the central directory");
@@ -632,7 +636,12 @@ void WriteCentral(Output& output, const std::vector<Written>& written, const Str
 
 Written DeflateFile(Input& input, Output& output, const std::string& path, std::uint32_t mode, Sha256& hash,
                     const StreamLimits& limits, Progress& progress) {
-    if (input.Size() > limits.entryBytes || input.Size() > 0xffffffffu) throw std::runtime_error("file is too large for the archive: " + path);
+    const auto maximumBytes = std::min({limits.entryBytes, limits.expandedBytes, std::uint64_t{0xfffffffeu}});
+    if (input.Size() > maximumBytes)
+        throw std::runtime_error("archive member " + path + " is " + std::to_string(input.Size()) +
+            " bytes; configured maximum is " + std::to_string(maximumBytes) +
+            " bytes (ZIP32 member maximum 4294967294 bytes; expanded archive limit " +
+            std::to_string(limits.expandedBytes) + " bytes)");
     Written written;
     written.member.path = path;
     written.member.method = 8;
@@ -988,8 +997,12 @@ BaseApplication ReadBaseFrameworks(const std::filesystem::path& ipa, const std::
 
 GameLibrary InspectGameLibrary(const std::filesystem::path& path, const std::vector<std::string>& frameworks, const StreamLimits& limits) {
     Input input(path);
-    if (input.Size() < 32 || input.Size() > limits.entryBytes || input.Size() > 0xffffffffu)
-        throw std::runtime_error("game library size is outside the supported bounds");
+    const auto maximumBytes = std::min({limits.entryBytes, limits.expandedBytes, std::uint64_t{0xfffffffeu}});
+    if (input.Size() < 32 || input.Size() > maximumBytes)
+        throw std::runtime_error("game library size " + std::to_string(input.Size()) +
+            " bytes is outside the configured member limit of " + std::to_string(maximumBytes) +
+            " bytes (ZIP32 member maximum 4294967294 bytes; expanded archive limit " +
+            std::to_string(limits.expandedBytes) + " bytes)");
     const auto header = input.Read(0, 32);
     const std::uint64_t commandsSize = Get32(header, 20);
     if (commandsSize > input.Size() - 32 || commandsSize > limits.metadataBytes) throw std::runtime_error("game library load commands exceed the file");
@@ -1020,6 +1033,11 @@ GameLibrary InspectGameLibrary(const std::filesystem::path& path, const std::vec
     library.sdk = mach.sdk;
     library.codeSignature = mach.signature;
     return library;
+}
+
+StreamLimits GameArtifactStreamLimits(StreamLimits limits) {
+    limits.entryBytes = std::min(limits.expandedBytes, std::uint64_t{0xfffffffeu});
+    return limits;
 }
 
 GamePackage PackageGame(const std::filesystem::path& baseIpa, const std::filesystem::path& libraryPath,
@@ -1145,7 +1163,11 @@ StoredArchive WrapStored(const std::filesystem::path& inputPath, const std::stri
     StoredArchive result;
     Transact(outputZip, [&](const std::filesystem::path& temporary) {
         Input input(inputPath);
-        if (input.Size() > limits.entryBytes || input.Size() > 0xffffffffu) throw std::runtime_error("file is too large to wrap in a ZIP32 archive");
+        const auto maximumBytes = std::min({limits.entryBytes, limits.expandedBytes, std::uint64_t{0xfffffffeu}});
+        if (input.Size() > maximumBytes)
+            throw std::runtime_error("file size " + std::to_string(input.Size()) + " bytes is outside the configured ZIP32 wrapper member limit of " +
+                std::to_string(maximumBytes) + " bytes (ZIP32 member maximum 4294967294 bytes; expanded archive limit " +
+                std::to_string(limits.expandedBytes) + " bytes)");
         Progress progress(limits, input.Size() * 2);
         Output output(temporary);
         Written written;

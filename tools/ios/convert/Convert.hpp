@@ -2,6 +2,7 @@
 #define RX_IOS_CONVERT_HPP
 
 #include "LinkInputs.hpp"
+#include "CompilationCache.hpp"
 #include "Toolchain.hpp"
 #include <atomic>
 #include <cstddef>
@@ -23,7 +24,11 @@ struct ConvertOptions {
     std::string executableName = "RxPlayer";
     std::filesystem::path playerUpdate;
     std::filesystem::path cache;
+    std::filesystem::path recoveryDocuments;
+    std::string recoveryIdentifier;
     std::function<std::optional<std::uint64_t>()> availableProcessMemory;
+    std::function<bool(const CompilePreflight&)> authorizeCompilation;
+    const std::atomic_bool* paused = nullptr;
 };
 
 struct StageTime {
@@ -38,6 +43,7 @@ struct ConvertReport {
     std::filesystem::path gameLibrary;
     std::filesystem::path ipa;
     std::filesystem::path zip;
+    std::filesystem::path linkedRecovery;
     std::size_t functions = 0;
     std::size_t instructions = 0;
     std::size_t untranslated = 0;

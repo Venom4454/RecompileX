@@ -56,6 +56,12 @@ signature="$repo_root/core/relinker/elfpatcher/src/macos/MacOsCodeSignature.cpp"
     "$script_dir/probe/PkgInspectorHost.cpp" "$signature" -lz -o "$sanitizer_dir/pkg_inspector_host_sanitized"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     python3 "$script_dir/probe/test_pkg_inspector.py" "$sanitizer_dir/pkg_inspector_host_sanitized"
+"$cxx" -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+    "$script_dir/probe/IpaArchive.cpp" "$script_dir/probe/GamePackage.cpp" \
+    "$repo_root/tools/ios/convert/LinkedGameRecovery.cpp" "$script_dir/probe/GamePackageHost.cpp" -lz \
+    -o "$sanitizer_dir/game_package_host_sanitized"
+ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    python3 "$script_dir/probe/test_game_package.py" "$sanitizer_dir/game_package_host_sanitized"
 
 if [ "$(uname -s)" = Darwin ]; then
     if [ -z "$build_dir" ]; then

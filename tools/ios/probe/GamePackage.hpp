@@ -38,6 +38,8 @@ struct StreamLimits {
     std::function<void(std::uint64_t done, std::uint64_t total)> progress;
 };
 
+StreamLimits GameArtifactStreamLimits(StreamLimits limits = {});
+
 struct BaseApplication {
     std::string appRoot;
     std::vector<std::uint8_t> infoPlist;

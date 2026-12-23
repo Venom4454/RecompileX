@@ -97,8 +97,14 @@ std::optional<std::string> ReadAt(int directory, const char* name, std::size_t m
     return output;
 }
 
-bool AtomicReplace(int directory, const char* name, std::string_view bytes, std::size_t maximum) {
-    if (bytes.size() > maximum) return false;
+enum class AtomicPublication {
+    NotPublished,
+    PublishedDurabilityUncertain,
+    Durable,
+};
+
+AtomicPublication AtomicReplaceDetailed(int directory, const char* name, std::string_view bytes, std::size_t maximum) {
+    if (bytes.size() > maximum) return AtomicPublication::NotPublished;
     std::string temporary;
     Descriptor descriptor;
     for (unsigned attempt = 0; attempt < 16; ++attempt) {
@@ -108,16 +114,20 @@ bool AtomicReplace(int directory, const char* name, std::string_view bytes, std:
         descriptor = Descriptor(::openat(directory, temporary.c_str(),
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
         if (descriptor.Get() >= 0) break;
-        if (errno != EEXIST) return false;
+        if (errno != EEXIST) return AtomicPublication::NotPublished;
     }
-    if (descriptor.Get() < 0) return false;
+    if (descriptor.Get() < 0) return AtomicPublication::NotPublished;
     const bool written = WriteAll(descriptor.Get(), bytes);
     const bool synced = written && Sync(descriptor.Get());
     if (!synced || ::renameat(directory, temporary.c_str(), directory, name) != 0) {
         static_cast<void>(::unlinkat(directory, temporary.c_str(), 0));
-        return false;
+        return AtomicPublication::NotPublished;
     }
-    return Sync(directory);
+    return Sync(directory) ? AtomicPublication::Durable : AtomicPublication::PublishedDurabilityUncertain;
+}
+
+bool AtomicReplace(int directory, const char* name, std::string_view bytes, std::size_t maximum) {
+    return AtomicReplaceDetailed(directory, name, bytes, maximum) == AtomicPublication::Durable;
 }
 
 std::string BoundedRecord(std::string_view value) {
@@ -248,13 +258,21 @@ bool ConversionJournal::Progress(std::string_view detail) {
 }
 
 bool ConversionJournal::Finish(ConversionTerminalState state, std::string_view detail, std::string_view resources) {
+    return FinishDetailed(state, detail, resources).Complete();
+}
+
+ConversionJournalFinish ConversionJournal::FinishDetailed(ConversionTerminalState state, std::string_view detail,
+                                                            std::string_view resources) {
     std::lock_guard lock(mutex_);
     const std::string terminal = "state=" + TerminalName(state) + "\ndetail=" + BoundedRecord(detail);
-    const bool resourcesWritten = resources.empty() || AtomicReplace(directory_, "resources", BoundedRecord(resources), CheckpointLimit);
-    const bool terminalWritten = AtomicReplace(directory_, "terminal", terminal, TerminalLimit);
+    ConversionJournalFinish result;
+    result.resourcesPublished = resources.empty() || AtomicReplace(directory_, "resources", BoundedRecord(resources), CheckpointLimit);
+    const auto terminalPublication = AtomicReplaceDetailed(directory_, "terminal", terminal, TerminalLimit);
+    result.terminalPublished = terminalPublication != AtomicPublication::NotPublished;
+    result.terminalDurable = terminalPublication == AtomicPublication::Durable;
     const std::string stage = "terminal " + TerminalName(state) + ": " + BoundedRecord(detail);
-    const bool stageWritten = AppendBounded(directory_, "stages", stage, StageLimit);
-    return resourcesWritten && terminalWritten && stageWritten;
+    result.stageRecorded = AppendBounded(directory_, "stages", stage, StageLimit);
+    return result;
 }
 
 std::string ConversionJournal::DirectoryName() const {
@@ -272,10 +290,8 @@ std::optional<RecoveredConversionJournal> ConversionJournal::RecoverLatest(const
         void operator()(DIR* directory) const { if (directory) static_cast<void>(::closedir(directory)); }
     };
     std::unique_ptr<DIR, DirectoryCloser> directories(raw);
-    std::optional<RecoveredConversionJournal> latestInterrupted;
-    std::optional<RecoveredConversionJournal> latestTerminal;
-    std::uint64_t latestInterruptedTime = 0;
-    std::uint64_t latestTerminalTime = 0;
+    std::optional<RecoveredConversionJournal> latest;
+    std::uint64_t latestTime = 0;
     while (const auto* entry = ::readdir(directories.get())) {
         const std::string name(entry->d_name);
         constexpr std::string_view prefix = "RecompileX-Game-";
@@ -308,18 +324,12 @@ std::optional<RecoveredConversionJournal> ConversionJournal::RecoverLatest(const
                 recovered.report += "\nTerminal marker is malformed; conversion classified as interrupted.\n";
             }
         }
-        if (recovered.state == "interrupted") {
-            if (!latestInterrupted || time >= latestInterruptedTime) {
-                latestInterrupted = std::move(recovered);
-                latestInterruptedTime = time;
-            }
-        } else if (!latestTerminal || time >= latestTerminalTime) {
-            latestTerminal = std::move(recovered);
-            latestTerminalTime = time;
+        if (!latest || time >= latestTime) {
+            latest = std::move(recovered);
+            latestTime = time;
         }
     }
-    if (latestInterrupted) return latestInterrupted;
-    return latestTerminal;
+    return latest;
 }
 
 }
