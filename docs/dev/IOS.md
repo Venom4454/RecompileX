@@ -6,36 +6,67 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## Current P0: native compilation scalability after physical PRAGMATA translation
+## Current P0: recover the completed PRAGMATA conversion without repeating valid work
 
-The user now has the PRAGMATA game folder locally on iPhone, so further PKG
-extraction work is temporarily deferred. The user-reported `eboot.bin` is
-about 220 MB. On the latest physical test, iOS 27.3 / LiveContainer recognized
-the folder, prepared the base IPA in 0.1 s, unwrapped SELF in 0.6 s and relinked
-in 4.7 s. The 224,287,088-byte relinked ELF produced 328,655 discovered
-functions and 32,036,061 translated instructions. Translation completed in
-52.8 s, emitting 5,902,705,266 bytes of C++ (largest function 56,690,713 bytes;
-largest unit 186,582,279 bytes). Guest image generation completed in 0.7 s.
-Native compilation began with 35 cache misses, no cached objects and at most
-three workers; the app then terminated before reporting further compiler
-progress. Native linking was not reached. The journal recovered the interrupted
-attempt, but no corresponding iOS system or Analytics crash report was
-available. The last sample before termination was current footprint
-90,916,968 bytes, kernel lifetime physical-footprint peak 2,154,581,536 bytes,
-available process memory 8,499,017,624 bytes and free storage 5,693,440,000
-bytes. These are not compiler-peak measurements. The termination cause remains
-unknown: jetsam, resource exhaustion, LLVM fault, stack failure or another
-defect is not established. The earlier translate-stage crash report is
-superseded by this completed-translation evidence. The relinker PLT messages
-do not justify title-specific patches.
+The latest physical report says PRAGMATA completed 839 compiler jobs in
+84,258.5 seconds (about 23 h 24 min), with 1,298,573,720 bytes of compiled
+object data, and linked in 1.2 s. Packaging then failed at the installed
+build's “game library size is outside the supported bounds” check. That build
+was revision `799a2775790c162f12b1b87c0709e74cf144f603`. The report did not
+give the linked `Game.dylib` size, so do not equate the object total with the
+library size or infer whether the linked binary fits the revised bound. The
+user found no linked dylib in the cache. `Documents/ConvertCache/PPSA02530`
+survived (about 1,701 items / 1,189,971,602 bytes) and has been backed up. The
+next local app can safely re-run the short translation/link stages and first
+validate those cache objects; if they match the unchanged source/argument/
+header/compiler cache identity, it should reuse them and re-link without
+recompiling. If misses remain, the app lists reasons and asks before substantial
+compiler work. A failed package after a new link keeps a separately validated
+`Documents/RecompileX-Linked/<attempt>/Game.dylib` for **4. Package Game**.
 
-P0 is reliable large native compilation and continuing conversion. P1 is
-native-link scalability. P2 is PRAGMATA runtime, graphics, shader and gameplay
-compatibility. Preserve Phase E's accepted PKG inspection/extraction code but
-defer further extraction work and the pending self-test eligibility retest.
-Keep on-screen touch controls deferred. Every integrated RxProbe validation
-must use `rxprobe-toolchain-ipa` (“RxProbe with on-device toolchain”), not the
-reduced diagnostic workflow.
+The application packaging profile now sets an individual ZIP member ceiling to
+`min(3 GiB, 4,294,967,294 bytes)` and retains 3 GiB aggregate expanded IPA
+content. The underlying ZIP32 archive ceiling stays 4,294,967,294 bytes;
+`0xffffffff` is reserved as the 32-bit sentinel, ZIP64 is not accepted, and a
+stored LiveContainer wrapper still validates all member sizes and hashes. The
+3 GiB value is an application safety bound, not an iOS or LiveContainer loading
+limit. The unsigned RxPlayer base remains mandatory; signed/provisioned bases
+are rejected. Game libraries must be ARM64 iPhoneOS `MH_DYLIB` images with the
+required exports, compatible deployment version, `@rpath/Game.dylib` install
+name and dependencies supplied by the base or supported system paths. An
+ad-hoc code signature on the library is allowed because LiveContainer
+re-signs it. No actual IPA, LiveContainer ZIP or `Game.dylib` size from the
+failed package attempt was provided, so the next build must print actual
+64-bit sizes before it can report whether the new limit is sufficient.
+
+**Resume Conversion** resumes an in-process pause at the next safe checkpoint.
+After app closure, forced termination, reboot or a compatible update it now
+reopens the local folder and base IPA pickers; the converter validates its
+existing cache and exposes each hit/miss before compiler admission. Completed
+objects are atomic and survive in Documents. Active in-process Clang jobs are
+not safely preempted; if the app dies before a job's object and digest sidecar
+are both published, that job must repeat. Translation output remains in
+temporary per-attempt work and is regenerated on restart; completed cached
+objects can still be reused after the generated source is recreated. Linking
+repeats from validated objects if no persistent linked artifact exists. A
+completed link is retained for packaging-only retry. Pause affects translation
+at function boundaries, stops admission of future compiler jobs, waits for
+active jobs, checks between later stages, and is observed by streaming package
+progress. This is resumable work through validated artifacts/cache, not a
+claim that every translation instruction or active compiler invocation has a
+durable continuation point.
+
+The 799a277 object-cache backup and the linked result are not present in this
+workspace; do not claim actual cache hit counts or packaging readiness until
+the new build performs its read-only cache preflight on-device. Keep the
+nearly 24-hour compile investigation separate: do not change compiler flags,
+LLVM pin, source partitioning or object-key inputs before using the cache for
+recovery. Current priorities are P0 packaging/cache recovery, P0 robust resume,
+P1 compiler-duration investigation and P2 PRAGMATA gameplay/runtime validation.
+Preserve the accepted PKG inspector/extractor and defer its remaining physical
+self-test eligibility retest; touch controls remain deferred. Any integrated
+validation must use `rxprobe-toolchain-ipa` (“RxProbe with on-device toolchain”).
+No integrated build is started by this documentation or these source changes.
 
 The current Dreaming Sarah gameplay milestone used a desktop-generated
 `Game.dylib`; it is not the on-device conversion acceptance test. The required
@@ -57,7 +88,9 @@ the check runs again before each later job, and already-active jobs complete
 normally. This is a conservative heuristic, not a memory safety guarantee.
 The native converter also checks a 1 GiB free-storage floor for generated
 source at least 1 GiB; it cannot predict output-object, cache or link size.
-No large PRAGMATA object has yet been compiled or linked with this change.
+The latest user report now confirms native compilation and linking completed,
+but provides no per-job diagnostics for the long run and no physical success
+for the revised packager.
 
 `tools/ios/convert_game.py` remains the Linux/reference orchestration. It
 launches SELF unwrapping, CMake-built C++ `relinker`, `rx` and `rx_image`,
@@ -548,6 +581,42 @@ uses it: choose the unsigned RxPlayer base IPA (for example
 `Game.dylib` is replaced) and the game library (`Game.dylib` or
 `<TitleID>.dylib`) together in Files. The app tells them apart by their first
 bytes.
+
+The conversion app's game-artifact profile allows an individual expanded ZIP
+member up to 3 GiB and keeps aggregate expanded IPA content at 3 GiB. ZIP32
+archive records independently cap an archive/member at 4,294,967,294 bytes;
+ZIP64 and the `0xffffffff` sentinel are rejected. These are conservative
+packager bounds, not a promise that iOS or LiveContainer can install every
+artifact at the bound. The old conversion path used a 1 GiB per-entry default,
+which rejected the reported PRAGMATA package before any IPA was produced.
+The latest physical report did not include the linked library's byte size, so
+check the new app's `linked game library: N bytes` diagnostic against these
+ceilings. It must also fit alongside the base IPA under the 3 GiB expanded
+content bound. The base must remain unsigned and unprovisioned. The output IPA
+remains unsigned for local installation/signing, and the stored ZIP is checked
+before LiveContainer import; LiveContainer/iOS loader maximums have not been
+measured here.
+
+After a link, RxProbe preserves and validates a copy at
+`Documents/RecompileX-Linked/<attempt UUID>/Game.dylib` plus `manifest.txt`.
+The manifest records library digest/size, Mach-O identity and base IPA digest;
+the unique recovery directory is never overwritten. If packaging fails, keep
+that file and tap **4. Package Game**, then select the same unsigned base IPA
+and the retained library in Files. This retries package/ZIP construction
+without another compile. The packaging flow retains direct recovery-root input
+paths rather than deleting them during picker cleanup. The separately stored
+compiler cache remains untouched by package retries.
+
+If the latest app was closed or the device rebooted during conversion, open
+**Resume Conversion**, select the same local game folder and same base IPA,
+and let the app validate the existing `Documents/ConvertCache/<title ID>`
+objects. It reports each verified hit and miss reason before compiler jobs;
+substantial remaining work requires an explicit in-app confirmation. A
+compatible app update retains Documents. Completed atomically published object
+and digest pairs can be reused. Translation output in per-attempt temporary
+storage is regenerated, and an in-flight Clang job may have to repeat if it
+did not publish a verified object before termination. A linked library already
+preserved under `RecompileX-Linked` can instead be packaged directly.
 
 The base must be a ZIP32 archive with exactly one `Payload/*.app`, the bundle
 identifier `com.recompilex.player` and the executable `RxPlayer` (checked from

@@ -120,8 +120,8 @@ reset or discard unique commits or edits to recover repository access.
   across attempts without proving all compiler/SDK/dependency inputs match.
   The portability/lifecycle hardening is published in `72d4d3de30243a64ec68301c1df0641c088a4280`; the 30-test Linux process/preflight suite passes. The first M4 run at `9f3e6edb8cf0f33eaccad48174df9a18cd42a06c` confirmed launcher setup, doctor, LLVM cache validation and historical baseline migration, then exposed two host-preflight portability defects before any integrated build. The detached-worker test now verifies failure state and lock release without asserting a platform-specific message; the launcher uses Bash built-ins to resolve script paths and tests the PATH-selected Homebrew command before its absolute fallback. These corrections still need read-only M4 preflight acceptance. Preserve the LLVM prefix, existing cache and migrated baseline. The next priority after preflight is a new IPA for physical PRAGMATA testing.
   See [iOS local build instructions](IOS.md#unified-local-mac-mini-build).
-- **P0 native compiler scalability and physical PRAGMATA continuation.** The
-  latest user report says 12/93 jobs completed, Part0064.cpp took 3,757.7 s,
+- **Earlier PRAGMATA compilation termination (superseded by the later completed run below).** The
+  previous user report said 12/93 jobs completed, Part0064.cpp took 3,757.7 s,
   and the process stopped with Part0000.cpp active. The 7.39 GB kernel lifetime
   footprint peak and 13 MB last available-memory reading make resource pressure
   plausible, but no Jetsam or other cause has been confirmed. The current source
@@ -141,6 +141,50 @@ reset or discard unique commits or edits to recover repository access.
   integrated `rxprobe-toolchain-ipa` build, then PRAGMATA conversion journal
   through native compile/link. Linux validation is not Apple SDK or physical
   acceptance. Preserve the LLVM pin and do not initiate a provider build.
+- **Current P0 — recover the completed PRAGMATA conversion without recompiling validated objects.**
+  The latest user report for installed revision `799a2775790c162f12b1b87c0709e74cf144f603`
+  says 839 compiler jobs completed over 84,258.5 seconds (about 23 h 24 min),
+  producing 1,298,573,720 bytes of object data; linking then completed in 1.2 s.
+  Packaging stopped at the app's former 1 GiB per-member policy. The linked
+  `Game.dylib` size was not included in the report; object bytes are not its
+  size. Preserve the existing `Documents/ConvertCache/PPSA02530` (about 1,701
+  items / 1,189,971,602 bytes, user-backed-up) and do not invalidate or delete
+  it. The safe app packaging profile now permits a 3 GiB individual member and
+  3 GiB total expanded IPA, while retaining the ZIP32 archive/member wire
+  ceiling of 4,294,967,294 bytes, ZIP integrity checks, unsigned app/template
+  checks, ARM64 Mach-O/install-name/export/dependency checks and LiveContainer
+  wrapping. No actual output IPA or ZIP sizes are available yet; loader and
+  LiveContainer real-world size ceilings are not established by these parser
+  limits. After linking, the converter copies and revalidates the library into
+  `Documents/RecompileX-Linked/<attempt>/Game.dylib`, with a manifest recording
+  its digest/size and the base IPA digest. The user can retry through **4.
+  Package Game** using the same base IPA and retained library, without compiling
+  again. Recovery is host-tested; no linked PRAGMATA binary was available here
+  to exercise its actual size.
+- **P0 — cache preflight and restart recovery.** Before compiler jobs, validate
+  each existing object and digest sidecar against the unchanged `recompilex-object-cache 1`
+  cache key inputs; report verified hits and each miss reason without deleting
+  or rewriting any old cache entry. Ask for explicit in-app authorization when
+  more than one C++ miss, at least 64 MiB uncached C++ source, a C++ unit at
+  least 8 MiB, at least 100,000 instructions, or a function at least 16 MiB is
+  involved. The exact cache contents still need a read-only on-device preflight
+  using the next integrated build. Pause stops new compiler admissions and
+  allows active in-process Clang calls to finish; those calls are not safely
+  interruptible. A durable **Resume Conversion** path reopens folder/base
+  selection after app restart/reboot/update and re-enters the same validated
+  cache path. Translation and any unfinished job may repeat; completed atomic
+  object-cache entries survive. Linking is brief and retries from verified
+  objects if it did not produce the persistent linked artifact. Do not call
+  this exact stage resumption. Packaging is independently retryable from the
+  retained verified library. Compiler performance work and compiler argument
+  changes remain separate so the 799a277 cache is not invalidated.
+- **P1 — investigate the nearly 24-hour compile separately.** The latest run
+  completed all 839 jobs and linking, but the report does not identify per-job
+  durations, cache state or exact linked-library size. Keep the existing LLVM
+  pin, source partitioning, optimization and cache identity unchanged for the
+  packaging recovery milestone. Use the next locally reviewed diagnostic
+  build only after the current source changes are independently reviewed; do
+  not start it here.
 - **Dreaming Sarah gameplay milestone (initial interactive scenes achieved; full offline acceptance remains open).**
   The user reports that physical iPhone Duo testing on December 15, 2026,
   demonstrated interactive Dreaming Sarah gameplay through LiveContainer with
@@ -167,9 +211,10 @@ reset or discard unique commits or edits to recover repository access.
 
   This initial gameplay milestone is previous physical evidence; complete
   offline on-device recompilation remains the overall acceptance goal. The
-  current P0 is large-executable native compilation scalability: translation
-  has physically completed on PRAGMATA, but compilation terminated before
-  native linking and the cause is unknown. Phase E package
+  earlier reports of translation or compilation termination are superseded by
+  the later user report that all 839 compiler jobs and native linking
+  completed; the current P0 is packaging recovery and preservation of that
+  work. Phase E package
   inspection/extraction is preserved but deferred while the user-provided
   PRAGMATA game folder is available locally on iPhone.
   Preserve native ARM64 recompilation,
@@ -194,10 +239,10 @@ reset or discard unique commits or edits to recover repository access.
   IPA nor its game binaries are changed by the tool. The user has physically
   confirmed the official icon and RecompileX display name inside LiveContainer.
 - **Official RecompileX website milestone complete.** The user confirms the live homepage renders official branding and the first gameplay milestone. Keep the existing converter, release assets, progress/history and input-mapper routes. Do not redeploy or pursue history caching/progress optimization absent a correctness issue. Cloud read-only checks of the five public routes were denied by outbound network policy; they are not independently confirmed in this session. See `docs/dev/WEBSITE.md`.
-- **Current P0 — native compilation scalability and continuing on-device conversion.** The latest user report says PRAGMATA translation completed 224,287,088-byte relinked ELF, 328,655 functions, 32,036,061 instructions and 5,902,707,992 generated C++ bytes in 56.6 seconds. Native compilation then completed 12/93 jobs; Part0064.cpp took 3,757.7 seconds and Part0000.cpp was active at unexpected termination. Peak lifetime footprint was 7,394,829,256 bytes and the final available-memory report was 13,045,912 bytes. The termination cause is unknown. This source update targets whole-function 8 MiB partitions weighted by instruction and label counts, removes repeated large module declarations, and selects compact non-inlined arithmetic helpers only for complex outlier units. It records Clang invocation/optimizer-pipeline boundaries and per-job resource observations, starts serially, then admits at most three ordinary workers based on live 5/7 GiB memory thresholds; complex units and assembly remain exclusive. Verified cache objects permit their iOS source files to be released. Two-times-pending-source plus 1 GiB storage reservation is a heuristic, not a compiler/output guarantee. Host Clang 19 benchmark evidence and test results are in [RECOMPILER.md](RECOMPILER.md); neither validates embedded LLVM 18 or iPhone compilation. The next physical evidence must show which units complete, whether linking is reached, and full function/instruction coverage. Do not infer Jetsam, memory or storage exhaustion, or an LLVM fault without evidence. Preserve the C++ reference backend and complete instruction semantics.
+- **Earlier large-executable compiler investigation (superseded as the immediate blocker).** The previous 12/93-job run, its 7.39 GB kernel lifetime peak and 13 MB last available-memory sample remain historical evidence with an unknown termination cause. The later user report confirms 839 compiler jobs and native linking completed. Keep prior whole-function translation, bounded source emission, adaptive scheduling, compiler diagnostics and cache validation. Do not modify optimization flags or cache-affecting arguments during the packaging-recovery step; separately investigate why the completed compile took 84,258.5 seconds.
 - **Integrated iOS build portability correction — local validation only.** At `f7102d6bcd9332511142872d24478e852ed961c6`, the user's Mac passed host preflight (280 cases: 269 passed, 11 skipped), CTest 4/4, the reported dense translator/image tests, and a locally built/cached LLVM 18.1.3 toolchain at pinned revision `c13b7485b87909fcf739f62cfa382b55407433c0`. Integrated Xcode 27.3 compilation then exposed a `std::max` mismatch between `std::uint64_t` and `std::filesystem::file_size`'s `std::uintmax_t`. Normalize filesystem sizes with checked 64-bit conversion before aggregation; preserve per-file errors and total-size overflow checks. Add a portable test using unsigned source/destination types that are compile-time distinct. No IPA was built and physical PRAGMATA acceptance remains pending. Preserve the installed LLVM cache identity and use the next local build only after the correction's host tests pass. No provider build is authorized.
 - **Second local integrated build blocker — Apple task VM peak field (user-reported, source `85303ca7c7716983818cbca5fee4a6ed11d6aa5c`).** The local Mac host preflight, 70/70 PKG sanitizer tests, iPhoneOS SDK 27.3 target settings and revision-bound stamp passed; the existing LLVM 18.1.3 install was reused. Xcode 27.3 stopped after 39 seconds because `task_vm_info` has no `peak_phys_footprint` member. Public XNU 11215.1.10, the iOS 18 generation, defines `ledger_phys_footprint_peak` in task VM info revision 3; its kernel fills this with the lifetime maximum of the physical-footprint ledger when the requested count includes revision 3. Use that supported kernel lifetime value, request only `TASK_VM_INFO_REV3_COUNT`, and separately validate returned counts for current `phys_footprint` (revision 1) and the revision-3 peak. Do not substitute resident-size peak or call the lifetime maximum conversion-only peak. The player overlay has a separate current-footprint call site and must validate its revision-1 result count. The local Mac must perform the next Apple compile; no IPA or physical PRAGMATA retest exists yet.
-- **P1 — ARM64 compilation and native-link measurements.** In-process Clang/LLD semantics and the existing cache identity rules are retained. The 8 MiB target still keeps each guest function intact; an oversized function is never text-split. High-complexity units use `-O0` plus hidden no-inline arithmetic helpers, while ordinary units retain `-O1`; compile arguments participate in cache identity. The user’s device completed 12 of 93 native compiler jobs, including a very long Part0064 job, then terminated before linking. Host Clang 19 results are synthetic and not a prediction of embedded LLVM 18 on iOS. Native linker memory, full large-game object storage and successful package output remain unmeasured.
+- **P1 — compilation performance after cache-preserving recovery.** The later device run completed 839 jobs and linking, but took 84,258.5 seconds; the user's report has no per-job durations, so the pathological cost distribution is not known. Existing source partitioning, compiler flags and object identity remain unchanged for recovery. Native linking completed in 1.2 s on this report. Output packaging and LiveContainer gameplay are still pending.
 - **P2 — PRAGMATA runtime compatibility, graphics, shaders and gameplay.** Resume only after conversion reliably completes translation and then compilation/linking. Treat the relinker PLT replacement messages as diagnostics; do not add title-specific patches without evidence.
 - **Deferred Phase E — native PS5 PKG inspection and plaintext extraction.** Preserve the physically accepted CNT `0x0100` table rule, inspection and extraction actions, descriptor-anchored transaction, and embedded four-file self-test. The 2026-12-21 04:17 physical run extracted all four synthetic files/264,955 bytes but failed a folder-input eligibility assertion; the latest one-result correction remains pending device retest. Do not initiate an extraction-only build. Protected PRAGMATA PFS layout/payload remains unsupported; no protected-content extraction, decryption, key acquisition, entitlement bypass or DRM circumvention.
 - **Deferred PFS ingestion milestone.** Revisit only after the large-game translation work or if required by the primary path. First establish an independently testable plaintext layout and metadata contract for accessible, unprotected input; retain checked ranges, source identity, bounded reads, safe paths and transactional publication. Do not infer converter readiness from readable metadata.
