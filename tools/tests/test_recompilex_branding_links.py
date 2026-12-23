@@ -6,7 +6,7 @@ import urllib.parse
 
 root = pathlib.Path(__file__).resolve().parents[2]
 readmes = [root / "README.md", root / "docs/upstream/README.md", *sorted((root / "docs/upstream/translations").glob("README.*.md"))]
-description = "An experimental native PS5-to-ARM64 game recompilation project targeting iOS, with demonstrated gameplay through LiveContainer and the goal of fully offline, on-device recompilation."
+description = "Native PS5-to-ARM64 game recompilation for iOS. Convert games entirely on your iPhone, resume interrupted conversions, and play supported titles natively through RecompileX and LiveContainer. No game uploads or cloud compilation required."
 root_readme = (root / "README.md").read_text(encoding="utf-8")
 if description not in root_readme or "Recompile locally. Play natively." not in root_readme:
     sys.exit("RecompileX README is missing its repository description or official tagline")

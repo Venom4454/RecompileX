@@ -98,7 +98,51 @@ authorized elevated read-only fetch, requesting tool approval when prompted:
 fast-forward only if local work is an ancestor of fetched `origin/main`. Never
 reset or discard unique commits or edits to recover repository access.
 
-## Current tasks
+## Current tasks — Preview 4 and PRAGMATA runtime
+
+- **P0 — PRAGMATA startup investigation.** The user reports native ARM64
+  conversion, linking, packaging, automatic LiveContainer installation,
+  signing, library recognition, native library loading, guest-memory setup and
+  guest entry-point execution on December 23, 2026. Startup then stopped at an
+  unresolved branch into guest code. Graphics, audio, controller input and
+  gameplay remain unverified. The next runtime task is to trace the unresolved
+  guest branch and its expected translator/bridge coverage. Separately audit
+  the 16 duplicate SDL Objective-C class warnings involving the AGC and
+  AudioOut PRXs; do not assume they caused the stop. Preserve the tested
+  revision `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` and all conversion caches.
+  This runtime work is outside the current documentation-only Release 4
+  change.
+- **P0 — Preview 4 release readiness.** Keep the approachable style of the
+  December 17, 18 and 19 prereleases. The draft in
+  [`docs/releases/recompilex-preview-2026-12-23.md`](../releases/recompilex-preview-2026-12-23.md)
+  separates the long first compile, cached recovery stages and final
+  packaging. Do not call PRAGMATA playable or present the library's Ready
+  state as successful launch. The exact physically tested RxProbe IPA,
+  build manifest, conversion report and compatible empty player bytes are not
+  in this workspace. Complete artifact/provenance/ZIP/license checksums before
+  making a draft release or publishing it. Do not substitute an untested
+  artifact. The currently public December 19 empty player is an identified
+  candidate, not yet independently checked against Preview 4's embedded
+  PlayerUpdate. Release title: **RecompileX preview, December 23, 2026**;
+  proposed tag: `recompilex-preview-2026-12-23`; prerelease. Do not publish.
+- **Website and guides.** Preserve existing branding, screenshots, converter,
+  progress/history and input-mapper routes. Feature PRAGMATA's confirmed
+  conversion/package/installation/library/entry milestones without suggesting
+  gameplay. Keep Dreaming Sarah and Mortal Kombat compatibility claims
+  separate, update the iPhone guide for cache preflight, cooperative pause and
+  resume, package retry and automatic installation, and preserve the PC guide.
+  The new website content is source-only until a manually authorized Pages
+  deployment; do not dispatch one here. The exact repository description is
+  supplied in README and must be applied in GitHub About settings if the
+  settings path is available.
+- **Release 4 evidence limitations.** The workspace has no PRAGMATA screenshot,
+  verified Preview 4 artifact, manifest, SHA256SUMS file or latest conversion
+  report. Do not fabricate graphics or exact Xcode/SDK/deployment-target,
+  embedded PlayerUpdate, license inventory or checksum information. Existing
+  Dreaming Sarah screenshots are approved and remain in use. Request a
+  PRAGMATA screenshot and artifact/report when available.
+
+## Prior implementation tasks and preserved history
 
 - **Unified Mac mini build automation.** Preserve the user-reported verified
   integrated build at `1ef6d96957bd179e3a3ebc6d475b1315c4e8bcc9` and the 83-
@@ -245,7 +289,7 @@ reset or discard unique commits or edits to recover repository access.
 - **Integrated iOS build portability correction — local validation only.** At `f7102d6bcd9332511142872d24478e852ed961c6`, the user's Mac passed host preflight (280 cases: 269 passed, 11 skipped), CTest 4/4, the reported dense translator/image tests, and a locally built/cached LLVM 18.1.3 toolchain at pinned revision `c13b7485b87909fcf739f62cfa382b55407433c0`. Integrated Xcode 27.3 compilation then exposed a `std::max` mismatch between `std::uint64_t` and `std::filesystem::file_size`'s `std::uintmax_t`. Normalize filesystem sizes with checked 64-bit conversion before aggregation; preserve per-file errors and total-size overflow checks. Add a portable test using unsigned source/destination types that are compile-time distinct. No IPA was built and physical PRAGMATA acceptance remains pending. Preserve the installed LLVM cache identity and use the next local build only after the correction's host tests pass. No provider build is authorized.
 - **Second local integrated build blocker — Apple task VM peak field (user-reported, source `85303ca7c7716983818cbca5fee4a6ed11d6aa5c`).** The local Mac host preflight, 70/70 PKG sanitizer tests, iPhoneOS SDK 27.3 target settings and revision-bound stamp passed; the existing LLVM 18.1.3 install was reused. Xcode 27.3 stopped after 39 seconds because `task_vm_info` has no `peak_phys_footprint` member. Public XNU 11215.1.10, the iOS 18 generation, defines `ledger_phys_footprint_peak` in task VM info revision 3; its kernel fills this with the lifetime maximum of the physical-footprint ledger when the requested count includes revision 3. Use that supported kernel lifetime value, request only `TASK_VM_INFO_REV3_COUNT`, and separately validate returned counts for current `phys_footprint` (revision 1) and the revision-3 peak. Do not substitute resident-size peak or call the lifetime maximum conversion-only peak. The player overlay has a separate current-footprint call site and must validate its revision-1 result count. The local Mac must perform the next Apple compile; no IPA or physical PRAGMATA retest exists yet.
 - **P1 — compilation performance after cache-preserving recovery.** The later device run completed 839 jobs and linking, but took 84,258.5 seconds; the user's report has no per-job durations, so the pathological cost distribution is not known. Existing source partitioning, compiler flags and object identity remain unchanged for recovery. Native linking completed in 1.2 s on this report. Output packaging and LiveContainer gameplay are still pending.
-- **P2 — PRAGMATA runtime compatibility, graphics, shaders and gameplay.** Resume only after conversion reliably completes translation and then compilation/linking. Treat the relinker PLT replacement messages as diagnostics; do not add title-specific patches without evidence.
+- **P0 — PRAGMATA startup compatibility, following the later physical conversion milestone.** The native library now loads, guest memory initializes and execution reaches the entry point, then stops at a branch with no translation or bridge. Trace the missing target and expected general translator/bridge coverage; audit the 16 duplicate SDL class warnings separately. Graphics, audio, controller input, gameplay and save/load remain pending. Do not add a title-specific patch without evidence.
 - **Deferred Phase E — native PS5 PKG inspection and plaintext extraction.** Preserve the physically accepted CNT `0x0100` table rule, inspection and extraction actions, descriptor-anchored transaction, and embedded four-file self-test. The 2026-12-21 04:17 physical run extracted all four synthetic files/264,955 bytes but failed a folder-input eligibility assertion; the latest one-result correction remains pending device retest. Do not initiate an extraction-only build. Protected PRAGMATA PFS layout/payload remains unsupported; no protected-content extraction, decryption, key acquisition, entitlement bypass or DRM circumvention.
 - **Deferred PFS ingestion milestone.** Revisit only after the large-game translation work or if required by the primary path. First establish an independently testable plaintext layout and metadata contract for accessible, unprotected input; retain checked ranges, source identity, bounded reads, safe paths and transactional publication. Do not infer converter readiness from readable metadata.
 - **Deferred on-screen touch controls.** Do not divert this cycle into controls or unrelated gameplay expansion.

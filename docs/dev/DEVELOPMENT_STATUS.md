@@ -1,8 +1,55 @@
 # RecompileX development status
 
-**Current P0: recover PRAGMATA through cache validation, relinking and safe packaging without recompiling verified objects**
+**Current P0: resolve PRAGMATA startup compatibility after successful native conversion and installation**
 
-## Current development objectives
+## Preview 4 physical milestone and current objectives
+
+On December 23, 2026, the user reports that PRAGMATA (PPSA02530) completed
+native ARM64 conversion, linking, packaging and automatic installation on a
+foldable iPhone Duo with an A20 Pro, iOS 27.3 and LiveContainer. After signing,
+it appeared as Ready in the RecompileX library. A subsequent launch loaded the
+native game library, initialized the guest memory arena and reached the game
+entry point. Startup then stopped at an unresolved translated branch. This is
+not gameplay acceptance.
+
+The reported log ends with host code at offset `0x38070010`, symbol
+`rx_guest_image`, without a bridge, followed by a branch to untranslated guest
+code at `0x70851307fd` (module offset `0x580c7fd`, value `0x707fd24010`). The
+reported guest stack/register values are retained in the user's local log,
+not copied here. The player log also contains 16 duplicate SDL Objective-C
+class warnings involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`. Their
+relationship to the unresolved branch is unknown. Release 4 preparation must
+not change compiler or runtime code.
+
+The current task is documentation and release preparation only. The converter
+artifact named for revision `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` is not
+available in this workspace. No build manifest, conversion report, checksums,
+or PRAGMATA screenshot is available here. Therefore the physical milestone is
+recorded from user evidence, while release asset integrity, embedded player
+provenance and exact build environment metadata remain unverified here.
+
+User-reported measurements are kept distinct by attempt: the original full
+compilation completed 839 jobs over 84,258.5 seconds and produced
+1,298,573,720 bytes of object data before an older packaging bound rejected
+the output. A later cache-recovery report recorded 838 verified objects, one
+expected assembly miss, zero uncached C++ bytes and a 21.1-second compilation
+stage. The final report gives a 1,189,381,848-byte library, 443,485,195-byte
+IPA, 443,485,341-byte LiveContainer ZIP and a 32.9-second packaging stage.
+Those stage figures are not a single-run timing. The documented translation
+counts of 328,655 functions and 32,036,061 instructions are corroborated by
+the earlier physical conversion record. The latest generated-source byte
+count was not independently available, so it is omitted from release claims.
+
+The Preview 4 draft is in
+[`docs/releases/recompilex-preview-2026-12-23.md`](../releases/recompilex-preview-2026-12-23.md).
+It is not a published release. Its user-facing description must not call
+PRAGMATA playable. Dreaming Sarah and Mortal Kombat: Legacy Kollection retain
+their previously demonstrated gameplay status. For the current PRAGMATA
+runtime investigation, first identify why the branch target at the recorded
+guest address is not translated or bridged; examine the 16 duplicate SDL
+class warnings separately without assuming they caused the stop.
+
+## Historical conversion and recovery record (superseded where noted)
 
 - **PRAGMATA conversion and physical cache reuse (user-reported).** On iOS 27.3 through LiveContainer, the earlier attempt completed 839 compiler jobs in 84,258.5 seconds, produced 1,298,573,720 bytes of object data, and linked in 1.2 seconds. Packaging failed with “game library size is outside the supported bounds.” That build was `799a2775790c162f12b1b87c0709e74cf144f603`; its linked `Game.dylib` size was not supplied. `Documents/ConvertCache/PPSA02530` remains backed up (about 1,701 items / 1,189,971,602 bytes); no linked dylib was found there. On integrated revision `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8`, the later physical preflight found 838 verified object hits, one expected assembly miss and zero uncached C++ bytes. Translation took 51.8 s, compilation 21.1 s and linking 1.2 s. The app then force-closed at `preserve linked output…`; no `Documents/RecompileX-Linked` directory or actual linked-library size was reported. The newest interrupted attempt was recovered by the journal. Cache compatibility is now physically confirmed for those 838 objects; the preservation cause remains unknown.
 - **Preservation-stage source audit (focused implementation; physical cause unconfirmed).** In source revision `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8`, `ConvertGame` repeated `InspectBase` after native linking but before `PersistLinkedGame` created the recovery directory. The same base had already been inspected during the initial base stage. The repeated inspection parses ZIP central records and inflates bounded app metadata/executable entries (the metadata limit is 64 MiB), not the linked dylib. The correction reuses the inspected framework-name vector and does not retain the base Info.plist buffer through the long conversion. Before preservation, it logs the actual linked file size with checked 64-bit conversion. `PersistLinkedGame` checkpoints source size, Mach-O metadata/hash validation, base IPA hashing, bounded copy, copied-file hash, manifest sync and publication; copy progress is recorded every 256 MiB and cancellation is checked during the 1 MiB buffered loop. `InspectGameLibrary` reads a 32-byte header, load commands and export trie each bounded by the 64 MiB metadata policy, then hashes in fixed chunks; no whole-library allocation exists on that path. The absent recovery directory is consistent with termination before entering `PersistLinkedGame`, but no detailed pre-fix substage record exists, so this is not a confirmed root cause. Compiler job diagnostics also now identify the source after `-c`, skipping option operands such as `-I <image-dir>`; the previous report could label the assembly job as C++/`-I`.
@@ -27,7 +74,7 @@
 - **Latest host and sanitizer validation.** `tools/ios/probe/test-host.sh` passed its full 310 Python cases (298 passed, 12 existing skips), including 70/70 dedicated PKG tests. The new C++ regression executables reported 9 translation-partition, 18 compilation-policy/activity, 7 ARM64 object-header and 8 cache cases passed, with strict GCC conversion-warning compilation. GCC 14.2 also passed strict `-Wall -Wextra -Wconversion -Wsign-conversion -Werror -fsyntax-only` checks for `Convert.cpp`, `Translator.cpp` and `main.cpp`. ASan/UBSan passed the same 42 new C++ helper cases and all 70 PKG cases with LeakSanitizer disabled. `python3 tools/check_conventions.py`, `python3 tools/debt_fold.py --check` and `git diff --check` passed. CMake/CTest could not run because CMake is unavailable; the LLVM submodule is not initialized in this workspace, so the modified in-process `Toolchain.cpp` was not built. No Apple SDK, AppleClang or Xcode is available here, so Objective-C++ integration and iOS link/package behavior remain unverified.
 - **Resource-metric host coverage and Apple preflight (local portable validation only).** `TaskMemoryMetrics` tests cover failed Mach queries, a returned count shorter than the current footprint field, a count containing current but not revision-3 fields, accepted current/peak values, valid zero current footprint and rejection of a negative signed ledger value. The Mac-only syntax preflight uses Xcode's `clang++`, the iPhoneOS SDK and `arm64-apple-ios18.0` for `Main.mm` in three macro configurations plus `Player.mm`; it is syntax-only and does not replace Xcode build/link/package verification. No Apple SDK compilation was possible in this Linux workspace.
 - **Persistent conversion diagnostics.** `ConversionJournal` now keeps separate bounded identity, rotating stage/progress, latest checkpoint, latest resource and terminal records. Payload limits total 384 KiB (one bounded atomic-replacement temporary may coexist); stage/checkpoint/resource sidecars survive progress rotation. The terminal state is a separate atomic record and does not depend on available journal space; write/fsync/rename failures remain visible and never claim durable success. Progress UI updates are throttled to 750 ms, journal progress to 1 s, checkpoints to 5 s, and resource samples to 15 s; stage transitions bypass those intervals. Recovery uses descriptor-relative, no-follow reads with per-file size caps and accepts only completed/failed/cancelled terminal states; malformed or missing markers classify as interrupted. It exposes the latest report through existing Copy/Export without replacing that report in the current app session. Host cases cover saturation/rotation, latest checkpoint/resources, completed/cancelled/failed states, an orphaned partial-publication temp, malformed terminal markers, symlink rejection and concurrent writes. Apple compilation/runtime behavior is unverified. A killed process can still persist only the latest successful checkpoint.
-- **Current priority sequence.** P0: complete and reliably continue large-executable ARM64 compilation and native linking on device. The physical translation stage has completed. P1: PRAGMATA runtime, graphics, shader and gameplay compatibility after conversion. Further PKG extraction and its eligibility discrepancy retest are deferred, while the accepted inspector/extractor remains intact. On-screen controls remain deferred. Preserve the full `rxprobe-toolchain-ipa` workflow and every accepted integrated action/toolchain feature.
+- **Previous priority sequence, superseded by the December 23 physical entry-point result.** At that checkpoint, P0 was large-executable ARM64 compilation and linking, and P1 was PRAGMATA runtime compatibility. PRAGMATA has now physically completed conversion, compilation, linking, packaging, installation, library loading and entry-point execution. The current P0 is resolving its startup branch. Graphics, audio, controller input, gameplay and save/load remain unverified. Further PKG extraction and its eligibility discrepancy retest are deferred; preserve the accepted inspector/extractor. On-screen controls remain deferred. Preserve the full `rxprobe-toolchain-ipa` workflow and every accepted integrated action/toolchain feature.
 - **Exact work after `translate...`.** `ConvertGame` unwraps and relinks before translation. During the translate stage it logs ELF input and PT_LOAD sizes, read-only maps the relinked file, discovers functions (symbols or `PT_GNU_EH_FRAME`, then direct calls/jumps), parses bounded jump-import relocations, and runs `TranslateSplitToDirectory`: each function is sized through a counting stream, then emitted to disk-backed parts with another emitter run; each emitter decodes/analyzes/emits from mapped bytes instead of retaining every decoded instruction. The serialized translator does not use the requested three compiler jobs. Next, `WriteGuestImageFromFile` streams file-backed PT_LOAD ranges through a 1 MiB buffer and emits sparse zero ranges/fixups to `Image.s` and metadata to `Image.cpp`. Then in-process `CompileAll` compiles generated units/assembly with the configured 1–3 workers, caches completed objects, and in-process LLD links them before IPA packaging. The translation/image steps are now host-tested, but no large synthetic object compilation or LLD link was performed.
 - **Remaining scalability limits and cache status.** Individual translation no longer retains a decoded instruction vector; memory still grows with branch-label candidates and global function/relocation metadata. Large indirect-jump dispatch tables can still produce huge source. `ElfImage` maps the input file read-only with demand-backed pages, and pre-translation SELF/relink buffers have already been released before compilation. In-process Clang still builds a per-invocation VFS and copies embedded headers; its allocations and destruction timing are unaudited at runtime without LLVM headers here. Compiled objects remain available until link, and verified cache publication duplicates objects onto the cache volume. The digest-backed cache is content/toolchain keyed and refuses malformed, changed or half-published objects; old digest-less cache entries are preserved but not reused. Linker input/object memory, object output size, native link peak, physical footprint during compilation and resumable translation remain open. See [RECOMPILER](RECOMPILER.md#large-executable-translation-and-current-limits).
 - **Deferred PKG status.** Phase E's CNT `0x0100` structural-table rule remains physically accepted: the user reported 28/28 base records and 15/15 DLC records parsed, including public versions. Retail PFS remains unsupported. The latest 2026-12-21 04:17 synthetic extraction run extracted 4 files/264,955 bytes but failed a folder-input eligibility assertion; the later unified-validation correction is host-tested but not physically retested. Do not claim that correction is accepted, and do not initiate an extraction-only build.
@@ -474,28 +521,34 @@ implementation is part of website work.
 
 The project publishes routine instructions in [Development tasks](DEVELOPMENT_TASKS.md). The latest task file was read before this investigation.
 
-### Recompilation roadmap: large executable priority and deferred package boundary
+### Recompilation roadmap: PRAGMATA startup after large-scale conversion
 
-Phases A–D are completed milestones, including physical acceptance of fresh
-challenge execution, native IPA packaging, on-device compiler/linker checks
-and Dreaming Sarah conversion from a local folder. The current P0 is large-
-executable translation scalability using the PRAGMATA folder already available
-on iPhone. The December 21 conversion recognized the folder and completed base,
-unwrap and relink, then stopped after entering translation without reporting
-completion. Its cause is unknown. Phase E package inspection/extraction remains
-intact but further work and physical acceptance are deferred. The user has
-physically inspected PRAGMATA's base and DLC metadata: 43/43 declared CNT
-records and public versions parsed, while payload/PFS remains unsupported.
+Phases A–D remain completed and physically accepted milestones. Large-scale
+PRAGMATA conversion, ARM64 compilation, linking, packaging, automatic
+LiveContainer installation, library loading and guest entry-point execution
+are now user-reported physical milestones. Startup stops at an unresolved
+branch into untranslated guest code; graphics and gameplay remain unverified.
+The current P0 is general runtime branch/bridge compatibility investigation,
+not further translation scalability. Separate the reported 16 duplicate SDL
+Objective-C class warnings from the branch investigation until evidence links
+them. The reported user-device output sizes and cache timings are summarized
+at the top of this status file and in the Preview 4 draft; no release artifact
+or report is mounted for independent hash verification.
+
+Phase E's CNT `0x0100` table handling remains physically accepted for the
+PRAGMATA base and DLC (43/43 records and public versions). The inspector and
+plaintext extraction functionality remain preserved. Further extraction and
+the self-test eligibility retest are deferred. Protected retail PFS remains
+unsupported. On-screen controls remain deferred.
 
 | Pipeline element | Established implementation | Current limitation or next stage |
 | --- | --- | --- |
 | Orchestration and inputs | `tools/ios/convert/Convert.*` provides the native folder-to-IPA path; the Python CLI remains the Linux reference. Persistent conversion journals recover the last compiler checkpoint; the Resume action re-enters folder/base selection and validates durable object-cache entries. | Translation is regenerated after process termination; in-flight Clang work repeats unless its object and digest were atomically published. Exact translation continuation is not implemented. |
-| SELF/ELF and relinking | `SelfUnwrap.*` and the C++ relinker are used by the native converter; physical PRAGMATA folder recognition, unwrap and relink were reported successful. | Inspect measured segment sizes and NID/relocation state when the saved conversion journal is retrieved. |
-| x86-64 translation | The C++ `core/recompiler` translator and Zydis remain the reference. Physical PRAGMATA translation previously completed 328,655 functions and 32,036,061 instructions; the later full compile/link report supersedes its earlier compile failure. The iOS path maps ELF backing and streams source after a sizing pass. | Translation source remains per-attempt temporary output and is regenerated after process termination. Cached objects can still be reused after source regeneration; one guest function remains indivisible. |
-| ARM64 compilation and linking | In-process Clang/LLD integration is physically validated for earlier conversions. The latest user report confirms PRAGMATA completed 839 jobs and linked in 1.2 s. `CompileAll` records job boundaries and resource checkpoints and applies live load-based admission. | Compilation took 84,258.5 s, but the report has no per-job details. Packaging failed at the installed app's former 1 GiB member bound. No termination cause for this completed compile is applicable or claimed. |
+| SELF/ELF, relinking and translation | `SelfUnwrap.*`, the C++ relinker, translator and Zydis are used by the native converter. PRAGMATA conversion was physically reported complete; an earlier report recorded 328,655 functions and 32,036,061 instructions. | The final successful attempt's generated-source inventory is not independently available; do not combine the distinct source-byte reports. |
+| ARM64 compilation and linking | In-process Clang/LLD integration is physically validated. PRAGMATA compiled, linked and packaged. The first full compilation and later cache recovery are distinct attempts. | First-time compilation took about 23 h 24 min. Startup now stops after entry-point execution at an unresolved branch; no gameplay acceptance. |
 | Conversion cache | New cache entries require a valid ARM64 MH_OBJECT header and matching SHA-256 sidecar; identity includes generated input, compiler version, arguments and header/image inputs. The existing `recompilex-object-cache 1` identity remains unchanged. The user reports 838 verified hits on integrated revision 6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8. | The cache backup is not available to inspect in this workspace. The next app must report current hits/misses before expensive compiler jobs; old/digest-less objects are preserved and treated as misses. |
 | Runtime and libraries | Native RxPlayer, runtime and validated PRX assets are imported locally and manifest-checked. | Keep runtime investigation separate until conversion reaches link/package/game launch. |
-| IPA creation | `IpaArchive.*` and `GamePackage.*` provide bounded native ZIP/IPA creation and LiveContainer packaging; Phases A/B were physically exercised. The app profile now permits a 3 GiB expanded member and aggregate expanded content while retaining the 4,294,967,294-byte ZIP32 archive ceiling. New links are inspected, hashed and retained for package-only retry. | The recent report omitted the linked library, IPA and ZIP sizes. Revised packaging has not yet been physically accepted, and no iOS/LiveContainer load maximum is established by the packager limits. |
+| IPA creation | `IpaArchive.*` and `GamePackage.*` provide bounded native ZIP/IPA creation. PRAGMATA packaging was physically reported successful; the report gives a 1,189,381,848-byte library, 443,485,195-byte IPA and 443,485,341-byte LiveContainer ZIP. | Artifact bytes and hashes are not available for independent verification here. The app cap is 3 GiB per member and aggregate, with ZIP32 separately capped at 4,294,967,294 bytes. These do not establish an iOS/LiveContainer loader ceiling. |
 | PS5 package inspection | `PkgInspector.*` retains FIH, LIH and CNT metadata inspection and supported plaintext metadata handling. | Deferred. Protected PFS payload access remains unsupported; metadata readability does not imply conversion readiness. |
 
 The current package inspector uses the iOS system zlib only where IPA ZIP

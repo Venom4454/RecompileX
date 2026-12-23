@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090a0d">
-  <meta name="description" content="RecompileX is an experimental native PS5-to-ARM64 game recompilation project for iOS that can convert a game entirely on the iPhone. Recompile locally. Play natively.">
+  <meta name="description" content="Native PS5-to-ARM64 game recompilation for iOS. Convert games entirely on your iPhone, resume interrupted conversions, and play supported titles natively through RecompileX and LiveContainer. No game uploads or cloud compilation required.">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="RecompileX — Recompile locally. Play natively.">
-  <meta property="og:description" content="Native PS5-to-ARM64 game recompilation for iOS, with demonstrated gameplay through LiveContainer.">
+  <meta property="og:title" content="RecompileX Preview 4 — Bigger games. Native code.">
+  <meta property="og:description" content="Convert PS5 games locally on iPhone with native ARM64 recompilation, verified recovery and LiveContainer installation.">
   <meta property="og:url" content="https://icbto09.github.io/RecompileX/">
   <meta property="og:image" content="https://icbto09.github.io/RecompileX/assets/social-preview.png">
   <link rel="canonical" href="https://icbto09.github.io/RecompileX/">
   <link rel="icon" type="image/png" sizes="40x40" href="./assets/favicon.png">
   <link rel="stylesheet" href="./site.css">
-  <title>RecompileX — Recompile locally. Play natively.</title>
+  <title>RecompileX Preview 4 — Recompile locally. Play natively.</title>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -36,12 +36,12 @@
   <main id="main">
     <section class="hero section-shell" id="top" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span> Native game recompilation for iOS</p>
-        <h1 id="hero-title">Recompile locally.<br><span>Play natively.</span></h1>
-        <p class="hero-lede">RecompileX is an experimental project translating PS5 game code into native ARM64 programs for iOS.</p>
-        <p class="hero-detail">Dreaming Sarah now goes from its original game files to native gameplay entirely on the iPhone. On December 17, 2026 the phone converted the game offline in 27 minutes, with no computer involved, and the result was played through LiveContainer.</p>
+        <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span> Preview 4 milestone · December 23, 2026</p>
+        <h1 id="hero-title">Bigger games.<br><span>Native code.</span><br>Entirely on your iPhone.</h1>
+        <p class="hero-lede">Convert PS5 games locally with native ARM64 recompilation, recover interrupted conversions and build your own game library. No game uploads. No cloud compilation.</p>
+        <p class="hero-detail">PRAGMATA completed native conversion, packaging and automatic LiveContainer installation on a physical iPhone. Its native library loaded and reached the guest entry point; startup then stopped at an unresolved branch, so gameplay remains unverified.</p>
         <div class="hero-actions">
-          <a class="button button-primary" href="#gameplay">See the gameplay <span aria-hidden="true">↓</span></a>
+          <a class="button button-primary" href="#pragmata">See the PRAGMATA milestone <span aria-hidden="true">↓</span></a>
           <a class="button button-secondary" href="https://github.com/icbto09/RecompileX" target="_blank" rel="noopener noreferrer">Explore the repository <span aria-hidden="true">↗</span></a>
         </div>
         <div class="hero-tags" aria-label="Project characteristics">
@@ -59,14 +59,56 @@
       </div>
     </section>
 
-    <section class="milestone-band" aria-label="Fully on-device milestone">
+    <section class="milestone-band" aria-label="Preview 4 on-device milestone">
       <div class="section-shell milestone-inner">
-        <span class="milestone-mark" aria-hidden="true">02</span>
+        <span class="milestone-mark" aria-hidden="true">04</span>
         <div>
-          <p class="eyebrow">Fully on-device milestone</p>
-          <p class="milestone-copy">Dreaming Sarah converted from its original game files on a physical iPhone, offline and with no computer, then played natively with graphics, music, sound effects and controller input.</p>
+          <p class="eyebrow">Large-scale native conversion</p>
+          <p class="milestone-copy">PRAGMATA was converted from the user's local game folder on an iPhone, linked, packaged and added to LiveContainer. The conversion used no game upload or remote conversion computer.</p>
         </div>
-        <a href="#gameplay" class="text-link">View tested scenes <span aria-hidden="true">↘</span></a>
+        <a href="#compatibility" class="text-link">Check compatibility <span aria-hidden="true">↘</span></a>
+      </div>
+    </section>
+
+    <section class="pragmata-section section-shell section-space" id="pragmata" aria-labelledby="pragmata-title">
+      <div class="section-heading">
+        <p class="eyebrow">Preview 4 · physical iPhone test</p>
+        <h2 id="pragmata-title">PRAGMATA reaches native entry</h2>
+        <p>On December 23, 2026, PRAGMATA (PPSA02530) completed on-device native recompilation. RecompileX linked and packaged the game, installed its game files into LiveContainer, and recognized it in the signed game library.</p>
+      </div>
+      <dl class="milestone-stats" aria-label="Reported PRAGMATA conversion measurements">
+        <div><dt>Functions discovered</dt><dd>328,655</dd></div>
+        <div><dt>Instructions translated</dt><dd>32,036,061</dd></div>
+        <div><dt>Verified cached objects recovered</dt><dd>838</dd></div>
+        <div><dt>Recovery compilation stage</dt><dd>21.1 seconds</dd></div>
+        <div><dt>Final native library</dt><dd>About 1.19 GB</dd></div>
+        <div><dt>Conversion location</dt><dd>On the iPhone</dd></div>
+      </dl>
+      <div class="pragmata-result">
+        <p><strong>Confirmed:</strong> native conversion, linking, packaging, automatic installation, library loading, guest-memory setup and entry-point execution.</p>
+        <p><strong>Current blocker:</strong> startup reaches a branch target that has no translated code or registered bridge. Graphics, audio, controller input and gameplay have not yet been tested.</p>
+        <p class="measurement-note">These measurements come from separate conversion and recovery attempts. The 21.1-second figure is a compilation stage, not total conversion time. The original full compilation took about 23 hours 24 minutes before an older packaging limit blocked the output.</p>
+      </div>
+    </section>
+
+    <section class="features-section" aria-labelledby="features-title">
+      <div class="section-shell section-space">
+        <div class="section-heading">
+          <p class="eyebrow">More recoverable work, fewer repeated hours</p>
+          <h2 id="features-title">What Preview 4 adds</h2>
+          <p>These changes make larger conversions easier to resume and easier to diagnose. First-time compilation can still take a long time.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card"><h3>Large-scale native recompilation</h3><p>PRAGMATA demonstrates that the iPhone can translate and compile a much larger game before packaging it locally.</p></article>
+          <article class="feature-card"><h3>Adaptive compiler scheduling</h3><p>Compiler jobs are admitted with awareness of their size and current available memory. Smaller work can run in parallel when conditions allow.</p></article>
+          <article class="feature-card"><h3>Verified compilation cache</h3><p>Saved native objects are checked before reuse. The converter shows misses and asks before substantial uncached compilation.</p></article>
+          <article class="feature-card"><h3>Pause and resume</h3><p>Pause stops new jobs from starting while active jobs finish. Resume can reuse validated saved objects after an interruption.</p></article>
+          <article class="feature-card"><h3>Linked output preservation</h3><p>A verified linked game library is kept separately, so packaging can be retried without compiling the game again.</p></article>
+          <article class="feature-card"><h3>Safer large-file handling</h3><p>Large libraries are inspected, hashed and copied in bounded chunks. Package limits are larger but remain bounded by the archive format.</p></article>
+          <article class="feature-card"><h3>Persistent conversion reports</h3><p>Checkpoints record the latest stage, cache activity, compiler jobs, storage and memory samples when available.</p></article>
+          <article class="feature-card"><h3>LiveContainer installation</h3><p>When LiveContainer supports file-based games, the converter adds a signed-ready library file and metadata to its Tweaks folder.</p></article>
+          <article class="feature-card"><h3>Local build workflow</h3><p>A single Mac mini command now runs the maintained build and artifact-verification process while preserving verified toolchain caches.</p></article>
+        </div>
       </div>
     </section>
 
@@ -107,6 +149,24 @@
       </div>
     </section>
 
+    <section class="section-shell section-space" id="compatibility" aria-labelledby="compatibility-title">
+      <div class="section-heading">
+        <p class="eyebrow">Conversion is not gameplay</p>
+        <h2 id="compatibility-title">Compatibility, by stage</h2>
+        <p>Each column is a separate test. “Ready” in the library means RecompileX recognized the signed game library; it does not confirm a successful launch.</p>
+      </div>
+      <div class="compatibility-table-wrap" role="region" aria-label="Game compatibility table" tabindex="0">
+        <table class="compatibility-table">
+          <thead><tr><th scope="col">Game</th><th scope="col">Conversion</th><th scope="col">Packaging</th><th scope="col">Installation</th><th scope="col">Library</th><th scope="col">Launch</th><th scope="col">Graphics</th><th scope="col">Audio</th><th scope="col">Controller</th><th scope="col">Gameplay</th><th scope="col">Save/load</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Dreaming Sarah<br><small>PPSA02929</small></th><td>Confirmed</td><td>Confirmed</td><td>Confirmed</td><td>Confirmed</td><td>Confirmed</td><td>Demonstrated</td><td>Demonstrated</td><td>Demonstrated</td><td>Tested scenes</td><td>Broader validation pending</td></tr>
+            <tr><th scope="row">Mortal Kombat: Legacy Kollection<br><small>PPSA28068</small></th><td>Confirmed</td><td>Confirmed</td><td>Confirmed</td><td>Confirmed</td><td>Confirmed</td><td>Demonstrated</td><td>Not separately tested</td><td>Demonstrated</td><td>Demonstrated</td><td>Saving and quit-to-library demonstrated</td></tr>
+            <tr class="compatibility-pending"><th scope="row">PRAGMATA<br><small>PPSA02530</small></th><td>Confirmed</td><td>Confirmed</td><td>Confirmed</td><td>Ready after signing</td><td>Entry reached; startup blocked</td><td>Pending</td><td>Pending</td><td>Pending</td><td>Pending</td><td>Pending</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="architecture-section" id="architecture" aria-labelledby="architecture-title">
       <div class="section-shell section-space">
         <div class="section-heading">
@@ -139,7 +199,7 @@
             <p>Import the unsigned iOS app and launch it on the device.</p>
           </article>
         </div>
-        <p class="architecture-caption"><span class="red-rule" aria-hidden="true"></span> The fully offline, on-device compiler works end to end: on December 17, 2026 the iPhone converted Dreaming Sarah from its original files in 27 minutes, and the game was played natively. Its game code is byte-identical to the desktop build. Converting on a computer remains available.</p>
+        <p class="architecture-caption"><span class="red-rule" aria-hidden="true"></span> RecompileX uses static native recompilation: it translates x86-64 code ahead of execution and produces ARM64 code. The fully offline, on-device compiler remains the project's goal; Dreaming Sarah conversion was tested offline, while the December 23 PRAGMATA conversion was performed locally on the iPhone but was not specifically tested in Airplane Mode. No CPU interpreter or remote game conversion is used.</p>
       </div>
     </section>
 
@@ -182,10 +242,17 @@
           <span class="roadmap-state" aria-label="Complete">✓</span>
           <div><p class="roadmap-meta"><span class="roadmap-label">Player</span><time class="roadmap-date" datetime="2026-12-18">Dec 18, 2026</time></p><h3>Game library with RecompileX menus</h3><p>One RecompileX app holds every converted game, each with its own saves. A second, much larger title, Mortal Kombat: Legacy Kollection, now converts on the iPhone too. The December 18 preview adds games as files, faster reconversions and full screen on unfolded foldables.</p></div>
         </li>
-        <li class="roadmap-item is-next">
-          <span class="roadmap-state" aria-label="Next">09</span>
-          <div><p class="roadmap-meta"><span class="roadmap-label">Next</span></p><h3>On-screen controls and more games</h3><p>Touch controls for playing without a controller, and broader compatibility beyond the first two titles.</p></div>
+        <li class="roadmap-item is-done">
+          <span class="roadmap-state" aria-label="Conversion and packaging complete">✓</span>
+          <div><p class="roadmap-meta"><span class="roadmap-label">Preview 4 milestone</span><time class="roadmap-date" datetime="2026-12-23">Dec 23, 2026</time></p><h3>Large-scale native conversion and installation</h3><p>PRAGMATA converted, linked and packaged on iPhone, installed automatically through LiveContainer, and reached its guest entry point. Runtime startup then stopped at an unresolved branch target; gameplay remains unverified.</p></div>
         </li>
+        <li class="roadmap-item is-next">
+          <span class="roadmap-state" aria-label="Next">10</span>
+          <div><p class="roadmap-meta"><span class="roadmap-label">Next</span></p><h3>PRAGMATA startup and gameplay</h3><p>Investigate the unresolved native branch, then test launch, graphics, audio, controller input, gameplay and save/load separately.</p></div>
+        </li>
+        <li class="roadmap-item is-next"><span class="roadmap-state" aria-label="Pending">11</span><div><p class="roadmap-meta"><span class="roadmap-label">Pending</span></p><h3>Faster first-time builds and durable recovery</h3><p>Improve first-time compilation and physically test pause, reboot and interrupted-conversion recovery.</p></div></li>
+        <li class="roadmap-item is-next"><span class="roadmap-state" aria-label="Pending">12</span><div><p class="roadmap-meta"><span class="roadmap-label">Pending</span></p><h3>More system libraries, graphics and devices</h3><p>Extend general compatibility while keeping the C++ static translator as the reference.</p></div></li>
+        <li class="roadmap-item is-next"><span class="roadmap-state" aria-label="Deferred">13</span><div><p class="roadmap-meta"><span class="roadmap-label">Deferred</span></p><h3>On-screen controls</h3><p>Touch controls remain deferred while runtime compatibility and larger-game conversion take priority.</p></div></li>
       </ol>
     </section>
 
@@ -198,9 +265,9 @@
         </div>
         <div class="start-grid">
           <article class="start-card">
-            <p class="start-status is-new">New</p>
+            <p class="start-status is-new">Preview 4 milestone</p>
             <h3>Convert on your iPhone</h3>
-            <p>Pick your game's folder and the RecompileX player, and the phone does the rest. No computer, no uploads.</p>
+            <p>Pick your game's folder and the RecompileX player. Conversion runs on your iPhone without uploading the game. Preview 4 release files are still pending final artifact verification.</p>
             <ul class="start-needs">
               <li>iPhone with iOS 18 or newer</li>
               <li>LiveContainer</li>

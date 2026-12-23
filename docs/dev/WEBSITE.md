@@ -127,9 +127,34 @@ from the current Cloud task, but each outbound request was denied by the
 managed network. No independent HTTP response is claimed here. The live
 upstream converter remains at https://boykopovar.github.io/AnyPS5/.
 
+The Preview 4 source adds a PRAGMATA native-conversion milestone and separates
+conversion, packaging, installation, library recognition, entry/startup,
+graphics, audio, controller, gameplay and save/load status for all three
+tested titles. It uses existing Dreaming Sarah screenshots; no PRAGMATA image
+was available, so the site does not fabricate one. The site text says that
+PRAGMATA's library loads and its guest reaches entry, then startup stops at an
+unresolved branch. It does not call the game playable. The site's new
+responsive statistics describe separately reported translation and recovery
+measurements, not a single combined timing. The source change has not been
+deployed; Pages remains manual-only and no deployment was started. Release 4
+downloads also remain unverified, so the download link continues to lead to
+the existing Releases page rather than claiming Preview 4 is published.
+
 RecompileX Pages deployment remains manual-only and requires the checkbox on
 each run. Do not dispatch or redeploy as part of routine development. If the
 user later requests a deployment, use **Actions → Pages → Run workflow**,
 select `main`, and check **Include the RecompileX homepage and keep the
 converter under /converter/**. The local preflight above validates assembly
 without upload or deployment; it does not replace the hosted Pages steps.
+
+The requested GitHub repository description is:
+
+> Native PS5-to-ARM64 game recompilation for iOS. Convert games entirely on your iPhone, resume interrupted conversions, and play supported titles natively through RecompileX and LiveContainer. No game uploads or cloud compilation required.
+
+The README now uses this exact wording. The repository About description was
+not changed: the settings page was unavailable in the current browser session,
+and the connected GitHub tools expose no repository-description update
+operation. An authorized repository administrator can paste the text above
+into **Settings → General → Description**. This does not block local website
+source validation, but the About field should be updated before the public
+release announcement.

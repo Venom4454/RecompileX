@@ -2,19 +2,19 @@
 
 RecompileX turns the code of a PS5 game you own into a native iPhone app, right on your phone. Your game files never leave the device, and nothing is uploaded.
 
-> **Status: working, early.** On December 17, 2026 an iPhone converted Dreaming Sarah from its original files offline in 27 minutes and the game was played. So far that is the only game tested, and only some scenes have been played. Expect rough edges, and keep a copy of anything you care about. Prefer a computer? See [Convert a game on a PC](PC-CONVERT.md).
+> **Status: early preview.** Dreaming Sarah and Mortal Kombat: Legacy Kollection have demonstrated gameplay. On December 23, 2026, PRAGMATA completed native conversion and packaging on an iPhone, installed in LiveContainer and reached its guest entry point. Startup stopped at an unresolved branch, so PRAGMATA gameplay is not confirmed. Preview 4 documentation is being prepared; download the newest release that is actually available from the [Releases page](https://github.com/icbto09/RecompileX/releases). Prefer a computer? See [Convert a game on a PC](PC-CONVERT.md).
 
 ## What you need
 
-- **An iPhone with iOS 18 or newer.** Conversion is heavy work, so a recent iPhone helps: our test phone (A20 Pro) converted Dreaming Sarah in 27 minutes.
+- **An iPhone with iOS 18 or newer.** Conversion is heavy work, so a recent iPhone helps. The Preview 4 PRAGMATA conversion and launch test used an A20 Pro phone on iOS 27.3.
 - **LiveContainer,** already installed and working on your iPhone. RecompileX apps run inside it.
 - **Your own game files, already decrypted:** the game's folder with `eboot.bin` and the `sce_sys` folder inside. RecompileX does not decrypt, download or share games.
 - **Two RecompileX files:**
-  - **RxProbe** (`RxProbe-unsigned.ipa`), the converter app. *(It will be renamed and get the RecompileX icon soon.)*
-  - **The RxPlayer base** (`RxPlayer-unsigned.ipa`), the empty player your game gets built into.
+  - **RxProbe** (`RxProbe-unsigned.ipa`), the converter app.
+  - **The RxPlayer base** (`RxPlayer-unsigned.ipa`), the empty player your game gets built into. Follow the selected release's notes for the matching base and any player-update requirements.
 
-  *Download both from the [Releases page](https://github.com/icbto09/RecompileX/releases). Use the newest release, the December 18 preview or later; the December 17 preview made one app per converted game.*
-- **About 1 GB of free space,** more for bigger games.
+  *Download from the [Releases page](https://github.com/icbto09/RecompileX/releases). Use the newest release that is actually published.*
+- **Several GB of free space,** potentially much more for a large game. The converter keeps generated source, saved compiler objects and temporary output while it works.
 - **A charger.** Plug in while converting.
 
 ## Step 1: Put your files on the iPhone
@@ -31,14 +31,14 @@ RecompileX turns the code of a PS5 game you own into a native iPhone app, right 
 
 ## Step 3: Convert your game
 
-1. *(Optional, to prove it works offline:)* turn on **Airplane Mode**.
+1. For a separate offline test, you can turn on **Airplane Mode** before converting. PRAGMATA's December 23 conversion was local to the iPhone but was not explicitly tested in Airplane Mode.
 2. In RxProbe, tap **7. Convert Game**.
 3. **First** choose your **game's folder**, the one with `eboot.bin` in it.
-4. **Then** choose **`RxPlayer-unsigned.ipa`**. An earlier RecompileX game IPA also works here.
-5. Within a second RxProbe checks the player file and starts. You'll see the steps scroll by: `unwrap`, `relink`, `translate`, then `compiled 1/35 …` and so on.
-6. **Leave RxProbe open** until it finishes. The screen stays on by itself. To stop, tap **7. Convert Game** again.
+4. **Then** choose the matching **`RxPlayer-unsigned.ipa`**. An existing RecompileX game IPA can also be selected when the release notes say it is compatible.
+5. RxProbe validates the player and checks the saved compiler cache before starting expensive jobs. Review the hit/miss report. It asks before substantial uncached compilation.
+6. **Leave RxProbe open** while it runs. The screen stays on by itself. Tap **Pause Conversion** to request a pause. It stops new compiler jobs from starting, but an active job may need to finish first. Tap **Resume Conversion** to continue.
 
-When it's done, a share sheet opens. Save all three files to Files:
+When conversion and packaging finish, a share sheet opens. Save the report and exported files if prompted:
 
 - `RecompileX-Game-….ipa.zip`, the app to install;
 - `RecompileX-Game-….ipa`, the same app unzipped;
@@ -46,8 +46,8 @@ When it's done, a share sheet opens. Save all three files to Files:
 
 ## Step 4: Install your game
 
-1. In **LiveContainer**, tap **+** and choose the new `RecompileX-Game-….ipa.zip` (or the `.ipa`).
-2. It installs as **RecompileX**. If RecompileX is already installed, replace it: its Documents folder, with your games and saves, stays.
+1. If LiveContainer shows `RecompileX-Game-<title ID>.dylib` and its JSON in **Tweaks**, tap the signing button. Leave the game library switched off there, then reopen RecompileX from LiveContainer's app list.
+2. Otherwise, tap **+** in LiveContainer and choose `RecompileX-Game-….ipa.zip` (or the `.ipa`). It installs as **RecompileX**. Replacing an existing RecompileX normally keeps its Documents folder, with games and saves.
 
 ## Step 5: Add the game's data
 
@@ -55,7 +55,7 @@ The app holds the game's code. The game's pictures, sounds and other data go int
 
 1. In LiveContainer, open the RecompileX app's settings and note its **data folder** name. LiveContainer keeps each app's files in their own folder.
 2. In **Files**, go to **On My iPhone › LiveContainer › Data › Application ›** *that folder* **› Documents**.
-3. Copy your game's folder there as it is. (With the December 17 preview, rename the copy to **`app0`**.)
+3. Copy your game's folder there as it is; current previews find game folders by their metadata and do not require renaming it to `app0`.
 
 ## Step 6: Play
 
@@ -65,14 +65,15 @@ The app holds the game's code. The game's pictures, sounds and other data go int
 
 ## Your game library
 
-RecompileX is one app that holds all your converted games (RxProbe from the December 18 release or newer):
+RecompileX is one app that holds all your converted games:
 
 - **Add a game in LiveContainer, without importing** (RxProbe and RecompileX from the December 19 preview on, both installed as private apps in the main LiveContainer): convert the game as in Step 3. RxProbe also puts it in LiveContainer's **Tweaks** folder as `RecompileX-Game-<title ID>.dylib.disabled`, which LiveContainer never loads into other apps. It shows in LiveContainer's **Tweaks** tab, switched off; leave it that way. **Sign it once:** in the Tweaks tab, tap the signing button at the top right. Then close RecompileX and open it **from LiveContainer's app list**, and the library lists the game. If a game says it cannot load because of a missing code signature, sign again in the Tweaks tab. The first time, import the ZIP once so your RecompileX can read games added this way.
 - **Add a game by importing** (outside LiveContainer, or with an older RecompileX): in Step 3, choose your **current RecompileX game IPA** (the last `RecompileX-Game-….ipa` you made) as the second file. The new game is added and your other games stay. Choosing `RxPlayer-unsigned.ipa` instead starts an empty library.
 - **Install it:** import the new ZIP in LiveContainer, or install the IPA with your signing app, and replace the existing **RecompileX** app. Your saves and game folders are in its Documents folder, which LiveContainer normally keeps when you replace an app. If your games don't show up, check that their folders are in the Documents folder of the data folder RecompileX uses.
 - **Game data:** copy each game's folder into the app's **Documents** folder as it is; there's no need to rename it. A Dreaming Sarah folder already named `app0` keeps working, saves included.
 - **Play:** RecompileX opens on a **library** with each game's title and icon. Tap a game to start it.
-- **Converting again is faster:** RxProbe keeps each game's compiled parts in its Documents folder (`ConvertCache`). If a conversion is cancelled or fails, or a later RxProbe only changes how games are put together, converting the same game again reuses them and takes minutes. Deleting `ConvertCache` frees the space; the next conversion then starts from scratch.
+- **Cache and resume:** RxProbe keeps validated compiled objects in `Documents/ConvertCache/<title ID>`. If the app closes or conversion fails, tap **Resume Conversion**, choose the same game folder and base IPA, then review the cache preflight. Valid completed objects can be reused; translation and unfinished work may repeat. Keep `ConvertCache` to preserve that work.
+- **Packaging retry:** after linking, RecompileX can preserve a validated library under `Documents/RecompileX-Linked`. If packaging fails, tap **4. Package Game**, choose the same unsigned base IPA and the retained `Game.dylib`. This retries packaging without another compile; the base must match the retained recovery manifest.
 - **Update RecompileX without converting:** when a new RxProbe comes out, install it, tap **8. Update RecompileX** and choose your current RecompileX IPA (the last `RecompileX-Game-….ipa` you made). In about a minute it makes a copy with the new player and all your games, ready to import or install like any other conversion. You only need to convert a game again when a release says that game needs it.
 - **Remove a game:** swipe left on it and tap **Remove**. **Remove game** keeps its folder and saves, so adding it again brings it back as it was; **Remove game and its files** also deletes the game's folder and its saves. Outside LiveContainer, RecompileX can't change its own files, so a removed game is hidden from the library and its code still takes space until you install a RecompileX converted again.
 - **In-game menu:** tap the screen with **three fingers**. You can change the **display**, show or hide the **diagnostics**, **quit to the library** or resume.
@@ -85,9 +86,11 @@ RecompileX is one app that holds all your converted games (RxProbe from the Dece
 
 - **"Conversion failed: …"** The message says what went wrong. Tap **Copy** (or **Export**) under the buttons to save the whole log.
 - **"cannot open … No such file or directory":** pick the files again and restart the conversion.
-- **The conversion stopped or the app closed:** start it again. Nothing is half-installed, because a game is only made at the very end.
+- **The conversion stopped or the app closed:** open RxProbe and tap **Resume Conversion**. Review cache hits and misses. If a validated linked library was retained, use **4. Package Game** instead. The app does not report a partial game as installed.
 - **The game says `app0` or `Game.dylib` is missing:** redo Step 5, or reinstall the converted app.
 - **Asking for help:** share the RxProbe log, the `-convert.json` report and the game's `Documents/player.log`. They hold no game files.
+
+Pause and reboot recovery have not yet been physically tested on every iOS device. Pause is cooperative rather than immediate. A compiler object can be reused only after its completed file and digest have been validated.
 
 ## Privacy
 

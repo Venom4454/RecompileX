@@ -4,19 +4,38 @@
 
 ## Large executable translation and current limits
 
-The user reports a PRAGMATA `eboot.bin` of about 220 MB. The latest physical
-iPhone run completed translation of a 224,287,088-byte relinked ELF: 328,655
-functions and 32,036,061 instructions translated in 56.6 seconds into
-5,902,707,992 bytes of C++ (about 26.3 times the relinked file size). The
-largest generated function was 56,690,713 bytes and the largest source unit
-67,108,432 bytes. Native compilation began with 35 cache misses and 0 cached
-objects. It completed 12 of 93 jobs; Part0064.cpp took 3,757.7 seconds and
-Part0000.cpp was active when the application terminated unexpectedly. Linking
-and gameplay were not reached. The persistent journal recovered the attempt,
-but no matching system crash report or terminal marker was available. The
-cause remains unknown; memory/storage exhaustion, Jetsam, a compiler fault,
-stack failure and other defects are hypotheses only. The reported PLT
-replacement messages do not justify title-specific changes.
+The user reports a PRAGMATA `eboot.bin` of about 220 MB. An earlier physical
+translation run completed a 224,287,088-byte relinked ELF: 328,655 functions
+and 32,036,061 instructions in 56.6 seconds, generating 5,902,707,992 bytes of
+C++ (about 26.3 times the relinked file size). The largest generated function
+was 56,690,713 bytes and the largest source unit 67,108,432 bytes. That
+attempt then stopped during compilation after 12 of 93 jobs. This is historical
+and was superseded by later reports that native compilation and linking
+completed. It is not evidence of the final successful conversion's full
+source-size inventory.
+
+The initial completed compilation report recorded 839 jobs over 84,258.5
+seconds and 1,298,573,720 bytes of compiled objects, then linking in 1.2
+seconds before an earlier package-size bound rejected the output. A later
+recovery report recorded 838 verified cached objects, one expected assembly
+miss, zero uncached C++ bytes, and a 21.1-second compilation stage. A separate
+intermediate attempt force-closed while preserving linked output; a focused
+correction resolved that observed failure in a later physical run. The
+December 23 report confirms conversion, linking, packaging, automatic
+LiveContainer installation, game-library loading and reaching the guest entry
+point. Startup then stopped at an unresolved branch target. No graphics or
+gameplay acceptance is established. These timings span different attempts and
+must not be combined into one benchmark.
+
+The existing 5,902,707,992-byte source measurement remains associated with its
+earlier run. A distinct later user report also gives 6,091,219,363 generated
+source bytes, but its detailed conversion report is not available here; do not
+substitute or combine the two counts. The December 23 runtime blocker is an
+untranslated guest branch target after entry-point execution. The player log
+also reports 16 duplicate SDL Objective-C class warnings from the AGC and
+AudioOut PRXs, but their relation to the branch is unknown. The exact cause of
+the earlier preserve-output force close also remains unconfirmed. The
+reported PLT replacement messages do not justify title-specific changes.
 
 The large-file path now avoids two unnecessary allocations before translation.
 `ElfImage::Load` maps the ELF file read-only and serves file-backed load

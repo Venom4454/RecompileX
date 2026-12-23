@@ -6,131 +6,91 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## Current P0: recover the completed PRAGMATA conversion without repeating valid work
+## Current PRAGMATA status — native entry reached, startup branch unresolved
 
-The latest physical report says PRAGMATA completed 839 compiler jobs in
-84,258.5 seconds (about 23 h 24 min), with 1,298,573,720 bytes of compiled
-object data, and linked in 1.2 s. Packaging then failed at the installed
-build's “game library size is outside the supported bounds” check. That build
-was revision `799a2775790c162f12b1b87c0709e74cf144f603`. The report did not
-give the linked `Game.dylib` size, so do not equate the object total with the
-library size or infer whether the linked binary fits the revised bound. The
-user found no linked dylib in the cache. `Documents/ConvertCache/PPSA02530`
-survived (about 1,701 items / 1,189,971,602 bytes) and has been backed up. The
-next local app can safely re-run the short translation/link stages and first
-validate those cache objects; if they match the unchanged source/argument/
-header/compiler cache identity, it should reuse them and re-link without
-recompiling. If misses remain, the app lists reasons and asks before substantial
-compiler work. A failed package after a new link keeps a separately validated
-`Documents/RecompileX-Linked/<attempt>/Game.dylib` for **4. Package Game**.
+On December 23, 2026, the user reports that PRAGMATA (PPSA02530) completed
+native ARM64 conversion, linking and packaging on a foldable iPhone Duo with
+an A20 Pro processor, iOS 27.3 and LiveContainer. The resulting game library
+was automatically added to LiveContainer, signed, and recognized as Ready in
+the RecompileX library. In a later launch, the native game library loaded, the
+guest memory arena initialized and execution reached the game entry point.
+Startup then stopped at an unresolved branch target. Graphics, audio,
+controller input, gameplay and save/load are not yet confirmed.
 
-The application packaging profile now sets an individual ZIP member ceiling to
-`min(3 GiB, 4,294,967,294 bytes)` and retains 3 GiB aggregate expanded IPA
-content. The underlying ZIP32 archive ceiling stays 4,294,967,294 bytes;
-`0xffffffff` is reserved as the 32-bit sentinel, ZIP64 is not accepted, and a
-stored LiveContainer wrapper still validates all member sizes and hashes. The
-3 GiB value is an application safety bound, not an iOS or LiveContainer loading
-limit. The unsigned RxPlayer base remains mandatory; signed/provisioned bases
-are rejected. Game libraries must be ARM64 iPhoneOS `MH_DYLIB` images with the
-required exports, compatible deployment version, `@rpath/Game.dylib` install
-name and dependencies supplied by the base or supported system paths. An
-ad-hoc code signature on the library is allowed because LiveContainer
-re-signs it. No actual IPA, LiveContainer ZIP or `Game.dylib` size from the
-failed package attempt was provided, so the next build must print actual
-64-bit sizes before it can report whether the new limit is sufficient.
+The reported player log says that host code at offset `0x38070010`, symbol
+`rx_guest_image`, has no bridge, then reports a branch to untranslated guest
+code at `0x70851307fd` (module offset `0x580c7fd`, value `0x707fd24010`). The
+log also contains 16 duplicate SDL Objective-C class warnings involving
+`libSceAgcDriver.prx` and `libSceAudioOut.prx`; their relationship to the
+startup branch is unknown. The next runtime investigation is to trace the
+missing guest branch against translator coverage and bridge registration, and
+to audit the class warnings separately. No title-specific patch or causal
+claim is justified yet.
 
-The user subsequently reports that integrated revision
-`6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8` physically validated 838 cache
-objects, found one expected assembly miss and zero uncached C++ bytes, then
-completed translation (51.8 s), compilation (21.1 s) and linking (1.2 s). The
-app force-closed at `preserve linked output…`, before the recovery directory
-was visible. The newest interrupted journal was recovered. No linked library
-size was reported, and the exact force-close cause is unknown.
+The physical converter source revision was `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`.
+The report states that no game files were uploaded and no remote computer
+performed conversion. This PRAGMATA conversion was local to the phone but was
+not explicitly tested in Airplane Mode. The generated-source count from the
+latest attempt was not available for cross-check here and is omitted from the
+release claim. Existing development records and the user's current report
+corroborate 328,655 discovered functions and 32,036,061 translated
+instructions.
 
-The host correction reuses the already inspected base framework list, logs
-the checked 64-bit linked-library size before preservation, and checkpoints
-bounded Mach-O inspection, streaming hashes, copy progress, manifest writing
-and publication. A 1 GiB+1 sparse synthetic library test injects a copy
-interruption after 256 MiB and validates a fresh retry. Compiler job
-diagnostics now skip `-I` operands when selecting the source, identifying the
-image assembly as `Image.s`/assembly. These changes are host-tested only; an
-Apple build and physical retry remain pending.
+### Separate compilation, recovery and packaging reports
 
-**Resume Conversion** resumes an in-process pause at the next safe checkpoint.
-After app closure, forced termination, reboot or a compatible update it now
-reopens the local folder and base IPA pickers; the converter validates its
-existing cache and exposes each hit/miss before compiler admission. Completed
-objects are atomic and survive in Documents. Active in-process Clang jobs are
-not safely preempted; if the app dies before a job's object and digest sidecar
-are both published, that job must repeat. Translation output remains in
-temporary per-attempt work and is regenerated on restart; completed cached
-objects can still be reused after the generated source is recreated. Linking
-repeats from validated objects if no persistent linked artifact exists. A
-completed link is retained for packaging-only retry. Pause affects translation
-at function boundaries, stops admission of future compiler jobs, waits for
-active jobs, checks between later stages, and is observed by streaming package
-progress. This is resumable work through validated artifacts/cache, not a
-claim that every translation instruction or active compiler invocation has a
-durable continuation point.
+The first complete PRAGMATA compilation on revision
+`799a2775790c162f12b1b87c0709e74cf144f603` completed 839 jobs over 84,258.5
+seconds (about 23 h 24 min), produced 1,298,573,720 bytes of object data and
+linked in 1.2 seconds. Its packaging then failed on that build's earlier
+library-size restriction. That first run is not the later cache-recovery run.
 
-The 799a277 object-cache backup and linked result are not present in this
-workspace. The prior physical 6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8 run
-reported 838 hits; the latest source revision must still run its own
-read-only preflight before expensive compiler jobs. No linked output or
-packaging readiness is established. Keep the
-nearly 24-hour compile investigation separate: do not change compiler flags,
-LLVM pin, source partitioning or object-key inputs before using the cache for
-recovery. Current priorities are P0 packaging/cache recovery, P0 robust resume,
-P1 compiler-duration investigation and P2 PRAGMATA gameplay/runtime validation.
-Preserve the accepted PKG inspector/extractor and defer its remaining physical
-self-test eligibility retest; touch controls remain deferred. Any integrated
-validation must use `rxprobe-toolchain-ipa` (“RxProbe with on-device toolchain”).
-No integrated build is started by this documentation or these source changes.
+A subsequent recovery report recorded 838 verified cached objects, one
+expected assembly miss and zero uncached C++ source bytes. It reported 51.8 s
+for translation, 21.1 s for the recovery compilation stage and 1.2 s for
+linking. An intermediate attempt force-closed during linked-output
+preservation. The focused correction in revision `405ab803` resolved the
+observed preservation failure on a subsequent physical run; its exact
+pre-fix cause remains unconfirmed.
 
-The current Dreaming Sarah gameplay milestone used a desktop-generated
-`Game.dylib`; it is not the on-device conversion acceptance test. The required
-test starts with original game files selected locally on iPhone and completes
-native x86-64 translation, ARM64 compilation, Mach-O linking, branded unsigned
-IPA export and LiveContainer signing/import with networking disabled.
+The user reports the completed output as a 1,189,381,848-byte `Game.dylib`, a
+443,485,195-byte IPA and a 443,485,341-byte LiveContainer ZIP, with successful
+packaging taking 32.9 s. The final journal reported `state=completed` and
+`detail=CONVERSION COMPLETE`. These figures come from more than one attempt
+and must not be combined into a single benchmark. The files and report are not
+mounted here, so their artifact hashes and exact build provenance cannot be
+independently checked in this workspace.
 
-The compiler stage now persists one checkpoint for each source/object job,
-including size, cache miss, worker admission, elapsed time, object size and
-success. A 15-second active-compiler sampler records job IDs/counts and the
-RxProbe journal attaches the current physical footprint, kernel lifetime
-physical-footprint peak, system-reported available process memory and free
-storage when available. The compiler's internal phase is not observable.
-The default generated-source target is 64 MiB, but guest functions remain
-indivisible; any one function may exceed the target. A source unit at least
-48 MiB is serialized. Smaller units are admitted up to the requested worker
-count and one worker per GiB of current iOS-reported available process memory;
-the check runs again before each later job, and already-active jobs complete
-normally. This is a conservative heuristic, not a memory safety guarantee.
-The native converter also checks a 1 GiB free-storage floor for generated
-source at least 1 GiB; it cannot predict output-object, cache or link size.
-The latest user report now confirms native compilation and linking completed,
-but provides no per-job diagnostics for the long run and no physical success
-for the revised packager.
+### Packaging limits and safe recovery
 
-`tools/ios/convert_game.py` remains the Linux/reference orchestration. It
-launches SELF unwrapping, CMake-built C++ `relinker`, `rx` and `rx_image`,
-`clang++-18` for generated C++, `clang-18` for assembly, `llvm-readelf`,
-`llvm-nm`, `llvm-objdump`, `ld64.lld-18` and external `zip`. The native iOS
-route now uses `tools/ios/convert/Convert.*`, the in-process C++ relinker,
-translator and Clang/LLD APIs, plus native IPA/ZIP code. Phases A–D were
-physically exercised on iPhone for the challenge, packaging, compiler/linker
-and local game-folder conversion paths. The current work is large-executable
-input and translation scalability. Phase E package inspection and supported
-plaintext metadata extraction remain implemented, but protected retail PFS
-payload extraction is unsupported. The generated C++ needs no system headers
-(see Phase C below).
+The current application packaging profile permits at most 3 GiB per expanded
+IPA member and 3 GiB of aggregate expanded content. ZIP32 records separately
+cap an archive/member at 4,294,967,294 bytes; ZIP64 is rejected and the
+`0xffffffff` value is reserved. These bounds are not promises about the
+maximum size iOS or LiveContainer can load. The base remains an unsigned,
+unprovisioned RxPlayer IPA. Game libraries must pass ARM64 iPhoneOS Mach-O,
+install-name, export, dependency and deployment checks. An ad-hoc library
+signature is allowed because LiveContainer re-signs it.
 
-Phases A–D have implemented and physically exercised the native challenge,
-packaging, in-process compiler/linker and game-folder conversion paths. The
-C++ translator remains the reference backend; validated generic
-player/runtime/PRX assets may be imported locally, while precompiled Dreaming
-Sarah code is excluded from the final acceptance test. Keep the compiler out
-of exported game IPAs. No JIT, interpreter, emulator, remote compile or
-conversion-time network dependency is allowed.
+After linking, the app retains a validated copy under
+`Documents/RecompileX-Linked/<attempt>/Game.dylib` with a manifest. If a
+package step fails, **4. Package Game** retries using that retained file and
+the same base IPA, without recompiling. The physical December 23 package
+completed successfully; a separate package-only retry has not yet been
+physically tested.
+
+**Pause Conversion** is cooperative: it stops admission of new compiler jobs
+and waits for active work to finish. **Resume Conversion** can validate cache
+objects after app closure, reboot or compatible updates. Translation and an
+unfinished compiler job may need to repeat. Physical pause/reboot recovery
+remains pending.
+
+The exact Preview 4 RxProbe IPA, manifest, build log, checksums and embedded
+player update are not available in this workspace. Do not infer Xcode, SDK or
+minimum deployment version for the public release from the source revision
+alone. The only available empty-player candidate is the existing December 19
+public RxPlayer artifact, which was not rebuilt for Preview 4 and has not been
+independently compared here with the tested app's embedded `PlayerUpdate.zip`.
+The release draft records that limitation.
 
 ### Local Mac mini preflight for large translation
 
@@ -236,11 +196,13 @@ Apple/Xcode portion has not been run in this Linux workspace. If the
 LLVM prefix is absent or fails its existing checks, do not silently rebuild it
 as part of a routine translator test: first run the pinned-source fetch and
 `tools/ios/build-llvm-ios.sh` locally, reusing the configured ccache. The
-provider workflow is not needed for host translation tests. A new physical
-PRAGMATA conversion requires an updated integrated app, but this Linux
-workspace has not compiled the Objective-C++ journal or Apple target. Prefer
-this local Mac path; no provider build or workflow dispatch is authorized by
-this documentation.
+provider workflow is not needed for host translation tests. Revision
+`405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` has since been physically tested
+for PRAGMATA conversion, packaging, LiveContainer installation and reaching
+the guest entry point. The current blocker is runtime branch/bridge
+compatibility, not conversion. Do not change runtime or compiler code during
+Preview 4 documentation preparation; no build or workflow dispatch is
+authorized by this documentation.
 
 Phase A now retains the freshly generated random ARM64 challenge Mach-O and
 implements native IPA packaging in `tools/ios/probe/IpaArchive.*`. RxProbe
@@ -606,15 +568,14 @@ member up to 3 GiB and keeps aggregate expanded IPA content at 3 GiB. ZIP32
 archive records independently cap an archive/member at 4,294,967,294 bytes;
 ZIP64 and the `0xffffffff` sentinel are rejected. These are conservative
 packager bounds, not a promise that iOS or LiveContainer can install every
-artifact at the bound. The old conversion path used a 1 GiB per-entry default,
-which rejected the reported PRAGMATA package before any IPA was produced.
-The latest physical report did not include the linked library's byte size, so
-check the new app's `linked game library: N bytes` diagnostic against these
-ceilings. It must also fit alongside the base IPA under the 3 GiB expanded
-content bound. The base must remain unsigned and unprovisioned. The output IPA
-remains unsigned for local installation/signing, and the stored ZIP is checked
-before LiveContainer import; LiveContainer/iOS loader maximums have not been
-measured here.
+artifact at the bound. An earlier installed converter used a 1 GiB per-entry
+default and rejected the large PRAGMATA library. The December 23 physical run
+subsequently reports a 1,189,381,848-byte `Game.dylib`, a 443,485,195-byte
+IPA and a 443,485,341-byte LiveContainer ZIP, with successful packaging. The
+actual files are not mounted here, so these user-reported sizes are not an
+independent archive/hash check. The base remains unsigned and unprovisioned;
+the resulting IPA is unsigned and LiveContainer signs it. LiveContainer/iOS
+loader maximums have not been established by the packaging bounds.
 
 After a link, RxProbe preserves and validates a copy at
 `Documents/RecompileX-Linked/<attempt UUID>/Game.dylib` plus `manifest.txt`.

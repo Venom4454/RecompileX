@@ -1,34 +1,43 @@
 <p align="center"><img src="docs/assets/branding/recompilex-logo.webp" width="300" alt="RecompileX logo"></p>
 <h1 align="center">RecompileX</h1>
 <p align="center"><strong>Recompile locally. Play natively.</strong></p>
-<p align="center">An experimental native PS5-to-ARM64 game recompilation project targeting iOS that can convert a game entirely on the iPhone, with demonstrated gameplay through LiveContainer.</p>
+<p align="center">Native PS5-to-ARM64 game recompilation for iOS. Convert games entirely on your iPhone, resume interrupted conversions, and play supported titles natively through RecompileX and LiveContainer. No game uploads or cloud compilation required.</p>
 
 ## About
 
-RecompileX builds on AnyPS5 to translate PS5 x86-64 game code into native ARM64 code and run it on iOS through RxPlayer and LiveContainer. Our goal is fully offline, on-device recompilation, with no game uploads, cloud compilation dependency or CPU interpreter backend.
+RecompileX builds on AnyPS5 to translate PS5 x86-64 game code into native ARM64 code and run it on iOS through RxPlayer and LiveContainer. Conversion happens locally on your iPhone or computer; the iPhone path does not upload game files or use cloud compilation.
 
-Games can be converted on the iPhone itself or on a computer, and the resulting native game runs on iOS. On December 17, 2026 an iPhone converted Dreaming Sarah from its original game files offline in 27 minutes, with no computer involved, and the converted game was played with graphics, audio and a controller. Its game code is byte-identical to the desktop build.
+Games can be converted on the iPhone itself or on a computer, and the resulting native game runs on iOS. Dreaming Sarah was converted from its original game files on an iPhone and played with graphics, audio and a controller in tested scenes. On December 23, 2026, PRAGMATA completed native conversion, packaging and automatic LiveContainer installation on an iPhone. Its library loaded and the guest reached its entry point, but startup stopped at an unresolved translated branch; PRAGMATA gameplay has not been confirmed.
 
 ## Get started
 
 RecompileX converts a PS5 game you own into a native iPhone app. Your files stay on your device; RecompileX does not decrypt, download or share games.
 
-- **[Download the preview](https://github.com/icbto09/RecompileX/releases)**: the converter app and the player for iPhone. The December 18 preview adds the game library, games added as files in LiveContainer, faster reconversions and full screen on unfolded foldables.
+- **[Download the latest available preview](https://github.com/icbto09/RecompileX/releases)**: the converter app and the player for iPhone. Preview 4 documentation is being prepared; its release assets still require final verification.
 - **[Convert and play a game on your iPhone](docs/user/IOS-PLAY.md)**: no computer needed.
 - **[Convert a game on a PC](docs/user/PC-CONVERT.md)**: Linux, or Windows with WSL.
 
-## First playable title — Dreaming Sarah
+## Compatibility snapshot
 
 On December 15, 2026, physical iPhone Duo testing demonstrated interactive gameplay, graphics, music, sound effects and GameSir G8+ controller input through LiveContainer.
 
 ![Dreaming Sarah gameplay](docs/assets/gameplay/dreaming-sarah-gameplay.webp)
 ![Dreaming Sarah main menu](docs/assets/gameplay/dreaming-sarah-menu.png)
 
-| Title | Graphics | Audio | Controller | Status |
-| --- | --- | --- | --- | --- |
-| Dreaming Sarah (PPSA02929) | Working | Working | Working | Playable in tested scenes |
+| Title | Conversion | Packaging and install | Library | Launch and entry | Graphics | Audio | Controller | Gameplay | Save/load |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Dreaming Sarah (PPSA02929) | Confirmed on iPhone | Confirmed | Confirmed | Confirmed | Demonstrated | Demonstrated | Demonstrated | Demonstrated in tested scenes | Broader validation pending |
+| Mortal Kombat: Legacy Kollection (PPSA28068) | Confirmed on iPhone | Confirmed | Confirmed | Confirmed | Demonstrated | Not separately tested | Demonstrated | Demonstrated | Saving and quitting to the library demonstrated |
+| PRAGMATA (PPSA02530) | Confirmed on iPhone | Confirmed | Ready after signing | Library loaded; entry point reached | Pending | Pending | Pending | Pending; startup branch unresolved | Pending |
 
-Full playthrough, save/load persistence and broader compatibility remain to be validated.
+PRAGMATA reaches its native entry point and then stops at a branch target that has no translation or bridge. Its game-library **Ready** status records library recognition after signing; it does not mean the game launches or is playable. Graphics and gameplay remain unverified.
+
+### First playable title — Dreaming Sarah
+
+On December 15, 2026, physical iPhone testing demonstrated interactive gameplay, graphics, music, sound effects and GameSir G8+ controller input through LiveContainer.
+
+![Dreaming Sarah gameplay](docs/assets/gameplay/dreaming-sarah-gameplay.webp)
+![Dreaming Sarah main menu](docs/assets/gameplay/dreaming-sarah-menu.png)
 
 ## Architecture
 
@@ -54,9 +63,11 @@ Each step is checked on a physical iPhone before it is marked done; dates show w
 - [x] Phase D: whole-game conversion on the iPhone, 27 minutes for Dreaming Sarah (December 17, 2026)
 - [x] Offline conversion from game files to gameplay, end to end on the iPhone (December 17, 2026, 2:03 PM PST)
 - [x] Game library, an in-game RecompileX menu with quit to library, and a diagnostics overlay; a second title, Mortal Kombat: Legacy Kollection, converted on the iPhone (December 18, 2026)
+- [x] Large-scale native conversion, verified compiler-cache recovery, large-library packaging and automatic LiveContainer installation demonstrated with PRAGMATA (December 23, 2026; startup/runtime compatibility remains in progress)
+- [ ] Resolve PRAGMATA's startup branch and validate launch, graphics, audio, controller input and gameplay
+- [ ] Improve first-time compilation speed and validate pause, reboot and interrupted-conversion recovery on device
+- [ ] Broaden system-library and graphics compatibility across games and devices
 - [ ] On-screen controls
-- [ ] Generic display lifecycle fixes and sustained gameplay validation
-- [ ] Additional game compatibility and performance improvements
 
 ## Documentation
 
@@ -66,6 +77,7 @@ Each step is checked on a physical iPhone before it is marked done; dates show w
 - [Development tasks](docs/dev/DEVELOPMENT_TASKS.md)
 - [Recompiler](docs/dev/RECOMPILER.md)
 - [iOS port and on-device conversion](docs/dev/IOS.md)
+- [Preview 4 release notes draft](docs/releases/recompilex-preview-2026-12-23.md)
 - [Build instructions](docs/dev/BUILD.md)
 - [Architecture](docs/dev/ARCHITECTURE.md)
 - [Input mapping](docs/user/INPUT_MAPPING.md)
