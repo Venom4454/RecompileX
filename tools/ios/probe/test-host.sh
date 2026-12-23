@@ -62,13 +62,17 @@ python3 "$script_dir/test_package_rx_probe_app.py"
 "$cxx" "${strict[@]}" "${includes[@]}" "$script_dir/Probe.cpp"
 "$cxx" "${strict[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/src/GuestImage.cpp"
 "$cxx" "${strict[@]}" "$repo_root/core/recompiler/tests/CheckedSize.cpp"
-$cxx "${strict[@]}" "$repo_root/core/recompiler/player/tests/TaskMemoryMetrics.cpp"
+"$cxx" "${strict[@]}" "$repo_root/core/recompiler/player/tests/TaskMemoryMetrics.cpp"
+"$cxx" "${strict[@]}" -I"$repo_root/tools/ios/toolchain" "$repo_root/tools/ios/toolchain/tests/CompileSourcePathTests.cpp"
 
 "$cxx" "${common[@]}" "$repo_root/core/recompiler/tests/CheckedSize.cpp" -o "$build_dir/checked_size_tests"
 "$build_dir/checked_size_tests"
 
 "$cxx" "${common[@]}" "$repo_root/core/recompiler/player/tests/TaskMemoryMetrics.cpp" -o "$build_dir/task_memory_metrics_tests"
 "$build_dir/task_memory_metrics_tests"
+
+"$cxx" "${common[@]}" -I"$repo_root/tools/ios/toolchain" "$repo_root/tools/ios/toolchain/tests/CompileSourcePathTests.cpp" -o "$build_dir/compile_source_path_tests"
+"$build_dir/compile_source_path_tests"
 
 "$cxx" "${strict[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/tests/TranslationPartitionTests.cpp"
 "$cxx" "${common[@]}" -I"$repo_root/core/recompiler/src" "$repo_root/core/recompiler/tests/TranslationPartitionTests.cpp" -o "$build_dir/translation_partition_tests"

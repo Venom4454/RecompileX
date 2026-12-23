@@ -86,10 +86,16 @@ int main(int argc, char** argv) {
             std::cout << '\n';
             return 0;
         }
-        if (mode == "persist-linked" && argc >= 9) {
+        if ((mode == "persist-linked" || mode == "persist-linked-interrupt") && argc >= 9) {
             const std::vector<std::string> frameworks(argv + 9, argv + argc);
+            const bool interrupt = mode == "persist-linked-interrupt";
+            const auto checkpoint = [&](std::string_view value) {
+                std::cerr << value << '\n';
+                if (interrupt && value.starts_with("linked recovery copy progress:"))
+                    throw std::runtime_error("injected recovery interruption after durable copy progress");
+            };
             const auto saved = RxConvert::PersistLinkedGame(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8],
-                                                              frameworks, RxIpa::GameArtifactStreamLimits());
+                                                              frameworks, RxIpa::GameArtifactStreamLimits(), checkpoint);
             std::cout << "{\"library\":\"" << saved.library.string() << "\",\"manifest\":\"" << saved.manifest.string()
                       << "\",\"sha256\":\"" << saved.sha256 << "\",\"bytes\":" << saved.bytes << "}\n";
             return 0;

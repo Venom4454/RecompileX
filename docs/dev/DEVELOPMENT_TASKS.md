@@ -161,14 +161,16 @@ reset or discard unique commits or edits to recover repository access.
   Package Game** using the same base IPA and retained library, without compiling
   again. Recovery is host-tested; no linked PRAGMATA binary was available here
   to exercise its actual size.
+- **Physical preservation-stage interruption (user-reported on the integrated build at `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8`).** Cache preflight reported 838 verified object hits, one expected assembly miss and zero uncached C++ bytes. Translation took 51.8 s, compilation 21.1 s and linking 1.2 s. The app then force-closed at `preserve linked output…`; `Documents/RecompileX-Linked` was absent. The journal recovered the newest interrupted attempt. This confirms the existing cache identity worked for 838 objects. It does not establish the exact preservation failure or library size. Source review found a second `InspectBase` after linking and before `PersistLinkedGame` creates the recovery directory. The base already passed the same inspection before conversion. The fix reuses only its framework-name list, reports the checked 64-bit linked size before recovery work, and checkpoints validation, hashing, copying, manifest writing and publication durably. `InspectGameLibrary` reads bounded headers/load commands/export metadata and streams the hash; it does not load the whole library. A 1 GiB+1 sparse synthetic library test injects an interruption after 256 MiB of copy, then succeeds in a fresh attempt with digest and manifest validation. Compiler diagnostics now identify the assembly input as `Image.s`/assembly instead of the `-I` option. The precise physical cause remains unconfirmed; physical retest is pending.
 - **P0 — cache preflight and restart recovery.** Before compiler jobs, validate
   each existing object and digest sidecar against the unchanged `recompilex-object-cache 1`
   cache key inputs; report verified hits and each miss reason without deleting
   or rewriting any old cache entry. Ask for explicit in-app authorization when
   more than one C++ miss, at least 64 MiB uncached C++ source, a C++ unit at
   least 8 MiB, at least 100,000 instructions, or a function at least 16 MiB is
-  involved. The exact cache contents still need a read-only on-device preflight
-  using the next integrated build. Pause stops new compiler admissions and
+  involved. The latest physical preflight validated 838 objects, one expected
+  assembly miss and zero C++ bytes; preserve those compile identity inputs.
+  Pause stops new compiler admissions and
   allows active in-process Clang calls to finish; those calls are not safely
   interruptible. A durable **Resume Conversion** path reopens folder/base
   selection after app restart/reboot/update and re-enters the same validated

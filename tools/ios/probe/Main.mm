@@ -157,7 +157,8 @@ struct ConversionReportThrottle {
 static bool ConversionStageTransition(std::string_view message) {
     return message.ends_with("...") || message.find(" done in ") != std::string_view::npos ||
         message.find(" complete:") != std::string_view::npos || message.starts_with("player library") ||
-        message.starts_with("player holds ") || message.starts_with("native compilation starting");
+        message.starts_with("player holds ") || message.starts_with("native compilation starting") ||
+        message.starts_with("linked output size before recovery") || message.starts_with("linked recovery");
 }
 
 @interface RxProbeController : UIViewController <UIDocumentPickerDelegate>

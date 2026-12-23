@@ -39,6 +39,23 @@ re-signs it. No actual IPA, LiveContainer ZIP or `Game.dylib` size from the
 failed package attempt was provided, so the next build must print actual
 64-bit sizes before it can report whether the new limit is sufficient.
 
+The user subsequently reports that integrated revision
+`6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8` physically validated 838 cache
+objects, found one expected assembly miss and zero uncached C++ bytes, then
+completed translation (51.8 s), compilation (21.1 s) and linking (1.2 s). The
+app force-closed at `preserve linked output…`, before the recovery directory
+was visible. The newest interrupted journal was recovered. No linked library
+size was reported, and the exact force-close cause is unknown.
+
+The host correction reuses the already inspected base framework list, logs
+the checked 64-bit linked-library size before preservation, and checkpoints
+bounded Mach-O inspection, streaming hashes, copy progress, manifest writing
+and publication. A 1 GiB+1 sparse synthetic library test injects a copy
+interruption after 256 MiB and validates a fresh retry. Compiler job
+diagnostics now skip `-I` operands when selecting the source, identifying the
+image assembly as `Image.s`/assembly. These changes are host-tested only; an
+Apple build and physical retry remain pending.
+
 **Resume Conversion** resumes an in-process pause at the next safe checkpoint.
 After app closure, forced termination, reboot or a compatible update it now
 reopens the local folder and base IPA pickers; the converter validates its
@@ -56,9 +73,11 @@ progress. This is resumable work through validated artifacts/cache, not a
 claim that every translation instruction or active compiler invocation has a
 durable continuation point.
 
-The 799a277 object-cache backup and the linked result are not present in this
-workspace; do not claim actual cache hit counts or packaging readiness until
-the new build performs its read-only cache preflight on-device. Keep the
+The 799a277 object-cache backup and linked result are not present in this
+workspace. The prior physical 6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8 run
+reported 838 hits; the latest source revision must still run its own
+read-only preflight before expensive compiler jobs. No linked output or
+packaging readiness is established. Keep the
 nearly 24-hour compile investigation separate: do not change compiler flags,
 LLVM pin, source partitioning or object-key inputs before using the cache for
 recovery. Current priorities are P0 packaging/cache recovery, P0 robust resume,

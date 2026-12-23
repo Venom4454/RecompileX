@@ -48,6 +48,30 @@ struct CompileAdmissionDecision {
     bool availableMemoryKnown = false;
 };
 
+inline std::filesystem::path CompileSourcePath(const std::vector<std::string>& arguments) {
+    bool afterCompile = false;
+    std::filesystem::path source;
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        const auto& argument = arguments[index];
+        if (!afterCompile) {
+            afterCompile = argument == "-c";
+            continue;
+        }
+        if (argument == "-o") break;
+        if (argument == "-I" || argument == "-D" || argument == "-U" || argument == "-isystem" ||
+            argument == "-include" || argument == "-iquote" || argument == "-target" || argument == "--target") {
+            if (index + 1 < arguments.size()) ++index;
+            continue;
+        }
+        if (argument.empty() || argument.front() == '-') continue;
+        const auto extension = std::filesystem::path(argument).extension().string();
+        if (extension == ".c" || extension == ".cc" || extension == ".cpp" || extension == ".cxx" || extension == ".m" ||
+            extension == ".mm" || extension == ".s" || extension == ".S")
+            source = argument;
+    }
+    return source;
+}
+
 using CompileObserver = std::function<void(const CompileEvent&)>;
 using CompileAdmission = std::function<CompileAdmissionDecision(std::size_t next, std::span<const std::size_t> active)>;
 

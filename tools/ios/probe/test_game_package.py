@@ -146,6 +146,20 @@ def make_sparse_base_with_large_game_library(path, library_size):
     small.unlink()
 
 
+def make_sparse_game(path, library_size):
+    path.write_bytes(make_game())
+    with open(path, "r+b") as library:
+        library.truncate(library_size)
+
+
+def hash_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while chunk := source.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def run(*arguments):
     return subprocess.run([HOST, *map(str, arguments)], capture_output=True, text=True)
 
@@ -226,6 +240,30 @@ class GamePackageTests(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("already exists", rejected.stderr)
         self.assertEqual(saved["sha256"], hashlib.sha256(library.read_bytes()).hexdigest())
+
+    def test_gigabyte_library_copy_checkpoint_interruption_and_retry_are_bounded(self):
+        library_size = (1 << 30) + 1
+        make_sparse_game(self.game, library_size)
+        make_base(self.base)
+        interrupted = run("persist-linked-interrupt", self.root, "interrupted", self.game, self.base,
+                          "RxPlayer", "PPSA02929", "Synthetic Game", *FRAMEWORKS)
+        self.assertNotEqual(interrupted.returncode, 0)
+        self.assertIn(f"linked recovery source size={library_size} bytes", interrupted.stderr)
+        self.assertIn(f"linked recovery copy progress: {256 * 1024**2} of {library_size} bytes", interrupted.stderr)
+        partial = self.root / "RecompileX-Linked" / "interrupted" / ".Game.dylib.part"
+        self.assertTrue(partial.is_file())
+        self.assertFalse((partial.parent / "Game.dylib").exists())
+        retry = run("persist-linked", self.root, "retry", self.game, self.base,
+                    "RxPlayer", "PPSA02929", "Synthetic Game", *FRAMEWORKS)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        saved = json.loads(retry.stdout)
+        library = Path(saved["library"])
+        self.assertEqual(saved["bytes"], library_size)
+        self.assertEqual(library.stat().st_size, library_size)
+        self.assertEqual(saved["sha256"], hash_file(library))
+        manifest = Path(saved["manifest"]).read_text()
+        self.assertIn(f"libraryBytes={library_size}", manifest)
+        self.assertIn("state=linked-library-validated", manifest)
 
     def assertRejected(self, pattern):
         result = self.package()

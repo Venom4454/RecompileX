@@ -223,10 +223,9 @@ std::vector<Result> CompileAll(const std::vector<std::vector<std::string>>& comm
                 }
             }
             const auto& command = commands[index];
-            std::filesystem::path source;
+            const auto source = CompileSourcePath(command);
             std::filesystem::path object;
             for (std::size_t argument = 0; argument < command.size(); ++argument) {
-                if (command[argument] == "-c" && argument + 1 < command.size()) source = command[argument + 1];
                 if (command[argument] == "-o" && argument + 1 < command.size()) object = command[argument + 1];
             }
             const auto startedAt = std::chrono::steady_clock::now();

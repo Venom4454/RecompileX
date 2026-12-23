@@ -1,7 +1,6 @@
 #include "LinkedGameRecovery.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -11,6 +10,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 namespace RxConvert {
 namespace {
@@ -45,17 +45,38 @@ bool WriteAll(int descriptor, const std::uint8_t* bytes, std::size_t size) {
     return true;
 }
 
-bool CopyAll(int input, int output) {
-    std::array<std::uint8_t, 1u << 20> buffer{};
+bool CopyAll(int input, int output, const RxIpa::StreamLimits& limits, const LinkedGameCheckpoint& checkpoint,
+             std::uint64_t expectedBytes) {
+    std::vector<std::uint8_t> buffer(1u << 20);
+    std::uint64_t copied = 0;
+    std::uint64_t nextCheckpoint = 256ull << 20;
     for (;;) {
+        if (limits.cancelled && limits.cancelled->load(std::memory_order_acquire))
+            throw std::runtime_error("linked-library preservation was cancelled during bounded copy");
         ssize_t count = 0;
         do {
             count = ::read(input, buffer.data(), buffer.size());
         } while (count < 0 && errno == EINTR);
         if (count < 0) return false;
-        if (count == 0) return true;
+        if (count == 0) {
+            if (copied != expectedBytes) throw std::runtime_error("linked-library copy ended after " + std::to_string(copied) +
+                " of " + std::to_string(expectedBytes) + " expected bytes");
+            return true;
+        }
+        const auto length = static_cast<std::uint64_t>(count);
+        if (copied > expectedBytes || length > expectedBytes - copied)
+            throw std::runtime_error("linked-library copy exceeded its recorded source size");
         if (!WriteAll(output, buffer.data(), static_cast<std::size_t>(count))) return false;
+        copied += length;
+        if (checkpoint && copied >= nextCheckpoint) {
+            checkpoint("linked recovery copy progress: " + std::to_string(copied) + " of " + std::to_string(expectedBytes) + " bytes");
+            nextCheckpoint = copied > UINT64_MAX - (256ull << 20) ? UINT64_MAX : copied + (256ull << 20);
+        }
     }
+}
+
+void Checkpoint(const LinkedGameCheckpoint& callback, std::string value) {
+    if (callback) callback(value);
 }
 
 bool SameSource(const struct stat& before, const struct stat& after) {
@@ -94,8 +115,24 @@ LinkedGameArtifact PersistLinkedGame(const std::filesystem::path& documents, con
                                      const std::filesystem::path& source, const std::filesystem::path& baseIpa,
                                      const std::string& executableName, const std::string& titleId,
                                      const std::string& title, const std::vector<std::string>& frameworks,
-                                     const RxIpa::StreamLimits& limits) {
+                                     const RxIpa::StreamLimits& limits, const LinkedGameCheckpoint& checkpoint) {
     if (!SafeIdentifier(identifier)) throw std::invalid_argument("linked-library recovery identifier is invalid");
+    Descriptor input(::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    if (input.Get() < 0) throw std::runtime_error("cannot open the linked Game.dylib for recovery");
+    struct stat sourceBefore{};
+    if (::fstat(input.Get(), &sourceBefore) != 0 || !S_ISREG(sourceBefore.st_mode) || sourceBefore.st_size < 0)
+        throw std::runtime_error("linked Game.dylib is not a regular file");
+    const auto sourceBytes = static_cast<std::uint64_t>(sourceBefore.st_size);
+    Checkpoint(checkpoint, "linked recovery source size=" + std::to_string(sourceBytes) + " bytes; validating source Mach-O metadata and streaming SHA-256 before creating recovery storage...");
+    const auto verified = RxIpa::InspectGameLibrary(source, frameworks, limits);
+    if (verified.bytes != sourceBytes) throw std::runtime_error("linked Game.dylib size changed during source inspection");
+    Checkpoint(checkpoint, "linked recovery source validation complete: " + std::to_string(verified.bytes) + " bytes, SHA-256 " + verified.sha256 + "...");
+    Checkpoint(checkpoint, "linked recovery hashing base IPA in bounded chunks...");
+    const auto baseSha = RxIpa::FileSha256(baseIpa, limits);
+    Checkpoint(checkpoint, "linked recovery base IPA hash complete: " + baseSha + "...");
+    if (limits.cancelled && limits.cancelled->load(std::memory_order_acquire))
+        throw std::runtime_error("linked-library recovery was cancelled before creating recovery storage");
+    Checkpoint(checkpoint, "linked recovery opening Documents and creating a unique no-overwrite attempt directory...");
     Descriptor root(::open(documents.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (root.Get() < 0) throw std::runtime_error("cannot open the application Documents directory for linked-library recovery");
     if (::mkdirat(root.Get(), "RecompileX-Linked", 0700) != 0 && errno != EEXIST)
@@ -106,25 +143,26 @@ LinkedGameArtifact PersistLinkedGame(const std::filesystem::path& documents, con
         throw std::runtime_error("linked-library recovery identifier already exists or cannot be created");
     Descriptor directory(::openat(recovery.Get(), identifier.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (directory.Get() < 0) throw std::runtime_error("cannot open the new linked-library recovery directory");
-    Descriptor input(::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
-    if (input.Get() < 0) throw std::runtime_error("cannot open the linked Game.dylib for recovery");
-    struct stat sourceBefore{};
-    if (::fstat(input.Get(), &sourceBefore) != 0 || !S_ISREG(sourceBefore.st_mode) || sourceBefore.st_size < 0)
-        throw std::runtime_error("linked Game.dylib is not a regular file");
+    Checkpoint(checkpoint, "linked recovery attempt directory created; opening exclusive staging file...");
     Descriptor output(::openat(directory.Get(), ".Game.dylib.part", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (output.Get() < 0) throw std::runtime_error("cannot create the linked-library recovery file");
     if (::fchmod(output.Get(), 0755) != 0) throw std::runtime_error("cannot set linked-library recovery file permissions");
-    if (!CopyAll(input.Get(), output.Get())) throw std::runtime_error("copying the linked Game.dylib into recovery storage failed");
+    Checkpoint(checkpoint, "linked recovery copy of " + std::to_string(sourceBytes) + " bytes in bounded 1 MiB chunks...");
+    if (!CopyAll(input.Get(), output.Get(), limits, checkpoint, sourceBytes)) throw std::runtime_error("copying the linked Game.dylib into recovery storage failed");
     if (::fsync(output.Get()) != 0) throw std::runtime_error("cannot synchronize the linked-library recovery file");
     struct stat sourceAfter{};
     struct stat outputStatus{};
     if (::fstat(input.Get(), &sourceAfter) != 0 || !SameSource(sourceBefore, sourceAfter) ||
         ::fstat(output.Get(), &outputStatus) != 0 || sourceAfter.st_size != outputStatus.st_size)
         throw std::runtime_error("linked Game.dylib changed while it was being preserved");
+    Checkpoint(checkpoint, "linked recovery copy complete: " + std::to_string(sourceBytes) + " bytes; source identity unchanged...");
     const auto stagedPath = documents / "RecompileX-Linked" / identifier / ".Game.dylib.part";
-    const auto verified = RxIpa::InspectGameLibrary(stagedPath, frameworks, limits);
-    const auto baseSha = RxIpa::FileSha256(baseIpa, limits);
+    Checkpoint(checkpoint, "linked recovery verifying copied file SHA-256 in bounded chunks...");
+    const auto copiedSha = RxIpa::FileSha256(stagedPath, limits);
+    if (copiedSha != verified.sha256) throw std::runtime_error("copied linked Game.dylib does not match the inspected source SHA-256");
+    Checkpoint(checkpoint, "linked recovery copied-file hash verified: " + copiedSha + "...");
     const auto manifest = Manifest(identifier, titleId, title, executableName, verified.sha256, verified.bytes, baseSha, verified);
+    Checkpoint(checkpoint, "linked recovery writing and synchronizing validation manifest...");
     Descriptor manifestFile(::openat(directory.Get(), ".manifest.part", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (manifestFile.Get() < 0) throw std::runtime_error("cannot create the linked-library recovery manifest");
     if (!WriteAll(manifestFile.Get(), reinterpret_cast<const std::uint8_t*>(manifest.data()), manifest.size()) || ::fsync(manifestFile.Get()) != 0)
@@ -136,6 +174,7 @@ LinkedGameArtifact PersistLinkedGame(const std::filesystem::path& documents, con
         ::unlinkat(directory.Get(), ".manifest.part", 0) != 0)
         throw std::runtime_error("cannot atomically publish the linked-library recovery manifest");
     if (::fsync(directory.Get()) != 0) throw std::runtime_error("linked-library recovery was published but directory durability is uncertain");
+    Checkpoint(checkpoint, "linked recovery publication complete: validated library and manifest are durable...");
     LinkedGameArtifact result;
     result.directory = documents / "RecompileX-Linked" / identifier;
     result.library = result.directory / "Game.dylib";

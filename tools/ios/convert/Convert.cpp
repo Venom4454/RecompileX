@@ -285,11 +285,13 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     result.title = TitleName(game);
     say("title " + result.titleId + " (" + result.title + ")");
 
+    std::vector<std::string> baseFrameworks;
     const auto base = root / "base.ipa";
     stage("base", [&] {
         CopyBase(baseIpa, base);
         const auto inspected = RxIpa::InspectBase(base, options.executableName, RxIpa::GameArtifactStreamLimits());
-        say("base " + baseIpa.filename().string() + ": " + std::to_string(inspected.frameworks.size()) + " frameworks" +
+        baseFrameworks = inspected.frameworks;
+        say("base " + baseIpa.filename().string() + ": " + std::to_string(baseFrameworks.size()) + " frameworks" +
             (inspected.hasGameLibrary ? ", its Game.dylib will be replaced" : ""));
     });
 
@@ -668,9 +670,16 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
     if (!options.recoveryDocuments.empty()) {
         stage("preserve linked output", [&] {
             if (options.recoveryIdentifier.empty()) throw std::runtime_error("linked output recovery identifier is missing");
-            const auto baseInfo = RxIpa::InspectBase(base, options.executableName, RxIpa::GameArtifactStreamLimits());
+            std::error_code libraryError;
+            const auto libraryBytes = std::filesystem::file_size(result.gameLibrary, libraryError);
+            if (libraryError) throw std::runtime_error("cannot measure linked game library before recovery validation: " + libraryError.message());
+            const auto checkedLibraryBytes = rx::CheckedSizeToUint64(libraryBytes, "linked game library size");
+            say("linked output size before recovery validation: " + std::to_string(checkedLibraryBytes) + " bytes; recovery will inspect, hash and copy it in bounded chunks...");
+            auto recoveryLimits = RxIpa::GameArtifactStreamLimits();
+            recoveryLimits.cancelled = cancelled;
             const auto saved = PersistLinkedGame(options.recoveryDocuments, options.recoveryIdentifier, result.gameLibrary, base,
-                options.executableName, result.titleId, result.title, baseInfo.frameworks, RxIpa::GameArtifactStreamLimits());
+                options.executableName, result.titleId, result.title, baseFrameworks, recoveryLimits,
+                [&](std::string_view checkpoint) { say(std::string(checkpoint)); });
             result.linkedRecovery = saved.library;
             say("validated linked library retained for package-only retry: Documents/RecompileX-Linked/" +
                 options.recoveryIdentifier + "/Game.dylib, " +
