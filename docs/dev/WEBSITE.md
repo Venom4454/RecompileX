@@ -136,9 +136,17 @@ PRAGMATA's library loads and its guest reaches entry, then startup stops at an
 unresolved branch. It does not call the game playable. The site's new
 responsive statistics describe separately reported translation and recovery
 measurements, not a single combined timing. The source change has not been
-deployed; Pages remains manual-only and no deployment was started. Release 4
-downloads also remain unverified, so the download link continues to lead to
-the existing Releases page rather than claiming Preview 4 is published.
+deployed; Pages remains manual-only and no deployment was started. The
+authenticated GitHub API now shows the user-created Preview 4 draft with the
+requested title/tag and source target. Its body is empty. One asset,
+`RxProbe-CURRENT-unsigned.ipa` (29,046,299 bytes), is attached; GitHub reports
+digest
+`sha256:2ea4b03745aa57b22294eaa36d06e1e1efc28b1effffa7ff98c7caa236dd561a`.
+The available API reader cannot download binary release assets, so its
+contents and build provenance remain unverified. The release notes, matching
+empty player, manifest and checksum file still need completion. The homepage
+download link remains the existing Releases page rather than claiming Preview
+4 is published.
 
 RecompileX Pages deployment remains manual-only and requires the checkbox on
 each run. Do not dispatch or redeploy as part of routine development. If the
@@ -151,10 +159,12 @@ The requested GitHub repository description is:
 
 > Native PS5-to-ARM64 game recompilation for iOS. Convert games entirely on your iPhone, resume interrupted conversions, and play supported titles natively through RecompileX and LiveContainer. No game uploads or cloud compilation required.
 
-The README now uses this exact wording. The repository About description was
-not changed: the settings page was unavailable in the current browser session,
-and the connected GitHub tools expose no repository-description update
-operation. An authorized repository administrator can paste the text above
-into **Settings → General → Description**. This does not block local website
-source validation, but the About field should be updated before the public
-release announcement.
+The README uses this exact wording, but the latest authenticated GitHub API
+repository read still returns the prior description: “An experimental native
+PS5-to-ARM64 game recompilation project targeting iOS, with demonstrated
+gameplay through LiveContainer and the goal of fully offline, on-device
+recompilation.” The connected GitHub tools expose no repository-description
+update operation. The browser settings page is signed out and shows GitHub's
+404 view, so the About field cannot be updated from this task. An authorized
+repository administrator can paste the requested text into **Settings →
+General → Description**. Update it before the public release announcement.

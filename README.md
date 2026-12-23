@@ -32,13 +32,6 @@ On December 15, 2026, physical iPhone Duo testing demonstrated interactive gamep
 
 PRAGMATA reaches its native entry point and then stops at a branch target that has no translation or bridge. Its game-library **Ready** status records library recognition after signing; it does not mean the game launches or is playable. Graphics and gameplay remain unverified.
 
-### First playable title — Dreaming Sarah
-
-On December 15, 2026, physical iPhone testing demonstrated interactive gameplay, graphics, music, sound effects and GameSir G8+ controller input through LiveContainer.
-
-![Dreaming Sarah gameplay](docs/assets/gameplay/dreaming-sarah-gameplay.webp)
-![Dreaming Sarah main menu](docs/assets/gameplay/dreaming-sarah-menu.png)
-
 ## Architecture
 
 ```text

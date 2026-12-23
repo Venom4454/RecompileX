@@ -1,6 +1,21 @@
 # RecompileX preview, December 23, 2026
 
-> **Draft for the fourth public preview.** Do not publish until the exact tested RxProbe IPA, its build manifest, checksums, and required release assets have been independently verified. The converter and conversion report are not present in this workspace.
+> **Draft for the fourth public preview.** Do not publish until the exact tested RxProbe IPA, its build manifest, checksums, and required release assets have been independently verified.
+
+The user created the GitHub draft with the requested title and tag. The
+authenticated GitHub API reports it as a prerelease draft targeting
+`405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`, with an empty release body and
+one attached asset. Its API-provided release page is
+[the Preview 4 draft](https://github.com/icbto09/RecompileX/releases/tag/untagged-f990437b1e4bb9c2fd7d).
+The attached asset is named `RxProbe-CURRENT-unsigned.ipa`, has size
+29,046,299 bytes, and GitHub reports digest
+`sha256:2ea4b03745aa57b22294eaa36d06e1e1efc28b1effffa7ff98c7caa236dd561a`.
+The binary was not downloadable through the available GitHub API tool, so
+this server-reported digest does not replace local IPA/archive, provenance,
+architecture, toolchain, license or embedded-player verification. A release's
+`target_commitish` also does not prove which source revision produced an
+uploaded binary. The release body and remaining three standard assets are not
+yet present.
 
 Preview 4 — Bigger games, recoverable conversions and native recompilation at scale.
 
@@ -119,11 +134,11 @@ Use **8. Update RecompileX** to update the player in an existing RecompileX IPA 
 
 ## Build details and release assets
 
-The physically tested converter source revision is `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`. The exact IPA named by the user is `RxProbe-405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39-20261223T222918Z-3fdd7ff7ef7d-unsigned.ipa` and must be renamed to `RxProbe-unsigned.ipa` without changing its bytes. Its artifact, manifest, archive, build-tool versions, minimum OS, embedded player update, license files and checksum are not present in this workspace, so those details must be filled from independent verification before this draft is published.
+The physically tested converter source revision is `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`. The expected artifact name recorded in the previous preparation task is `RxProbe-405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39-20261223T222918Z-3fdd7ff7ef7d-unsigned.ipa`; the draft currently contains `RxProbe-CURRENT-unsigned.ipa` instead. Its 29,046,299-byte size and API-reported digest are listed above, but the file is not available locally. Do not rename or certify it until it is downloaded and its source-bound provenance, ZIP integrity and complete IPA contents are verified. Build-tool versions, minimum OS, embedded player update, license files and actual checksum agreement remain unverified.
 
 The only currently published empty-player candidate is the `RxPlayer-unsigned.ipa` from the December 19 preview (55,031,619 bytes; SHA-256 `d6e9e080e99879e459609bce236e272bf2032f1d50bf9b4197ccd8d215e8e688`). It was not rebuilt for Preview 4. Its December 19 release notes identify it as the December 17 base with `libc.prx` from `8142c07d8978d6d0ca540c0b0003d4ff110ccd6c` and `libSceNpManager.prx` from `37c276ef64f4be5480ea5425fb75b5dd5975fea0`; the other 435 files were reported byte-identical to the December 17 base. The matching Preview 4 player update embedded in the tested RxProbe is unavailable here, so this older empty player has not been independently confirmed compatible with the Preview 4 converter. Do not substitute it until the artifact and player relationship pass the existing replacement verification.
 
-Expected public release assets are `RxProbe-unsigned.ipa`, `RxPlayer-unsigned.ipa`, `RxProbe-unsigned-manifest.json` and `SHA256SUMS.txt`. Full SHA-256 values and sizes must come from the verified files. No converted game data is included.
+Expected public release assets are `RxProbe-unsigned.ipa`, `RxPlayer-unsigned.ipa`, `RxProbe-unsigned-manifest.json` and `SHA256SUMS.txt`. Only the differently named RxProbe IPA is attached at present. Full SHA-256 values and sizes must come from verified files. No converted game data is included.
 
 ## Source and licenses
 
@@ -135,9 +150,9 @@ Recompile locally. Play natively.
 
 ## Prepublication checklist
 
-- Obtain the exact physically tested RxProbe artifact, its manifest and build report.
+- Download the draft's `RxProbe-CURRENT-unsigned.ipa` through an authenticated file-capable path or have the user attach the same bytes locally. Compare its bytes with the expected physically tested artifact and provenance report before renaming it to `RxProbe-unsigned.ipa`.
 - Verify full ZIP/IPA integrity, SHA-256, ARM64 executable, iPhoneOS platform, minimum iOS version, Xcode/SDK, embedded Clang/LLVM/LLD, `PlayerUpdate.zip`, license files and absence of game files.
 - Obtain and verify the compatible empty RxPlayer bytes and their provenance. The December 19 public asset is a candidate only until checked against Preview 4's embedded player update.
 - Generate `RxProbe-unsigned-manifest.json` and `SHA256SUMS.txt` from verified assets; independently recheck them.
-- Create a prerelease draft titled **RecompileX preview, December 23, 2026** with tag `recompilex-preview-2026-12-23` at `https://github.com/icbto09/RecompileX/releases/tag/recompilex-preview-2026-12-23`.
-- Update repository description and deployment only through the permitted GitHub settings/deployment path. Do not publish this draft until reviewed.
+- Populate the existing draft's empty body with these notes after final evidence review. The existing tag is `recompilex-preview-2026-12-23`; keep it a prerelease draft.
+- Update the repository About description through GitHub Settings. Do not publish this draft or deploy the website until reviewed and explicitly authorized.

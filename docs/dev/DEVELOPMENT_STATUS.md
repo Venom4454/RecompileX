@@ -21,12 +21,19 @@ class warnings involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`. Their
 relationship to the unresolved branch is unknown. Release 4 preparation must
 not change compiler or runtime code.
 
-The current task is documentation and release preparation only. The converter
-artifact named for revision `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` is not
-available in this workspace. No build manifest, conversion report, checksums,
-or PRAGMATA screenshot is available here. Therefore the physical milestone is
-recorded from user evidence, while release asset integrity, embedded player
-provenance and exact build environment metadata remain unverified here.
+The current task is documentation and release preparation only. The
+authenticated GitHub API shows the user-created prerelease draft at the
+requested title/tag, targeting `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`.
+Its body is empty and its only asset is `RxProbe-CURRENT-unsigned.ipa`,
+29,046,299 bytes, with API-reported digest
+`sha256:2ea4b03745aa57b22294eaa36d06e1e1efc28b1effffa7ff98c7caa236dd561a`.
+The binary could not be downloaded through the available GitHub API tool, so
+IPA/ZIP integrity, build provenance, architecture, toolchain, embedded player,
+licenses and the actual checksum remain unverified. No build manifest,
+conversion report, matching empty player or PRAGMATA screenshot is available
+locally. The repository About description still has its previous text; the
+browser session is signed out and no repository-description write tool is
+available. The physical milestone is recorded as user evidence only.
 
 User-reported measurements are kept distinct by attempt: the original full
 compilation completed 839 jobs over 84,258.5 seconds and produced

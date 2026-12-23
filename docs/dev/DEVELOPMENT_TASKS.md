@@ -117,28 +117,35 @@ reset or discard unique commits or edits to recover repository access.
   [`docs/releases/recompilex-preview-2026-12-23.md`](../releases/recompilex-preview-2026-12-23.md)
   separates the long first compile, cached recovery stages and final
   packaging. Do not call PRAGMATA playable or present the library's Ready
-  state as successful launch. The exact physically tested RxProbe IPA,
-  build manifest, conversion report and compatible empty player bytes are not
-  in this workspace. Complete artifact/provenance/ZIP/license checksums before
-  making a draft release or publishing it. Do not substitute an untested
-  artifact. The currently public December 19 empty player is an identified
-  candidate, not yet independently checked against Preview 4's embedded
-  PlayerUpdate. Release title: **RecompileX preview, December 23, 2026**;
-  proposed tag: `recompilex-preview-2026-12-23`; prerelease. Do not publish.
+  state as successful launch. The user-created draft is visible through the
+  authenticated GitHub API at the requested title/tag and targets revision
+  `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`; its body is empty. Its only
+  asset is `RxProbe-CURRENT-unsigned.ipa` (29,046,299 bytes; API digest
+  `sha256:2ea4b03745aa57b22294eaa36d06e1e1efc28b1effffa7ff98c7caa236dd561a`).
+  Binary download is unavailable through the current GitHub API tool, so this
+  digest does not establish local archive integrity or build provenance. The
+  manifest, conversion report, compatible empty player and checksum asset are
+  absent. Verify all four standard release assets and populate the draft body
+  before final approval. The public December 19 player remains a candidate
+  until compared with this converter's embedded `PlayerUpdate.zip`. Never
+  substitute an untested artifact. Do not publish.
 - **Website and guides.** Preserve existing branding, screenshots, converter,
   progress/history and input-mapper routes. Feature PRAGMATA's confirmed
   conversion/package/installation/library/entry milestones without suggesting
   gameplay. Keep Dreaming Sarah and Mortal Kombat compatibility claims
   separate, update the iPhone guide for cache preflight, cooperative pause and
   resume, package retry and automatic installation, and preserve the PC guide.
+  The GitHub About field still has its previous description; the release notes
+  draft is not yet in the remote release body.
   The new website content is source-only until a manually authorized Pages
   deployment; do not dispatch one here. The exact repository description is
   supplied in README and must be applied in GitHub About settings if the
   settings path is available.
 - **Release 4 evidence limitations.** The workspace has no PRAGMATA screenshot,
-  verified Preview 4 artifact, manifest, SHA256SUMS file or latest conversion
-  report. Do not fabricate graphics or exact Xcode/SDK/deployment-target,
-  embedded PlayerUpdate, license inventory or checksum information. Existing
+  locally downloaded Preview 4 artifact, manifest, SHA256SUMS file or latest
+  conversion report. One draft asset's server-reported metadata is known but
+  its bytes are not. Do not fabricate graphics or exact Xcode/SDK/deployment-
+  target, embedded PlayerUpdate, license inventory or checksum information. Existing
   Dreaming Sarah screenshots are approved and remain in use. Request a
   PRAGMATA screenshot and artifact/report when available.
 
