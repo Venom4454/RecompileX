@@ -137,6 +137,10 @@ unresolved branch. It does not call the game playable. The site's new
 responsive statistics describe separately reported translation and recovery
 measurements, not a single combined timing. The source change has not been
 deployed; Pages remains manual-only and no deployment was started. The
+website regression checks validate local paths, responsive breakpoints and
+project claims, but they do not render the current source in desktop or mobile
+browsers. The local preview was unavailable through this Cloud task, and no
+Pages deployment was authorized. The
 authenticated GitHub API now shows the user-created Preview 4 draft with the
 requested title/tag and source target. Its body is empty. One asset,
 `RxProbe-CURRENT-unsigned.ipa` (29,046,299 bytes), is attached; GitHub reports
