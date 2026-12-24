@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <sys/mman.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -7,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -24,6 +26,10 @@ namespace {
 
 constexpr std::uint64_t Module = 0x115000000;
 constexpr std::uint64_t Unmapped = 0x7123456000;
+constexpr std::uint64_t ImageLow = 0x400000;
+constexpr std::uint64_t ImageBytes = 0x50000;
+constexpr std::uint64_t Suspect = 0x2000000000;
+constexpr std::uint64_t OtherAddress = 0x6000000000;
 thread_local std::uint64_t registers[17];
 std::uint64_t stack[8];
 std::uint64_t request = 0x8000000000;
@@ -36,6 +42,27 @@ void FlushOnAbort(int number) {
 
 void WriteWatch(int number, siginfo_t* information, void* context) {
     chainedFault.sa_sigaction(number, information, context);
+}
+
+void PlaceImage() {
+    void* const wanted = reinterpret_cast<void*>(Module + ImageLow);
+    if (mmap(wanted, ImageBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != wanted) _exit(6);
+    auto* const image = static_cast<unsigned char*>(wanted);
+    const auto load = [&](std::uint64_t offset, unsigned char prefix, unsigned char opcode, std::uint64_t value) {
+        image[offset] = prefix;
+        image[offset + 1] = opcode;
+        std::memcpy(image + offset + 2, &value, sizeof(value));
+    };
+    load(0xfffb, 0x49, 0xbd, Suspect);
+    load(0x20001, 0x48, 0xb8, OtherAddress);
+    load(0x20101, 0x48, 0xb9, OtherAddress);
+    load(0x20201, 0x48, 0xb9, OtherAddress + 1);
+    const unsigned char shift[] = {0x49, 0xc1, 0xe4, 37, 0x48, 0x0f, 0xba, 0xe8, 37, 0x48, 0xc1, 0xe0, 36};
+    std::memcpy(image + 0x30003, shift, sizeof(shift));
+    const std::uint64_t value = Suspect;
+    std::memcpy(image + 0x40010, &value, sizeof(value));
+    std::memcpy(image + 0x40024, &value, sizeof(value));
+    registers[13] = Suspect;
 }
 
 void PrepareGuest() {
@@ -63,6 +90,7 @@ void PrepareGuest() {
     sigaction(SIGSEGV, &action, &chainedFault);
     PrepareGuest();
     if (how == "abort") {
+        PlaceImage();
         try {
             throw std::invalid_argument("fixed mapping is outside the guest address space arena");
         } catch (const std::exception& error) {
@@ -125,6 +153,12 @@ extern "C" std::uint64_t GuestModuleBase(std::uint64_t address) {
     return address >= Module ? Module : 0;
 }
 
+extern "C" {
+std::uint64_t rx_module_base = Module;
+extern const std::uint64_t rx_guest_image_low = ImageLow;
+extern const std::uint64_t rx_guest_image_size = ImageBytes;
+}
+
 int main(int count, char** arguments) {
     if (count != 2) return 2;
     const char* library = arguments[1];
@@ -134,7 +168,10 @@ int main(int count, char** arguments) {
         parts.insert(parts.end(), guest.begin(), guest.end());
         return parts;
     };
-    bool passed = Check("abort", library, SIGABRT, with({"stop-report: stopped by signal 6 abort on thread \"host\"\n"}));
+    bool passed = Check("abort", library, SIGABRT, with({"stop-report: stopped by signal 6 abort on thread \"host\"\n",
+        "stop-report: suspect addresses 0x2000000000\n", "stop-report: scanned 0x400000 to 0x450000 of 0x450000\n", "address in code 0x2000000000 count 1 at 0x40fffb\n",
+        "address in code 0x6000000000 count 2 at 0x420001 0x420101\n", "address in code values 2 uses not listed 0\n", "suspect uses 0x40fffb 0x430003 0x430007\n",
+        "suspect in data 0x2000000000 at 0x440010\n", "code 0x40ff00 ", "code 0x430000 "}));
     passed = Check("fault", library, SIGSEGV, with({"stop-report: stopped by signal 11 memory fault on thread \"host\"\n", "fault address 0x7123456000 ", "native pc host+0x", "(main) "})) && passed;
     passed = Check("many", library, SIGSEGV, {"stop-report: stopped by signal 11 memory fault", "fault address 0x7123456000 ", "frame chain"}) && passed;
     passed = Check("trap", library, SIGTRAP, with({"stop-report: stopped by signal 5 trap"})) && passed;

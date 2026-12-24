@@ -100,11 +100,14 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: confirm the `libSceJson2` fix on the phone.** The third
-  stop was `libSceJson2` jumping to an unconverted guest function (see
-  [the status](DEVELOPMENT_STATUS.md)). It needs a RecompileX IPA with the new
-  `libSceJson2.prx`; **8. Update RecompileX** does not replace libraries. No conversion
-  is needed. Preserve the converted library and all conversion caches.
+- **P0 — PRAGMATA startup: fourth stop, fixed mapping at `0x2000000000`.** Needs one
+  run with version 7 of `RecompileX-StopReport.dylib`, which logs where the address
+  comes from and the memory around it. Then move the area into the phone's arena, as
+  the [address limit](RECOMPILER.md) does, without changing the cache key. The pool
+  behind it is `0x2bcc00000` bytes, more than the memory iOS allowed (about 7.9 GB).
+- **Record the library build used for `libSceJson2`.** The delivered library was built
+  on Linux with clang and lld 18.1.3 and open Darwin headers, from scripts that are not
+  in the repository yet.
 - **Convert the remaining stored guest functions.** `libSceNpCommon` and
   `libSceAvPlayer` have the same fault, listed in
   [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).

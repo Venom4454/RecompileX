@@ -84,6 +84,11 @@ using CurrentContext = const uint64_t* (*)();
 using ModuleBaseOf = uint64_t (*)(uint64_t);
 
 constexpr uint64_t ModuleSpan = 0x20000000;
+#ifdef STOP_REPORT_THOROUGH
+[[maybe_unused]] constexpr bool Thorough = true;
+#else
+[[maybe_unused]] constexpr bool Thorough = false;
+#endif
 #ifdef __APPLE__
 constexpr uint64_t AddressMask = 0xffffffffff;
 #else
@@ -272,6 +277,250 @@ void WriteGuestStack(Line& line, ModuleBaseOf moduleBase, uint64_t stack, int li
     }
 }
 
+bool ReadBytes(uint64_t address, uint8_t* bytes, size_t size) {
+    uintptr_t copied = 0;
+#ifdef __APPLE__
+    const int result = vm_read_overwrite(mach_task_self_, address, size, reinterpret_cast<uintptr_t>(bytes), &copied);
+#else
+    const int result = StopReportRead(address, size, reinterpret_cast<uintptr_t>(bytes), &copied);
+#endif
+    return result == 0 && copied == size;
+}
+
+struct GuestImage {
+    uint64_t base;
+    uint64_t low;
+    uint64_t end;
+};
+
+constexpr uint64_t CodeRow = 256;
+uint8_t writtenRows[ModuleSpan / CodeRow / 8];
+
+void WriteGuestRows(const GuestImage& image, uint64_t from, uint64_t to) {
+    for (uint64_t row = from / CodeRow * CodeRow; row < to; row += CodeRow) {
+        const uint64_t index = row / CodeRow;
+        if (row < image.low || row + CodeRow > image.end || (writtenRows[index / 8] >> (index % 8) & 1) != 0) continue;
+        writtenRows[index / 8] = static_cast<uint8_t>(writtenRows[index / 8] | 1u << (index % 8));
+        uint8_t code[CodeRow];
+        if (!ReadBytes(image.base + row, code, sizeof(code))) continue;
+        Line line;
+        line.Text(" code");
+        line.Hex(row);
+        line.Text(" ");
+        for (const uint8_t byte : code) {
+            line.Digits(byte >> 4, 16);
+            line.Digits(byte & 15, 16);
+        }
+        line.Write();
+    }
+}
+
+void WriteWords(const char* what, uint64_t address, int rows) {
+    constexpr int RowWords = 8;
+    for (int row = 0; row < rows; ++row) {
+        uint64_t words[RowWords];
+        const uint64_t at = address + static_cast<uint64_t>(row) * sizeof(words);
+        if (!ReadBytes(at, reinterpret_cast<uint8_t*>(words), sizeof(words))) return;
+        Line line;
+        line.Text(" ");
+        line.Text(what);
+        line.Hex(at);
+        line.Text(":");
+        for (const uint64_t word : words) line.Hex(word);
+        line.Write();
+    }
+}
+
+constexpr uint64_t UnusableStart = 0x1000000000;
+constexpr uint64_t UnusableEnd = 0x7000000000;
+constexpr uint64_t UnusableAlignment = 0x10000;
+
+bool Unusable(uint64_t value) {
+    return value >= UnusableStart && value < UnusableEnd && value % UnusableAlignment == 0;
+}
+
+struct AddressTable {
+    static constexpr int MostValues = 160;
+    static constexpr int MostOffsets = 6;
+
+    uint64_t values[MostValues];
+    uint32_t offsets[MostValues][MostOffsets];
+    uint32_t counts[MostValues];
+    int size;
+    int left;
+
+    void Add(uint64_t value, uint64_t offset) {
+        int index = 0;
+        while (index < size && values[index] != value) ++index;
+        if (index == MostValues) {
+            ++left;
+            return;
+        }
+        if (index == size) {
+            values[size] = value;
+            counts[size++] = 0;
+        }
+        if (counts[index] < MostOffsets) offsets[index][counts[index]] = static_cast<uint32_t>(offset);
+        ++counts[index];
+    }
+
+    void Write(const char* what) const {
+        Line line;
+        for (int index = 0; index < size; ++index) {
+            line.Text(" ");
+            line.Text(what);
+            line.Hex(values[index]);
+            line.Text(" count");
+            line.Decimal(counts[index]);
+            line.Text(" at");
+            for (uint32_t at = 0; at < counts[index] && at < MostOffsets; ++at) line.Hex(offsets[index][at]);
+            line.Write();
+        }
+        line.Text(" ");
+        line.Text(what);
+        line.Text(" values");
+        line.Decimal(static_cast<uint64_t>(size));
+        line.Text(" uses not listed");
+        line.Decimal(static_cast<uint64_t>(left));
+        line.Write();
+    }
+};
+
+struct Suspects {
+    static constexpr int Most = 8;
+    static constexpr int MostUses = 48;
+
+    uint64_t values[Most];
+    int count = 0;
+    uint32_t uses[MostUses];
+    int useCount = 0;
+    int dataUses = 0;
+
+    void Add(uint64_t value) {
+        if (!Unusable(value)) return;
+        for (int index = 0; index < count; ++index)
+            if (values[index] == value) return;
+        if (count < Most) values[count++] = value;
+    }
+
+    bool Has(uint64_t value) const {
+        for (int index = 0; index < count; ++index)
+            if (values[index] == value) return true;
+        return false;
+    }
+
+    void Use(uint64_t offset) {
+        if (useCount < MostUses) uses[useCount++] = static_cast<uint32_t>(offset);
+    }
+};
+
+AddressTable addressesInCode;
+constexpr size_t ScanBytes = size_t{1} << 16;
+constexpr size_t ScanOverlap = 16;
+uint8_t scanned[ScanBytes + ScanOverlap];
+
+int LowBit(uint64_t value) {
+    return __builtin_ctzll(value);
+}
+
+void ScanBlock(Suspects& suspects, uint64_t offset, size_t size, size_t available) {
+    constexpr int MostDataUses = 32;
+    for (size_t index = 0; index < size; ++index) {
+        const uint8_t* at = scanned + index;
+        const bool wide = (at[0] & 0xf8) == 0x48;
+        if (index + 10 <= available && wide && (at[1] & 0xf8) == 0xb8) {
+            const auto value = stop_report::Value<uint64_t>(at + 2);
+            if (Unusable(value)) addressesInCode.Add(value, offset + index);
+            if (suspects.Has(value)) suspects.Use(offset + index);
+        }
+        if (index + 5 <= available && wide)
+            for (int suspect = 0; suspect < suspects.count; ++suspect) {
+                const int bit = LowBit(suspects.values[suspect]);
+                const bool shift = at[1] == 0xc1 && (at[2] & 0xf8) == 0xe0 && at[3] == bit;
+                const bool set = at[1] == 0x0f && at[2] == 0xba && (at[3] & 0xf8) == 0xe8 && at[4] == bit;
+                if (shift || set) suspects.Use(offset + index);
+            }
+        if ((offset + index) % 8 == 0 && index + 8 <= available && suspects.dataUses < MostDataUses && suspects.Has(stop_report::Value<uint64_t>(at))) {
+            ++suspects.dataUses;
+            Line line;
+            line.Text(" suspect in data");
+            line.Hex(stop_report::Value<uint64_t>(at));
+            line.Text(" at");
+            line.Hex(offset + index);
+            line.Write();
+        }
+    }
+}
+
+void ReportUnusableAddresses(const GuestImage& image, Suspects& suspects) {
+    Line line;
+    line.Text(" suspect addresses");
+    for (int index = 0; index < suspects.count; ++index) line.Hex(suspects.values[index]);
+    line.Write();
+    uint64_t offset = image.low;
+    while (offset < image.end) {
+        const uint64_t left = image.end - offset;
+        const size_t bytes = left < ScanBytes ? static_cast<size_t>(left) : ScanBytes;
+        size_t available = left < sizeof(scanned) ? static_cast<size_t>(left) : sizeof(scanned);
+        if (!ReadBytes(image.base + offset, scanned, available)) {
+            available = bytes;
+            if (!ReadBytes(image.base + offset, scanned, available)) break;
+        }
+        ScanBlock(suspects, offset, bytes, available);
+        offset += bytes;
+    }
+    line.Text(" scanned");
+    line.Hex(image.low);
+    line.Text(" to");
+    line.Hex(offset);
+    line.Text(" of");
+    line.Hex(image.end);
+    line.Write();
+    addressesInCode.Write("address in code");
+    line.Text(" suspect uses");
+    for (int index = 0; index < suspects.useCount; ++index) line.Hex(suspects.uses[index]);
+    line.Write();
+    for (int index = 0; index < suspects.useCount; ++index) WriteGuestRows(image, suspects.uses[index] - 512, suspects.uses[index] + 768);
+}
+
+void ReportStoppedCode(const uint64_t* registers, ModuleBaseOf moduleBase) {
+    constexpr uint64_t Before = 2048;
+    constexpr uint64_t After = 768;
+    constexpr int StackRows = 40;
+    constexpr int ObjectRows = 4;
+    constexpr int MostObjects = 40;
+    const auto* low = static_cast<const uint64_t*>(Find("rx_guest_image_low"));
+    const auto* size = static_cast<const uint64_t*>(Find("rx_guest_image_size"));
+    const auto* moduleStart = static_cast<const uint64_t*>(Find("rx_module_base"));
+    if (low == nullptr || size == nullptr || moduleStart == nullptr) return;
+    const GuestImage image{*moduleStart, *low, *low + *size < ModuleSpan ? *low + *size : ModuleSpan};
+    uint64_t addresses[FrameReports];
+    const int count = Frames(registers[Rbp], addresses, FrameReports);
+    uint64_t value = 0;
+    uint64_t word = 0;
+    if (Read(registers[Rsp], word) && CodeOffset(moduleBase, word, value) && value > Before) WriteGuestRows(image, value - Before, value + After);
+    for (int index = 0; index < count; ++index)
+        if (CodeOffset(moduleBase, addresses[index], value) && value > Before) WriteGuestRows(image, value - Before, value + After);
+    Suspects suspects;
+    uint64_t objects[MostObjects];
+    int objectCount = 0;
+    const auto consider = [&](uint64_t candidate) {
+        suspects.Add(candidate);
+        if (candidate < 0x100000000 || candidate % 8 != 0 || objectCount == MostObjects) return;
+        for (int index = 0; index < objectCount; ++index)
+            if (objects[index] == candidate) return;
+        if (Read(candidate, word)) objects[objectCount++] = candidate;
+    };
+    for (int index = 0; index < 16; ++index) consider(registers[index]);
+    for (int index = 0; index < 4; ++index)
+        if (Read(registers[Rdi] + index * 8, word)) consider(word);
+    WriteWords("stack", registers[Rsp], StackRows);
+    for (int index = 0; index < StackRows * 8; ++index)
+        if (Read(registers[Rsp] + index * 8, word) && !CodeOffset(moduleBase, word, value)) consider(word);
+    for (int index = 0; index < objectCount; ++index) WriteWords("memory", objects[index], ObjectRows);
+    ReportUnusableAddresses(image, suspects);
+}
+
 void ReportGuest(const uint64_t* registers, ModuleBaseOf moduleBase) {
     Line line;
     line.Text(" guest registers at the last library call");
@@ -307,7 +556,10 @@ void ReportCurrentGuest() {
     const auto context = reinterpret_cast<CurrentContext>(Find("_ZN2rx14CurrentContextEv"));
     const auto moduleBase = reinterpret_cast<ModuleBaseOf>(Find("_ZN2rx12ModuleBaseOfEy"));
     if (context == nullptr || moduleBase == nullptr) return;
-    if (const uint64_t* registers = context()) ReportGuest(registers, moduleBase);
+    if (const uint64_t* registers = context()) {
+        ReportGuest(registers, moduleBase);
+        ReportStoppedCode(registers, moduleBase);
+    }
 }
 
 void WriteThreadName(Line& line) {
@@ -790,8 +1042,10 @@ void* Watch(void*) {
     Dl_info game{};
     const void* symbol = Find("rx_guest_image_low");
     if (symbol != nullptr && dladdr(symbol, &game) != 0) {
-        CheckSignatures(game.dli_fname);
-        ReadCodePages(static_cast<const uint8_t*>(game.dli_fbase));
+        if (Thorough) {
+            CheckSignatures(game.dli_fname);
+            ReadCodePages(static_cast<const uint8_t*>(game.dli_fbase));
+        }
     }
     ListLoaded();
     const bool ready = __atomic_load_n(&gameReady, __ATOMIC_ACQUIRE) != 0;
@@ -799,7 +1053,7 @@ void* Watch(void*) {
     line.Text(" the game may run");
     line.Write();
     __atomic_store_n(&gameReleased, 1, __ATOMIC_RELEASE);
-    if (ready && base != nullptr) Follow(*base);
+    if (Thorough && ready && base != nullptr) Follow(*base);
     const uint64_t began = Now();
     constexpr uint64_t Second = 1000000000;
     for (uint64_t seconds = 0; seconds < 600; seconds = (Now() - began) / Second) {
@@ -1067,7 +1321,7 @@ void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 6");
+    line.Text(" version 7");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));

@@ -168,6 +168,16 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Third stop fixed on the phone, fourth stop open (December 24, 2026, user log).** With
+the `libSceJson2` fix PRAGMATA passes `Initializer::initialize`, starts its threads,
+opens its window and creates the Vulkan device and a 2034x1398 swapchain. It then
+allocates `0x2bcc00000` bytes of direct memory and calls `sceKernelBatchMap` for
+`0x10000` bytes at the fixed address `0x2000000000`, called from `0x5cba5a`. iOS keeps
+`0x1000000000` to `0x7000000000` unmappable, so the call stops the game. No reservation
+in the log returned that address, so the game chose it itself. Its source and the size
+of the area behind it are not known yet. Version 7 of the tweak logs both, and leaves
+the signature check, which had answered its question, to a separate thorough build.
+
 **Third stop found and fixed, host-tested (December 24, 2026).** In the version 6
 run all 290,527 signed pages of the game library match and every code page loads, so
 the signature is not the cause. The last sample is inside
@@ -178,8 +188,7 @@ reachability callback failed the same way on December 18, where the crash report
 a code-signing kill inside `rx_guest_image`. The library now converts the allocator's
 methods and the allocation functions of `AllocParamRtti` with `rx::GuestCallable`.
 `GuestJsonStoredCallbacks` runs both paths on Linux with `APS5_RX_GUEST`: the previous
-library jumps to the guest address and crashes, the fixed one passes. PRAGMATA has not
-run with the fix yet.
+library jumps to the guest address and crashes, the fixed one passes.
 
 **Failed diagnostic run (December 24, 2026, user log).** Version 4 of the tweak
 stopped the game itself, so the run says nothing about PRAGMATA. It stood in for
