@@ -12,8 +12,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -69,6 +71,11 @@ void CopyBase(const std::filesystem::path& from, const std::filesystem::path& to
     std::error_code error;
     if (!std::filesystem::copy_file(from, to, error) || error)
         throw std::runtime_error("cannot copy the base IPA " + from.filename().string() + ": " + error.message());
+}
+
+void AddCount(std::size_t& total, std::size_t count) {
+    if (count > std::numeric_limits<std::size_t>::max() - total) throw std::length_error("recovered translation count exceeds addressable size");
+    total += count;
 }
 
 void Add(RxIpa::Sha256& hash, const std::string& text) {
@@ -353,7 +360,12 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         const auto parts = options.parts ? options.parts : std::max<std::size_t>(32, static_cast<std::size_t>(options.jobs) * 4);
         const auto targetPartBytes = options.parts ? 0 : TranslationUnitTargetBytes;
         say("translation stage reading relocation metadata and resolving jump imports without materializing a guest image copy");
-        const auto jumps = rx::ReadJumpImports(result.application);
+        std::vector<std::uint64_t> pointers;
+        const auto jumps = rx::ReadJumpImports(result.application, [&](std::uint64_t address) {
+            if (image.IsExecutable(address)) pointers.push_back(address);
+        });
+        std::sort(pointers.begin(), pointers.end());
+        pointers.erase(std::unique(pointers.begin(), pointers.end()), pointers.end());
         say("jump imports discovered: " + std::to_string(jumps.size()));
         say("translation stage sizing and streaming generated C++" +
             std::string(targetPartBytes ? "; target source unit " + std::to_string(targetPartBytes) + " bytes, complete guest functions remain indivisible" : ""));
@@ -361,6 +373,25 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
             WaitWhilePaused(options.paused, cancelled, report);
             say("translation checkpoint: " + std::string(checkpoint));
         }, targetPartBytes);
+        say("translation stage recovering call targets and code pointers the function table lacks");
+        const auto entries = rx::DiscoverEntries(image, functions, pointers, [&](std::string_view checkpoint) {
+            WaitWhilePaused(options.paused, cancelled, report);
+            say("translation checkpoint: " + std::string(checkpoint));
+        });
+        auto recovered = rx::TranslateEntriesToDirectory(image, functions, entries, jumps, translated, targetPartBytes);
+        std::string addresses;
+        for (std::size_t index = 0; index < entries.size() && index < 8; ++index) addresses += (index ? ", " : "") + std::format("{:#x}", entries[index].address);
+        if (entries.size() > 8) addresses += ", …";
+        say("recovered entries: " + std::to_string(entries.size()) + (entries.empty() ? "" : " (" + addresses + ")") + ", " +
+            std::to_string(recovered.instructions) + " instructions, " + std::to_string(recovered.generatedSourceBytes) +
+            " generated source bytes in " + std::to_string(recovered.partComplexity.size()) + " separate files; existing translated files are unchanged");
+        result.recoveredEntries = entries.size();
+        AddCount(translation.instructions, recovered.instructions);
+        AddCount(translation.unsupportedInstructions, recovered.unsupportedInstructions);
+        AddCount(translation.generatedSourceBytes, recovered.generatedSourceBytes);
+        translation.largestFunctionSourceBytes = std::max(translation.largestFunctionSourceBytes, recovered.largestFunctionSourceBytes);
+        translation.largestCompilationUnitBytes = std::max(translation.largestCompilationUnitBytes, recovered.largestCompilationUnitBytes);
+        translation.partComplexity.merge(recovered.partComplexity);
         complexities = std::move(translation.partComplexity);
         result.functions = translation.functions;
         result.instructions = translation.instructions;

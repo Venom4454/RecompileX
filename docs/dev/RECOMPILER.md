@@ -2,45 +2,44 @@
 
 `rx` turns x86-64 machine code into C++ that any C++ compiler can build for ARM64. The same C++ translator is used by the desktop/Linux reference and, through `tools/ios/convert/Convert.*`, inside RxProbe on iPhone; nothing is JIT-compiled while a game runs. The code is in `core/recompiler`.
 
-## Current PRAGMATA startup blocker
+## PRAGMATA startup blocker: a function hidden by a guessed extent
 
-The December 23 physical report reached the guest entry point, then failed at
-source `0x70851307fd` (module offset `0x580c7fd`) with target
-`0x707fd24010`. Its two messages come from one `rx::UnknownTarget` call:
-`FunctionEmitter::EmitTransfer`/indirect-dispatch emission in
-`Translator.cpp` reaches the inline `rx::Dispatch` in `Runtime.hpp`; that
-tries the generated `rx_lookup` function table, then `HostLookup` in
-`Bridge.cpp`, and terminates if neither returns a target. The generated table
-uses exact translated function starts. It does not claim coverage of all
-possible code addresses or inter-function indirect targets.
+The December 23 physical run stopped at source `0x580c7fd` with target
+`0x400010`, both relative to the module base. The relinker places a title at
+`0x400000`, so the target is 16 bytes into the title's first code page. The
+reported entry `0x580c7d0` is the title's own `_start`, not the relinker's
+launcher stub. In Dreaming Sarah and Mortal Kombat, the same `_start` code
+makes a direct `call 0x400010` at the same offset, `0x2d`; the target is the C
+runtime function that runs the static constructors. The registers agree:
+`rax` is 0 from the exit-handler registration just before, and `rdi` still
+holds that handler. The address and the transfer were right, and the function
+had no translation.
 
-The old runtime diagnostic used `dladdr` to report nearest symbol
-`rx_guest_image` as “host code.” `GuestImage.cpp` places `rx_guest_image` in
-the guest-image data section, and `dladdr` does not determine whether an
-address is executable. The diagnostic is now explicitly an image/symbol
-association, with image offset, symbol offset and target delta, and omits the
-full loaded path. It does not change dispatch semantics or ABI. Its
-data-symbol dispatch regression passes on the available Linux host.
+That function has no unwind entry, so `DiscoverFunctions` can only find it from
+that call. A found target without an unwind entry was given everything up to
+the next known function, and any other target inside that range was dropped as
+covered. A call to the image base does this: a linker resolves a call to an
+absent weak function to address 0, which relinking turns into `0x400000`, and
+the invented function at `0x400000` covers `0x400010`. Redirecting one call in
+a copy of Dreaming Sarah to `0x400000` loses `0x400010` in the same way, and
+the `rx_entries` test stops the old translator with the same message. An unwind
+entry left at the image base for a discarded function would have the same
+effect; PRAGMATA's file has not been inspected to tell which one it has.
 
-The source establishes that both lookups missed; it does not establish why.
-Possible causes still include a guest function that discovery did not emit, a
-transfer target that is not a translated function entry, an unexpected
-guest-pointer representation, or relocation/address mapping. The supplied
-trace lacks the guest ELF, target segment permissions, target function
-discovery record and relocation context needed to choose among these. No
-title-specific bypass is justified. Guest callbacks passed through
-`GuestCallable` are a separate path and remain documented under guest
-function-pointer limitations; the current trace alone does not identify that
-path.
+`DiscoverEntries` recovers them after discovery, without changing the function
+list. It collects direct call and jump targets that are not in the table, and
+code addresses from relative relocations and RIP-relative `lea` outside every
+unwind range, follows each to the end of its own control flow, and repeats
+until it finds no more. `TranslateEntriesToDirectory` writes them to
+`Entries<NNNN>.cpp`, each with its own lookup registered through
+`RegisterGuestModule`, so `rx::Dispatch` finds them through `HostLookup` in the
+runtime that titles already ship with. `Module.hpp`, `Module.cpp` and every
+`Part<NNNN>.cpp` stay byte-identical, so the object cache keeps every object;
+adding the functions to the table instead would change `Module.hpp`, which is
+part of every object's cache key.
 
-The iOS build shares `rx_runtime` as `librx_runtime.dylib`, packaged separately
-from `Game.dylib`. The diagnostic-only change is therefore player-runtime
-compatible with the existing game library and does not change compiler inputs
-or cache identity. It can improve the next physical report, but it is not a
-fix. If a correction later changes generated `rx_lookup`, dispatcher logic or
-translation, it may require rebuilding Game.dylib; preserve all validated
-cache objects until that change's source and compiler identities establish
-which entries can be reused.
+Dreaming Sarah had one hidden entry too: the exit handler that `_start`
+registers, which only a `lea` names.
 
 ## Large executable translation and current limits
 
@@ -345,7 +344,7 @@ started by this work.
 x86-64 image ──► decode (Zydis) ──► one C++ function per guest function ──► clang for arm64 ──► part of the iOS app
 ```
 
-1. **Find the functions.** `rx` reads them from the ELF symbol table. A shipped PS5 executable has none, so when there is no symbol table `rx` reads the function table that `PT_GNU_EH_FRAME` points to (`.eh_frame_hdr` and the FDE of each entry) and names each function `sub_<address>`. It then adds every target of a direct call or jump that lies in executable memory outside the known functions, up to the next known function, and repeats until it finds no more; a target whose first instruction is a RIP-relative indirect `jmp` is an import stub and is left to the PLT handling. Dreaming Sarah's code that runs its initializer arrays has no unwind entry and is found this way. A SELF taken from a title is first unwrapped with `tools/unwrap_self.py`, which only accepts decrypted containers.
+1. **Find the functions.** `rx` reads them from the ELF symbol table. A shipped PS5 executable has none, so when there is no symbol table `rx` reads the function table that `PT_GNU_EH_FRAME` points to (`.eh_frame_hdr` and the FDE of each entry) and names each function `sub_<address>`. It then adds every target of a direct call or jump that lies in executable memory outside the known functions, up to the next known function, and repeats until it finds no more; a target whose first instruction is a RIP-relative indirect `jmp` is an import stub and is left to the PLT handling. Dreaming Sarah's code that runs its initializer arrays has no unwind entry and is found this way. Targets and code pointers this step leaves out are recovered separately, as described above. A SELF taken from a title is first unwrapped with `tools/unwrap_self.py`, which only accepts decrypted containers.
 2. **Decode** every instruction with [Zydis](https://github.com/zyantific/zydis) (`3rdparty/zydis`, v4.1.1).
 3. **Emit C++.** Each guest function becomes `static void F_<address>(rx::GuestContext* ctx)`. Each instruction becomes a few lines of C++ that do exactly what the instruction does.
 4. **Compile** the C++ with Clang. The current in-process iOS target uses `-O1`; this change does not alter compiler optimization or claim runtime-performance effects.

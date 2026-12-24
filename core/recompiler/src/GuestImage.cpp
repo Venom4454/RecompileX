@@ -350,7 +350,7 @@ JumpImports FindJumpImports(const GuestImageLayout& layout) {
     return jumps;
 }
 
-JumpImports ReadJumpImports(const std::filesystem::path& input) {
+JumpImports ReadJumpImports(const std::filesystem::path& input, const std::function<void(std::uint64_t)>& imagePointer) {
     const ElfFile file(input);
     std::uint64_t low = UINT64_MAX;
     std::uint64_t high = 0;
@@ -384,7 +384,10 @@ JumpImports ReadJumpImports(const std::filesystem::path& input) {
             if (type == RelocationNone) continue;
             if (rela.offset < low || rela.offset - low > high - low || 8 > high - low - (rela.offset - low))
                 throw std::runtime_error(std::format("relocation at {:#x} is outside the image", rela.offset));
-            if (type == RelocationRelative) continue;
+            if (type == RelocationRelative) {
+                if (imagePointer) imagePointer(static_cast<std::uint64_t>(rela.addend));
+                continue;
+            }
             if (type == RelocationCopy) throw std::runtime_error(std::format("copy relocation at {:#x} is not supported", rela.offset));
             if (type != Relocation64 && type != RelocationGlobalData && type != RelocationJumpSlot)
                 throw std::runtime_error(std::format("relocation type {} at {:#x} is not supported", type, rela.offset));
@@ -394,7 +397,10 @@ JumpImports ReadJumpImports(const std::filesystem::path& input) {
                                            "ELF symbol offset overflows");
             const auto symbol = file.Read<Symbol>(file.FileOffset(symbolAddress, sizeof(Symbol)));
             if ((symbol.info & 0x0F) == TypeTls) throw std::runtime_error(std::format("relocation at {:#x} names a TLS symbol", rela.offset));
-            if (symbol.section != 0) continue;
+            if (symbol.section != 0) {
+                if (imagePointer) imagePointer(symbol.value + (type == Relocation64 ? static_cast<std::uint64_t>(rela.addend) : 0));
+                continue;
+            }
             const auto name = file.String(tags[TagStringTable], symbol.name, tags[TagStringSize]);
             if (rela.addend == 0 || type != Relocation64)
                 if (const auto kind = JumpImportNamed(name)) jumps[rela.offset] = *kind;

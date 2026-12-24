@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
         const auto start = std::chrono::steady_clock::now();
         const auto report = RxConvert::ConvertGame(argv[1], argv[2], argv[3], argv[4], argv[5], headers, options,
             [](const std::string& message) { std::cerr << message << '\n'; });
-        std::cout << "{\"titleId\":\"" << report.titleId << "\",\"libraryLayout\":" << (report.package.libraryLayout ? "true" : "false") << ",\"functions\":" << report.functions << ",\"instructions\":" << report.instructions
+        std::cout << "{\"titleId\":\"" << report.titleId << "\",\"libraryLayout\":" << (report.package.libraryLayout ? "true" : "false") << ",\"functions\":" << report.functions << ",\"recoveredEntries\":" << report.recoveredEntries << ",\"instructions\":" << report.instructions
                   << ",\"untranslated\":" << report.untranslated << ",\"sources\":" << report.sources << ",\"reused\":" << report.reused << ",\"libraries\":" << report.link.plan.libraries.size()
                   << ",\"ipaSHA256\":\"" << report.package.ipaSHA256 << "\",\"librarySHA256\":\"" << report.package.library.sha256
                   << "\",\"zipSHA256\":\"" << report.stored.sha256 << "\",\"stages\":{";

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -59,7 +60,7 @@ struct GuestImageLayout {
 GuestImageLayout ReadGuestImage(const std::filesystem::path& input);
 GuestImageLayout ReadGuestImageMetadata(const std::filesystem::path& input);
 void WriteGuestImageFromFile(const std::filesystem::path& input, const std::filesystem::path& directory, ObjectFormat format, std::uint64_t entry);
-JumpImports ReadJumpImports(const std::filesystem::path& input);
+JumpImports ReadJumpImports(const std::filesystem::path& input, const std::function<void(std::uint64_t)>& imagePointer = {});
 JumpImports FindJumpImports(const GuestImageLayout& layout);
 void WriteGuestImage(const GuestImageLayout& layout, const std::filesystem::path& directory, ObjectFormat format, std::uint64_t entry);
 

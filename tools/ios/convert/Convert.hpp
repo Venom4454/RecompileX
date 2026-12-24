@@ -45,6 +45,7 @@ struct ConvertReport {
     std::filesystem::path zip;
     std::filesystem::path linkedRecovery;
     std::size_t functions = 0;
+    std::size_t recoveredEntries = 0;
     std::size_t instructions = 0;
     std::size_t untranslated = 0;
     std::size_t sources = 0;

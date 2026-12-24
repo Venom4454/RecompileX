@@ -11,6 +11,7 @@
 #include <format>
 #include <limits>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -1951,30 +1952,139 @@ private:
 
 namespace {
 
-void WriteLookupSource(std::ostream& source, const std::vector<ImageSymbol>& functions, const std::string& qualifier) {
-    source << "static const rx::FunctionEntry rx_functions[] = {\n";
+struct LookupNames {
+    std::string table = "rx_functions";
+    std::string linkage = "extern \"C\" ";
+    std::string lookup = "rx_lookup";
+    std::string registered = "rx_module_registered";
+};
+
+void WriteLookupSource(std::ostream& source, const std::vector<ImageSymbol>& functions, const std::string& qualifier, const LookupNames& names = {}) {
+    const std::string count = "sizeof(" + names.table + ") / sizeof(" + names.table + "[0])";
+    source << "static const rx::FunctionEntry " << names.table << "[] = {\n";
     for (const auto& function : functions) source << "    {" << Literal(function.address) << ", " << qualifier << FunctionName(function.address) << "},\n";
     source << "};\n\n";
-    source << "extern \"C\" rx::GuestFunction rx_lookup(std::uint64_t address) {\n";
+    source << names.linkage << "rx::GuestFunction " << names.lookup << "(std::uint64_t address) {\n";
     source << "    const std::uint64_t offset = address - rx_module_base;\n";
     source << "    std::size_t low = 0;\n";
-    source << "    std::size_t high = sizeof(rx_functions) / sizeof(rx_functions[0]);\n";
+    source << "    std::size_t high = " << count << ";\n";
     source << "    while (low < high) {\n";
     source << "        const std::size_t middle = (low + high) / 2;\n";
-    source << "        if (rx_functions[middle].address < offset) low = middle + 1;\n";
+    source << "        if (" << names.table << "[middle].address < offset) low = middle + 1;\n";
     source << "        else high = middle;\n";
     source << "    }\n";
-    source << "    if (low < sizeof(rx_functions) / sizeof(rx_functions[0]) && rx_functions[low].address == offset) return rx_functions[low].function;\n";
+    source << "    if (low < " << count << " && " << names.table << "[low].address == offset) return " << names.table << "[low].function;\n";
     source << "    return nullptr;\n";
     source << "}\n\n";
-    source << "static const bool rx_module_registered = (rx::RegisterGuestModule(&rx_lookup, &rx_module_base), true);\n";
+    source << "static const bool " << names.registered << " = (rx::RegisterGuestModule(&" << names.lookup << ", &rx_module_base), true);\n";
 }
+
+const LookupNames EntryLookup{"rx_entries", "static ", "rx_entry_lookup", "rx_entries_registered"};
 
 std::string PartName(std::size_t index) {
     char name[32];
     std::snprintf(name, sizeof(name), "Part%04zu.cpp", index);
     return name;
 }
+
+std::string EntryFileName(std::size_t index) {
+    return std::format("Entries{:04}.cpp", index);
+}
+
+bool IsNumberedSource(const std::string& name, std::string_view prefix) {
+    return name.starts_with(prefix) && name.ends_with(".cpp") && name.size() > prefix.size() + 4 &&
+        std::all_of(name.begin() + static_cast<std::ptrdiff_t>(prefix.size()), name.end() - 4,
+                    [](char character) { return character >= '0' && character <= '9'; });
+}
+
+const ImageSymbol* FunctionCovering(const std::vector<ImageSymbol>& functions, std::uint64_t address) {
+    auto next = std::upper_bound(functions.begin(), functions.end(), address,
+                                 [](std::uint64_t value, const ImageSymbol& symbol) { return value < symbol.address; });
+    if (next == functions.begin()) return nullptr;
+    --next;
+    return address - next->address < std::max<std::uint64_t>(next->size, 1) ? &*next : nullptr;
+}
+
+class EntryScanner {
+public:
+    explicit EntryScanner(const ElfImage& image) : image_(image) {
+        ZydisDecoderInit(&decoder_, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    }
+
+    bool LooksLikeCode(std::uint64_t address) const {
+        const auto bytes = image_.Bytes(address, ZYDIS_MAX_INSTRUCTION_LENGTH);
+        if (bytes.size() >= 2 && bytes[0] == 0 && bytes[1] == 0) return false;
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        return ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder_, bytes.data(), bytes.size(), &instruction, operands)) &&
+            instruction.mnemonic != ZYDIS_MNEMONIC_INT3;
+    }
+
+    bool IsImportStub(std::uint64_t address) const {
+        const auto bytes = image_.Bytes(address, 2 * ZYDIS_MAX_INSTRUCTION_LENGTH);
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        std::size_t offset = 0;
+        for (int step = 0; step < 2; ++step) {
+            if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder_, bytes.data() + offset, bytes.size() - offset, &instruction, operands))) return false;
+            if (instruction.mnemonic != ZYDIS_MNEMONIC_ENDBR64) break;
+            offset += instruction.length;
+        }
+        return instruction.mnemonic == ZYDIS_MNEMONIC_JMP && operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            operands[0].mem.base == ZYDIS_REGISTER_RIP && operands[0].mem.index == ZYDIS_REGISTER_NONE;
+    }
+
+    std::uint64_t Extent(std::uint64_t address, std::uint64_t limit) const {
+        const auto bytes = image_.Bytes(address, limit - address);
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        std::uint64_t furthest = address;
+        for (std::uint64_t offset = 0; offset < bytes.size();) {
+            if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder_, bytes.data() + offset, bytes.size() - offset, &instruction, operands)))
+                return std::max<std::uint64_t>(offset, 1);
+            const std::uint64_t current = address + offset;
+            offset += instruction.length;
+            const bool jump = instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR;
+            if ((jump || instruction.meta.category == ZYDIS_CATEGORY_COND_BR) && operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                std::uint64_t target = 0;
+                if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[0], current, &target)) && target < limit)
+                    furthest = std::max(furthest, target);
+            } else if (jump && !(operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY && operands[0].mem.base == ZYDIS_REGISTER_RIP)) {
+                return bytes.size();
+            }
+            const bool ends = jump || instruction.mnemonic == ZYDIS_MNEMONIC_RET || instruction.mnemonic == ZYDIS_MNEMONIC_UD2 ||
+                instruction.mnemonic == ZYDIS_MNEMONIC_HLT || instruction.mnemonic == ZYDIS_MNEMONIC_INT3;
+            if (ends && address + offset > furthest) return offset;
+        }
+        return bytes.size();
+    }
+
+    template <typename Transfer, typename Pointer>
+    void Scan(const ImageSymbol& function, Transfer&& transfer, Pointer&& pointer) const {
+        const auto bytes = image_.Bytes(function.address, function.size);
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        for (std::uint64_t offset = 0; offset < bytes.size();) {
+            if (ZYAN_FAILED(ZydisDecoderDecodeFull(&decoder_, bytes.data() + offset, bytes.size() - offset, &instruction, operands))) return;
+            const std::uint64_t address = function.address + offset;
+            offset += instruction.length;
+            std::uint64_t target = 0;
+            const bool call = instruction.meta.category == ZYDIS_CATEGORY_CALL;
+            if ((call || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR || instruction.meta.category == ZYDIS_CATEGORY_COND_BR) &&
+                operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[0], address, &target)) &&
+                    (call || target < function.address || target - function.address >= function.size))
+                    transfer(target);
+            } else if (instruction.mnemonic == ZYDIS_MNEMONIC_LEA && operands[1].mem.base == ZYDIS_REGISTER_RIP) {
+                if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[1], address, &target))) pointer(target);
+            }
+        }
+    }
+
+private:
+    const ElfImage& image_;
+    ZydisDecoder decoder_;
+};
 
 std::vector<std::uint64_t> FunctionStarts(const std::vector<ImageSymbol>& functions) {
     std::vector<std::uint64_t> starts;
@@ -2060,6 +2170,49 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
         functions = std::move(merged);
     }
     return functions;
+}
+
+std::vector<ImageSymbol> DiscoverEntries(const ElfImage& image, const std::vector<ImageSymbol>& functions,
+                                         const std::vector<std::uint64_t>& pointers, const TranslationProgress& progress) {
+    const EntryScanner scanner(image);
+    const auto starts = FunctionStarts(functions);
+    const auto known = [&](std::uint64_t address) { return std::binary_search(starts.begin(), starts.end(), address); };
+    std::set<std::uint64_t> seen;
+    std::vector<ImageSymbol> entries;
+    std::vector<ImageSymbol> pending;
+    const auto add = [&](std::uint64_t address) {
+        if (!image.IsExecutable(address) || known(address) || seen.contains(address)) return;
+        seen.insert(address);
+        std::uint64_t limit = 0;
+        for (const auto& segment : image.Segments())
+            if (segment.executable && address >= segment.address && address - segment.address < segment.size) limit = segment.address + segment.size;
+        const auto next = std::upper_bound(starts.begin(), starts.end(), address);
+        if (next != starts.end()) limit = std::min(limit, *next);
+        pending.push_back({std::format("sub_{:x}", address), address, scanner.Extent(address, limit)});
+    };
+    const auto addTransfer = [&](std::uint64_t address) {
+        if (image.IsExecutable(address) && !known(address) && !seen.contains(address) && scanner.LooksLikeCode(address) && !scanner.IsImportStub(address))
+            add(address);
+    };
+    const auto addPointer = [&](std::uint64_t address) {
+        if (image.IsExecutable(address) && !known(address) && !seen.contains(address) && FunctionCovering(image.Functions(), address) == nullptr &&
+            scanner.LooksLikeCode(address))
+            add(address);
+    };
+    for (const std::uint64_t pointer : pointers) addPointer(pointer);
+    std::size_t scanned = 0;
+    for (const auto& function : functions) {
+        scanner.Scan(function, addTransfer, addPointer);
+        if (progress && ++scanned % 16384 == 0) progress(std::format("entry discovery scanned {}/{} functions", scanned, functions.size()));
+    }
+    while (!pending.empty()) {
+        const auto batch = std::move(pending);
+        pending.clear();
+        for (const auto& entry : batch) scanner.Scan(entry, addTransfer, addPointer);
+        entries.insert(entries.end(), batch.begin(), batch.end());
+    }
+    std::sort(entries.begin(), entries.end(), [](const ImageSymbol& left, const ImageSymbol& right) { return left.address < right.address; });
+    return entries;
 }
 
 SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps) {
@@ -2201,9 +2354,8 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
     std::filesystem::create_directories(directory);
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         const auto name = entry.path().filename().string();
-        const bool partName = name.starts_with("Part") && name.ends_with(".cpp") && name.size() > 8 &&
-            std::all_of(name.begin() + 4, name.end() - 4, [](char character) { return character >= '0' && character <= '9'; });
-        if (name == "Module.hpp" || name == "Module.cpp" || partName) std::filesystem::remove(entry.path());
+        if (name == "Module.hpp" || name == "Module.cpp" || IsNumberedSource(name, "Part") || IsNumberedSource(name, "Entries"))
+            std::filesystem::remove(entry.path());
     }
     std::size_t moduleBytes = 0;
     {
@@ -2310,7 +2462,52 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
     return report;
 }
 
-TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps) {
+TranslationReport TranslateEntriesToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions,
+                                              const std::vector<ImageSymbol>& entries, const JumpImports& jumps,
+                                              const std::filesystem::path& directory, std::size_t targetFileBytes) {
+    TranslationReport report;
+    const auto starts = FunctionStarts(functions);
+    std::size_t next = 0;
+    for (std::size_t index = 0; next < entries.size(); ++index) {
+        const auto name = EntryFileName(index);
+        const auto path = directory / name;
+        std::ofstream source(path, std::ios::binary | std::ios::trunc);
+        if (!source) throw std::runtime_error("cannot create translated source " + name);
+        source << "#include \"rx/Vector.hpp\"\n#include \"rx/Jumps.hpp\"\n#pragma GCC visibility push(hidden)\nnamespace rx_guest {\n\n";
+        std::vector<ImageSymbol> written;
+        std::size_t fileBytes = 0;
+        auto& complexity = report.partComplexity[name];
+        while (next < entries.size() && (written.empty() || targetFileBytes == 0 || fileBytes < targetFileBytes)) {
+            std::ostringstream definition;
+            FunctionEmitter emitter(image, starts, entries[next], report, jumps, definition);
+            const auto before = report.instructions;
+            emitter.Emit("", true);
+            const auto text = definition.str();
+            source << text;
+            AddSourceBytes(text.size(), fileBytes);
+            complexity.instructions += report.instructions - before;
+            complexity.labels += emitter.Labels();
+            complexity.largestFunction = std::max(complexity.largestFunction, text.size());
+            report.largestFunctionSourceBytes = std::max(report.largestFunctionSourceBytes, text.size());
+            written.push_back(entries[next]);
+            ++report.functions;
+            ++next;
+        }
+        source << "}\n#pragma GCC visibility pop\n\n";
+        WriteLookupSource(source, written, "rx_guest::", EntryLookup);
+        source.flush();
+        CheckStream(source, path);
+        source.close();
+        CheckStream(source, path);
+        const auto bytes = FileSize(path);
+        AddSourceBytes(bytes, report.generatedSourceBytes);
+        report.largestCompilationUnitBytes = std::max(report.largestCompilationUnitBytes, bytes);
+    }
+    return report;
+}
+
+TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps,
+                            const std::vector<ImageSymbol>& entries) {
     TranslationOutput output;
     const auto starts = FunctionStarts(functions);
     std::ostringstream source;
@@ -2324,6 +2521,15 @@ TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol
         ++output.report.functions;
     }
     WriteLookupSource(source, functions, "");
+    if (!entries.empty()) {
+        source << "\n";
+        for (const auto& entry : entries) {
+            FunctionEmitter emitter(image, starts, entry, output.report, jumps, source);
+            emitter.Emit();
+            ++output.report.functions;
+        }
+        WriteLookupSource(source, entries, "", EntryLookup);
+    }
     output.source = source.str();
     return output;
 }

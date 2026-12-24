@@ -100,31 +100,21 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup investigation.** The user reports native ARM64
-  conversion, linking, packaging, automatic LiveContainer installation,
-  signing, library recognition, native library loading, guest-memory setup and
-  guest entry-point execution on December 23, 2026. Startup then stopped at an
-  unresolved branch into guest code. Graphics, audio, controller input and
-  gameplay remain unverified. Source review confirms the two reported lines
-  are emitted by one `UnknownTarget` call after both the exact generated
-  function lookup and host bridge lookup miss. The nearest `rx_guest_image`
-  symbol is in the generated guest-image data section; `dladdr` does not
-  establish that the target is host code. The remaining cause could be an
-  undiscovered function, unsupported target form, pointer representation or
-  relocation/mapping issue. No title data is available to decide among these.
-  A diagnostic-only `UnknownTarget` change now records loaded-image basename,
-  image/symbol offsets and target delta without revealing the full sandbox
-  path. Its host regression passes and it preserves runtime ABI, compiler
-  arguments and cache keys. It is not a runtime fix. The change can be
-  delivered in `librx_runtime.dylib` while retaining the current Game.dylib,
-  but a player-only update would only improve evidence. The next physical test
-  should preserve the existing library/cache, launch with that diagnostic
-  runtime, and capture the updated failure report; no build was initiated.
-  Separately audit the 16 duplicate SDL Objective-C class warnings: both PRX
-  CMake targets link `SDL2-static`, consistent with duplicate SDL Objective-C
-  definitions. Exact class names/runtime definitions are unavailable and no
-  causal relationship to the branch is established. Preserve the tested
-  revision `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` and all conversion caches.
+- **P0 — PRAGMATA startup: cause found, fix host-tested, needs a build.** The
+  unresolved transfer is `_start`'s call to the C runtime's static-constructor
+  runner at `0x400010`, a function without an unwind entry that discovery
+  dropped (see [the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent)).
+  RxProbe now recovers such functions into separate files that leave every
+  cached object valid. Next, with the user's approval: one local RxProbe build,
+  then **7. Convert Game** on the existing cache. Expect 838 verified hits, with
+  only the image assembly and the `Entries` files compiled; decline if the
+  converter asks to authorize a substantial compilation. Then sign in the Tweaks
+  tab and launch once. Preserve the tested revision
+  `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` and all conversion caches. No
+  runtime or player update is needed for this fix.
+- **Separate — duplicate SDL Objective-C classes.** Both `libSceAgcDriver` and
+  `libSceAudioOut` link `SDL2-static`. Not related to the transfer; no change
+  without evidence of a fault.
 - **Deferred — Preview 4 release readiness.** Keep the approachable style of the
   December 17, 18 and 19 prereleases. The draft in
   [`docs/releases/recompilex-preview-2026-12-23.md`](../releases/recompilex-preview-2026-12-23.md)

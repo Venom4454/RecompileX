@@ -261,7 +261,7 @@ def main():
     parts = args.parts or max(32, args.jobs * 4)
     translated = work / "translated"
     translated.mkdir(exist_ok=True)
-    for stale in translated.glob("Part*.cpp"):
+    for stale in [*translated.glob("Part*.cpp"), *translated.glob("Entries*.cpp")]:
         stale.unlink()
     run([rx, app, "--output-dir", translated, "--parts", parts, "--report"])
     entry, _ = elf_entry_and_low(source / "eboot.elf")
@@ -273,7 +273,7 @@ def main():
              "-nostdinc", "-nostdinc++", "-DRX_FREESTANDING", "-I", RX_HEADERS]
     sources = sorted(translated.glob("*.cpp"), key=lambda path: -path.stat().st_size) + [image / "Image.cpp"]
     objects = work / "objects"
-    for stale in objects.glob("Part*.o") if objects.exists() else []:
+    for stale in [*objects.glob("Part*.o"), *objects.glob("Entries*.o")] if objects.exists() else []:
         if not (translated / (stale.stem + ".cpp")).exists():
             stale.unlink()
     log(f"compiling {len(sources)} files for iOS with {args.jobs} jobs; the largest can take a long time")

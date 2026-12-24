@@ -12,57 +12,50 @@ native game library, initialized the guest memory arena and reached the game
 entry point. Startup then stopped at an unresolved translated branch. This is
 not gameplay acceptance.
 
-The reported diagnostic pair is one failed transfer, not two separate faults.
-Generated dispatch in `core/recompiler/include/rx/Runtime.hpp` tries the exact
-translated-function lookup, then `rx::HostLookup`; on a miss,
-`RuntimeSupport.cpp::UnknownTarget` prints a `dladdr` detail and calls
-`Stop`. The earlier diagnostic called the nearest loaded-image symbol
-`rx_guest_image` “host code,” but `core/recompiler/src/GuestImage.cpp` puts
-that symbol in the guest-image data section. A nearest symbol does not prove
-that the target is executable or explain why lookup failed. The branch source
-was `0x70851307fd` (module offset `0x580c7fd`) and the reported target was
-`0x707fd24010`; the reported guest stack/register values remain in the user's
-local log and are not copied here.
+**Cause found and fixed in source, host-tested; not yet built.** The failed
+transfer (module offset `0x580c7fd` to `0x400010`) is `_start`'s direct call to
+the C runtime's static-constructor runner. Dreaming Sarah and Mortal Kombat
+make the same call at the same offset in `_start`. The runner has no unwind
+entry, and function discovery dropped it because an earlier found target was
+given a guessed extent that covered it. `DiscoverEntries` now recovers direct
+transfer targets and code pointers that the function table lacks into separate
+`Entries<NNNN>.cpp` files with their own lookup. Details are in
+[the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent).
+What covers the runner in PRAGMATA itself (a call to an absent weak function or
+a leftover unwind entry) is not established; both are handled.
 
-Source review confirms that generated `rx_lookup` is an exact translated
-function-entry table (`Translator.cpp::WriteLookupSource`). `rx::Dispatch`
-and `rx::HostLookup` both missed the target. The underlying cause remains
-unknown: the value could be an undiscovered guest function, an unsupported
-inter-function target, an unexpected guest-pointer representation or a
-relocation/mapping error. No game executable or conversion report is available
-here to map the target to a function or segment. The two reported lines alone
-do not establish which case occurred.
+Evidence on Linux:
 
-`RuntimeSupport.cpp::UnknownTarget` now reports the loaded-image basename,
-image offset, nearest symbol offset and signed target-to-symbol delta without
-claiming the symbol is code or exposing a full sandbox path. It retains the
-same fail-fast behavior and runtime ABI. A host regression exercises
-`rx::Dispatch` with an exported data symbol to ensure the diagnostic does not
-misclassify data as host code. This diagnostic-only runtime change does not
-fix the unresolved target. The generated `rx_lookup` and inline dispatch are
-part of `Game.dylib`; changing translation or dispatch semantics could require
-new game code. The `rx_runtime` shared library is packaged separately as
-`librx_runtime.dylib`, so this diagnostic can be delivered with a player-only
-runtime update while retaining the existing Game.dylib, but that update would
-only provide better evidence.
+- All 26 recompiler tests pass, with the new `rx_entries` and
+  `rx_entries_split` (800 runs each against the native code). The translator at
+  `5535a684` stops on `rx_entries` with the same message as PRAGMATA, 16 bytes
+  past the image-base stand-in.
+- With one call in a copy of Dreaming Sarah redirected to the image base, the
+  old translator loses `0x400010` and the new one recovers it. For the original
+  and the copy, with fixed and size-based parts, every existing translated file
+  is byte-identical and only `Entries0000.cpp` is added.
+- Complete host conversions of that copy, with PRAGMATA's `-O0` compact
+  configuration forced for every unit: the converter at `5535a684` filled an
+  empty cache with 24 objects; the new converter then reported 24 verified hits
+  and 2 misses (`Entries0000.cpp`, 8,196 bytes, and the image assembly) and
+  compiled them in 1.2 s. The old objects were unchanged, and the resulting
+  `Game.dylib` is byte-identical to one the new converter built with no cache.
+- The same runs exposed an out-of-range read in the converter's cache preflight
+  since `260428e0`: it looked up a source name for the image assembly, which
+  the source list does not hold. It crashed the host converter once and could
+  crash RxProbe before compilation. Fixed, and checked with container
+  assertions enabled.
+- `tools/ios/probe/test-host.sh` passes.
+
+No cache-key input (`rx` headers, compiler, arguments, translated files) changed
+since the physically tested converter `405ab803`. The runtime library is
+unchanged for this fix: the player base's `librx_runtime.dylib` already keeps
+several lookups. Not verified: PRAGMATA's own file, an Apple build and the
+phone.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
-involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`. Both CMake targets
-link `SDL2-static`, which is consistent with duplicate SDL Objective-C class
-definitions in the two PRXs. The class names and runtime image definitions
-were not available for confirmation. This does not establish a relationship
-to the branch, and no SDL change is made. Preview 4 release
-preparation and website deployment are suspended while the startup blocker is
-the P0.
-
-For the diagnostic correction, GCC compiled `RuntimeSupport.cpp`, `Bridge.cpp`,
-`Cpu.cpp` and the dispatch regression with `-Wall -Wconversion
--Wsign-conversion -Werror`; the subprocess regression passed. The same
-regression passed an AddressSanitizer/UndefinedBehaviorSanitizer build. Full
-CMake/CTest was unavailable because this workspace has no CMake executable;
-the CMake test registration was not exercised. No Apple SDK build or physical
-retest was performed. No Game.dylib, player build, conversion cache, compiler
-configuration or release artifact was changed.
+involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
+`SDL2-static`. Dreaming Sarah prints the same warnings and plays. No SDL change is made.
 
 The existing Preview 4 task is suspended. The
 authenticated GitHub API shows the user-created prerelease draft at the

@@ -68,7 +68,7 @@ if(rxStandalone)
 endif()
 
 function(rx_differential_test name source)
-    cmake_parse_arguments(PARSE_ARGV 2 test "IMAGE" "HOST;PARTS" "OPTIONS;CASES")
+    cmake_parse_arguments(PARSE_ARGV 2 test "IMAGE;ENTRIES" "HOST;PARTS" "OPTIONS;CASES")
     add_library(rx_${name}_functions SHARED tests/${source})
     target_compile_options(rx_${name}_functions PRIVATE -fno-inline -fno-semantic-interposition -fno-tree-loop-distribute-patterns -fno-builtin
         -fno-stack-protector -fcf-protection=none -fno-omit-frame-pointer ${test_OPTIONS})
@@ -82,6 +82,9 @@ function(rx_differential_test name source)
             string(REPEAT "0" ${padding} zeros)
             list(APPEND generated ${directory}/Part${zeros}${index}.cpp)
         endforeach()
+        if(test_ENTRIES)
+            list(APPEND generated ${directory}/Entries0000.cpp)
+        endif()
         add_custom_command(
             OUTPUT ${generated} ${directory}/Module.hpp
             COMMAND rx $<TARGET_FILE:rx_${name}_functions> --output-dir ${directory} --parts ${test_PARTS} --report
@@ -220,6 +223,14 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
     rx_differential_test(sse4a Sse4a.c
         OPTIONS -O2
         CASES rx_sse4a=rx_sse4a_reference)
+    rx_differential_test(entries Entries.c
+        OPTIONS -O2
+        CASES rx_entries rx_entries_loop)
+    rx_differential_test(entries_split Entries.c
+        ENTRIES
+        PARTS 2
+        OPTIONS -O2
+        CASES rx_entries rx_entries_loop)
     rx_differential_test(jump Jumps.c
         OPTIONS -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         CASES rx_jump_basic rx_jump_zero rx_jump_saved rx_jump_signal)

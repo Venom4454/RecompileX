@@ -56,11 +56,17 @@ using TranslationProgress = std::function<void(std::string_view)>;
 
 std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<ImageSymbol> functions,
                                            const TranslationProgress& progress = {});
-TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps = {});
+std::vector<ImageSymbol> DiscoverEntries(const ElfImage& image, const std::vector<ImageSymbol>& functions,
+                                         const std::vector<std::uint64_t>& pointers, const TranslationProgress& progress = {});
+TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps = {},
+                            const std::vector<ImageSymbol>& entries = {});
 SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps = {});
 TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts,
                                             const JumpImports& jumps, const std::filesystem::path& directory,
                                             const TranslationProgress& progress = {}, std::size_t targetPartBytes = 0);
+TranslationReport TranslateEntriesToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions,
+                                              const std::vector<ImageSymbol>& entries, const JumpImports& jumps,
+                                              const std::filesystem::path& directory, std::size_t targetFileBytes = 0);
 
 }
 

@@ -1057,7 +1057,7 @@ static bool ConversionStageTransition(std::string_view message) {
                                      @"playerUpdated": @(result.package.playerUpdated),
                                      @"libraryGames": games,
                                      @"jobs": @(jobs), @"seconds": @(seconds), @"stages": stages,
-                                     @"functions": @(result.functions), @"instructions": @(result.instructions),
+                                     @"functions": @(result.functions), @"recoveredEntries": @(result.recoveredEntries), @"instructions": @(result.instructions),
                                      @"generatedSourceBytes": @(result.generatedSourceBytes),
                                      @"largestTranslationUnitBytes": @(result.largestTranslationUnitBytes),
                                      @"untranslatedInstructions": @(result.untranslated), @"compiledFiles": @(result.sources),

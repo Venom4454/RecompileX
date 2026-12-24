@@ -44,10 +44,13 @@ int main(int argc, char** argv) {
             (targetPartBytes != 0 && directory.empty())) return Usage();
 
         const auto image = rx::ElfImage::Load(input);
-        const auto jumps = rx::ReadJumpImports(input);
+        std::vector<std::uint64_t> pointers;
+        const auto jumps = rx::ReadJumpImports(input, [&](std::uint64_t address) { if (image.IsExecutable(address)) pointers.push_back(address); });
         std::vector<rx::ImageSymbol> functions;
+        std::vector<rx::ImageSymbol> entries;
         if (names.empty()) {
             functions = rx::DiscoverFunctions(image, image.Functions());
+            entries = rx::DiscoverEntries(image, functions, pointers);
         } else {
             for (const auto& name : names) {
                 const auto function = image.FunctionNamed(name);
@@ -62,7 +65,7 @@ int main(int argc, char** argv) {
 
         rx::TranslationReport summary;
         if (directory.empty()) {
-            const auto translation = rx::Translate(image, functions, jumps);
+            const auto translation = rx::Translate(image, functions, jumps, entries);
             std::ofstream stream(output, std::ios::binary);
             if (!stream) {
                 std::cerr << "rx: cannot write " << output << "\n";
@@ -73,10 +76,20 @@ int main(int argc, char** argv) {
         } else {
             summary = rx::TranslateSplitToDirectory(image, functions, parts, jumps, directory,
                 [](std::string_view checkpoint) { std::cerr << "rx: " << checkpoint << '\n'; }, targetPartBytes);
+            const auto recovered = rx::TranslateEntriesToDirectory(image, functions, entries, jumps, directory, targetPartBytes);
+            summary.functions += recovered.functions;
+            summary.instructions += recovered.instructions;
+            summary.unsupportedInstructions += recovered.unsupportedInstructions;
+            summary.traps += recovered.traps;
+            summary.generatedSourceBytes += recovered.generatedSourceBytes;
+            summary.largestFunctionSourceBytes = std::max(summary.largestFunctionSourceBytes, recovered.largestFunctionSourceBytes);
+            summary.largestCompilationUnitBytes = std::max(summary.largestCompilationUnitBytes, recovered.largestCompilationUnitBytes);
+            for (const auto& [mnemonic, count] : recovered.unsupported) summary.unsupported[mnemonic] += count;
         }
         std::cout << "rx: " << summary.functions << " functions, " << summary.instructions << " instructions, " << summary.unsupportedInstructions
                   << " without a translation, " << summary.traps << " traps, " << summary.generatedSourceBytes << " generated source bytes, "
                   << summary.largestFunctionSourceBytes << " largest function bytes, " << summary.largestCompilationUnitBytes << " largest compilation unit bytes\n";
+        std::cout << "rx: " << entries.size() << " entries recovered beside the function table\n";
         if (report) {
             std::vector<std::pair<std::string, std::size_t>> missing(summary.unsupported.begin(), summary.unsupported.end());
             std::sort(missing.begin(), missing.end(), [](const auto& left, const auto& right) { return left.second > right.second; });
