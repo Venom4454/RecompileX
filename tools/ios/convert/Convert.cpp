@@ -486,8 +486,8 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
                 ++preflight.verifiedHits;
                 continue;
             }
-            const auto sourceName = sources[index].filename().string();
             const bool assemblyUnit = loads[index].assembly;
+            const auto sourceName = assemblyUnit ? std::string("Image.s") : sources[index].filename().string();
             preflight.misses.push_back({sourceName, cache.empty() ? "no cache configured" : validation.reason,
                                         loads[index].bytes, loads[index].instructions, loads[index].largestFunction, assemblyUnit});
             if (loads[index].bytes > UINT64_MAX - preflight.uncachedSourceBytes)
