@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -308,6 +309,26 @@ class LinkInputsTests(unittest.TestCase):
         self.assertEqual(run("write", base, "RxPlayer", application, repeat, *objects).returncode, 0)
         for name in report["files"]:
             self.assertEqual((output / name).read_bytes(), (repeat / name).read_bytes())
+
+    def test_write_reads_a_base_that_holds_a_game_over_one_gibibyte(self):
+        base, application, objects = self.make_inputs(
+            {"libSceAgc.prx": ["_agc"]}, ["libSceAgc.prx"], [[("_agc", 0x01, 0, 0), ("_rx_runtime_call", 0x01, 0, 0)]])
+        small = self.root / "small"
+        self.assertEqual(run("write", base, "RxPlayer", application, small, *objects).returncode, 0)
+        info = zipfile.ZipInfo(APP + "Frameworks/Game-PPSA00001.dylib")
+        info.external_attr = 0o100755 << 16
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.file_size = (1 << 30) + 1
+        block = bytes(1 << 24)
+        with zipfile.ZipFile(base, "a", compresslevel=1) as archive, archive.open(info, "w") as member:
+            for _ in range(64):
+                member.write(block)
+            member.write(b"\0")
+        large = self.root / "large"
+        result = run("write", base, "RxPlayer", application, large, *objects)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in json.loads(result.stdout)["files"]:
+            self.assertEqual((small / name).read_bytes(), (large / name).read_bytes())
 
     def test_write_stubs_imports_the_system_lacks(self):
         base, application, objects = self.make_inputs(

@@ -53,6 +53,16 @@ unchanged for this fix: the player base's `librx_runtime.dylib` already keeps
 several lookups. Not verified: PRAGMATA's own file, an Apple build and the
 phone.
 
+**First phone run of the fix (December 23, 2026, 21:46 PST, user screenshot).**
+The user's local build of `159b9f02` (RxProbe IPA `c2c61355…0ac4`, checked
+against its manifest) compiled only 2 of 840 units; the compile stage took
+28.6 s. It then stopped at the link inputs, because the chosen base IPA already
+held the 1,189,381,848-byte PRAGMATA library and `WriteLinkInputs` still read
+the base with the general 1 GiB member limit. It now uses the game artifact
+limit; the new link-input test fails with the same message without the change.
+No build is needed to continue: a base IPA without PRAGMATA avoids the check.
+Startup with the recovered functions is still to be tested.
+
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
 `SDL2-static`. Dreaming Sarah prints the same warnings and plays. No SDL change is made.

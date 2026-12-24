@@ -556,7 +556,7 @@ LinkInputs WriteLinkInputs(const std::filesystem::path& baseIpa, const std::stri
             if (name == RuntimeLibraryName) runtime = std::move(library);
             else libraries.push_back(std::move(library));
         },
-        limits);
+        GameArtifactStreamLimits(limits));
     if (!runtime) throw std::runtime_error(std::string("base IPA lacks Frameworks/") + RuntimeLibraryName);
     result.plan = PlanLink(needed, order, libraries, *runtime, system);
     result.objects = Narrow32(objects.size(), "object count");
