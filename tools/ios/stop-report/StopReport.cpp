@@ -1,3 +1,5 @@
+#include "Rebind.hpp"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -25,6 +27,13 @@ int thread_suspend(unsigned int thread);
 int thread_resume(unsigned int thread);
 int thread_get_state(unsigned int thread, int flavor, unsigned int* state, unsigned int* count);
 int task_info(unsigned int task, unsigned int flavor, int* info, unsigned int* count);
+int task_set_exception_ports(unsigned int task, unsigned int mask, unsigned int port, int behavior, int flavor);
+int mach_port_allocate(unsigned int task, int right, unsigned int* port);
+int mach_port_insert_right(unsigned int task, unsigned int name, unsigned int port, unsigned int disposition);
+int mach_port_deallocate(unsigned int task, unsigned int port);
+int mach_msg(void* message, int options, unsigned int sendSize, unsigned int receiveSize, unsigned int receivePort, unsigned int timeout, unsigned int notify);
+int vm_protect(unsigned int task, uintptr_t address, uintptr_t size, int maximum, int protection);
+int mincore(const void* address, size_t size, char* pages);
 size_t os_proc_available_memory(void);
 int vm_read_overwrite(unsigned int task, uintptr_t address, uintptr_t size, uintptr_t data, uintptr_t* copied);
 void* dlsym(void* handle, const char* name);
@@ -36,7 +45,10 @@ int raise(int number);
 int atexit(void (*handler)(void));
 int usleep(unsigned int microseconds);
 void* pthread_self(void);
-int pthread_kill(void* thread, int number);
+void* pthread_get_stackaddr_np(void* thread);
+size_t pthread_get_stacksize_np(void* thread);
+int pthread_attr_setstacksize(void* attributes, size_t size);
+[[noreturn]] void _Exit(int code);
 int pthread_getname_np(void* thread, char* name, size_t size);
 int pthread_create(void** thread, const void* attributes, void* (*entry)(void*), void* argument);
 long write(int descriptor, const void* bytes, size_t size);
@@ -376,16 +388,32 @@ void OnExit() {
 }
 
 #ifdef __APPLE__
-constexpr int BeatFrames = 10;
-unsigned int mainPort = 0;
-void* mainThread = nullptr;
-const uint64_t* mainContext = nullptr;
+constexpr int BeatFrames = 12;
+constexpr size_t PageBytes = 16384;
+constexpr size_t ExtraStackBytes = size_t{64} << 20;
+constexpr size_t MostStackPages = 8192;
 uint8_t signalStack[65536];
 
-void OnContextRequest(int) {
-    const auto context = reinterpret_cast<CurrentContext>(Find("_ZN2rx14CurrentContextEv"));
-    if (context != nullptr) __atomic_store_n(&mainContext, context(), __ATOMIC_RELEASE);
-}
+unsigned int gamePort = 0;
+const uint64_t* gameContext = nullptr;
+uint64_t gameStackTop = 0;
+size_t gameStackBytes = 0;
+int gameReady = 0;
+
+struct ThreadState {
+    uint64_t words[34] = {};
+
+    bool Get(unsigned int thread) {
+        constexpr int Flavor = 6;
+        unsigned int count = 68;
+        return thread_get_state(thread, Flavor, reinterpret_cast<unsigned int*>(words), &count) == 0;
+    }
+
+    uint64_t Frame() const { return words[29]; }
+    uint64_t Link() const { return words[30]; }
+    uint64_t Stack() const { return words[31]; }
+    uint64_t Code() const { return words[32]; }
+};
 
 void WriteMemory(Line& line) {
     constexpr unsigned int VirtualMemory = 22;
@@ -400,63 +428,283 @@ void WriteMemory(Line& line) {
     line.Decimal(os_proc_available_memory() >> 20);
 }
 
-bool Beat(uint64_t seconds, const void* game) {
-    constexpr int ThreadState = 6;
-    constexpr unsigned int StateWords = 68;
-    uint64_t state[StateWords / 2] = {};
+void WriteStackUse(Line& line) {
+    static char pages[MostStackPages];
+    const size_t count = gameStackBytes / PageBytes < MostStackPages ? gameStackBytes / PageBytes : MostStackPages;
+    const uint64_t low = gameStackTop - count * PageBytes;
+    if (mincore(reinterpret_cast<const void*>(low), count * PageBytes, pages) != 0) return;
+    size_t first = 0;
+    while (first < count && pages[first] == 0) ++first;
+    line.Text(" game thread stack used KB");
+    line.Decimal((count - first) * (PageBytes >> 10));
+    line.Text(" of");
+    line.Decimal(gameStackBytes >> 10);
+}
+
+void WriteGuestPlace(Line& line, ModuleBaseOf moduleBase, int limit) {
+    line.Text(" game code");
+    WriteGuestStack(line, moduleBase, gameContext[Rsp], limit);
+}
+
+void Beat(uint64_t milliseconds) {
+    Line line;
+    line.Text(" running, ms");
+    line.Decimal(milliseconds);
+    WriteMemory(line);
+    const bool ready = __atomic_load_n(&gameReady, __ATOMIC_ACQUIRE) != 0;
+    if (ready) WriteStackUse(line);
+    line.Write();
+    if (!ready) return;
+    ThreadState state;
     uint64_t addresses[BeatFrames];
-    unsigned int count = StateWords;
     int frames = 0;
     bool known = false;
-    if (thread_suspend(mainPort) == 0) {
-        known = thread_get_state(mainPort, ThreadState, reinterpret_cast<unsigned int*>(state), &count) == 0;
-        if (known) frames = Frames(state[29], addresses, BeatFrames);
-        thread_resume(mainPort);
+    if (thread_suspend(gamePort) == 0) {
+        known = state.Get(gamePort);
+        if (known) frames = Frames(state.Frame(), addresses, BeatFrames);
+        thread_resume(gamePort);
     }
-    Line line;
-    line.Text(" running, second");
-    line.Decimal(seconds);
-    WriteMemory(line);
-    line.Write();
-    bool inGame = false;
     if (known) {
-        line.Text(" main thread");
-        inGame = WriteCode(line, state[32] & AddressMask) == game;
-        for (int index = 0; index < frames; ++index) inGame = (WriteCode(line, addresses[index]) == game) || inGame;
+        line.Text(" game thread");
+        WriteCode(line, state.Code() & AddressMask);
+        for (int index = 0; index < frames; ++index) WriteCode(line, addresses[index]);
         line.Write();
     }
-    const auto moduleBase = reinterpret_cast<ModuleBaseOf>(Find("_ZN2rx12ModuleBaseOfEy"));
-    if (const uint64_t* context = __atomic_load_n(&mainContext, __ATOMIC_ACQUIRE); context != nullptr && moduleBase != nullptr) {
-        line.Text(" main thread guest rdi");
-        line.Hex(context[Rdi]);
-        line.Text(" code addresses");
-        WriteGuestStack(line, moduleBase, context[Rsp], 10);
+    if (const auto moduleBase = reinterpret_cast<ModuleBaseOf>(Find("_ZN2rx12ModuleBaseOfEy"))) {
+        WriteGuestPlace(line, moduleBase, 10);
         line.Write();
     }
-    return inGame;
 }
 
 void* Watch(void*) {
-    constexpr int ContextSignal = 31;
-    const void* symbol = nullptr;
-    for (int wait = 0; wait < 2400 && symbol == nullptr; ++wait) {
-        usleep(250000);
-        symbol = Find("rx_guest_image_low");
-    }
-    if (symbol == nullptr) return nullptr;
-    Dl_info info{};
-    dladdr(symbol, &info);
-    const AppleSignalAction action{reinterpret_cast<void*>(OnContextRequest), 0, 2};
-    bool asked = false;
-    for (uint64_t seconds = 0; seconds < 600;) {
+    constexpr unsigned int Sample = 10;
+    const auto moduleBase = reinterpret_cast<ModuleBaseOf>(Find("_ZN2rx12ModuleBaseOfEy"));
+    uint64_t lastWord = 0;
+    uint64_t nextBeat = 0;
+    for (uint64_t milliseconds = 0; milliseconds < 600000; milliseconds += Sample) {
         if (__atomic_load_n(&reporting, __ATOMIC_ACQUIRE) != 0) break;
-        const bool inGame = Beat(seconds, info.dli_fbase);
-        if (inGame && !asked && sigaction(ContextSignal, &action, nullptr) == 0) asked = pthread_kill(mainThread, ContextSignal) == 0;
-        const unsigned int step = seconds < 20 ? 1 : 5;
-        for (unsigned int part = 0; part < step; ++part) usleep(1000000);
-        seconds += step;
+        if (milliseconds >= nextBeat) {
+            Beat(milliseconds);
+            nextBeat = milliseconds + (milliseconds < 3000 ? 200 : milliseconds < 30000 ? 1000 : 5000);
+        } else if (milliseconds < 3000 && moduleBase != nullptr && __atomic_load_n(&gameReady, __ATOMIC_ACQUIRE) != 0) {
+            uint64_t word = 0;
+            if (Read(gameContext[Rsp], word) && word != lastWord) {
+                lastWord = word;
+                Line line;
+                line.Text(" ms");
+                line.Decimal(milliseconds);
+                WriteGuestPlace(line, moduleBase, 5);
+                line.Write();
+            }
+        }
+        usleep(Sample * 1000);
     }
     return nullptr;
+}
+
+struct ExceptionMessage {
+    uint32_t bits;
+    uint32_t size;
+    uint32_t remote;
+    uint32_t local;
+    uint32_t voucher;
+    int32_t identifier;
+    uint32_t descriptors;
+    uint32_t thread;
+    uint32_t threadDetails[2];
+    uint32_t task;
+    uint32_t taskDetails[2];
+    uint8_t representation[8];
+    int32_t exception;
+    uint32_t codeCount;
+    uint32_t codes[4];
+    uint8_t trailer[512];
+
+    uint64_t Code(int index) const { return codes[index * 2] | static_cast<uint64_t>(codes[index * 2 + 1]) << 32; }
+};
+struct ExceptionReply {
+    uint32_t bits;
+    uint32_t size;
+    uint32_t remote;
+    uint32_t local;
+    uint32_t voucher;
+    int32_t identifier;
+    uint8_t representation[8];
+    int32_t result;
+};
+static_assert(offsetof(ExceptionMessage, exception) == 60 && offsetof(ExceptionMessage, codes) == 68 && sizeof(ExceptionReply) == 36);
+
+unsigned int exceptionPort = 0;
+
+void ReportException(const ExceptionMessage& message, uint64_t number) {
+    ThreadState state;
+    const bool known = state.Get(message.thread);
+    Line line;
+    line.Text(" exception");
+    line.Decimal(number);
+    line.Text(" kind");
+    line.Decimal(static_cast<uint64_t>(message.exception));
+    line.Text(" codes");
+    line.Hex(message.Code(0));
+    line.Hex(message.Code(1));
+    line.Text(message.thread == gamePort ? " on the game thread" : " on another thread");
+    if (known) {
+        line.Text(" pc");
+        line.Hex(state.Code());
+        line.Text(" lr");
+        line.Hex(state.Link());
+        line.Text(" sp");
+        line.Hex(state.Stack());
+    }
+    line.Write();
+    if (!known) return;
+    line.Text(" exception");
+    line.Decimal(number);
+    line.Text(" at");
+    WriteCode(line, state.Code() & AddressMask);
+    line.Text(" from");
+    WriteCode(line, state.Link() & AddressMask);
+    uint64_t addresses[BeatFrames];
+    const int count = Frames(state.Frame(), addresses, BeatFrames);
+    for (int index = 0; index < count; ++index) WriteCode(line, addresses[index]);
+    line.Write();
+}
+
+bool ExpectedWriteTrap(const ExceptionMessage& message) {
+    constexpr int BadAccess = 1;
+    constexpr uint64_t ProtectionFailure = 2;
+    constexpr uint64_t ArenaBase = 0x7000000000;
+    return message.exception == BadAccess && message.Code(0) == ProtectionFailure && message.Code(1) >= ArenaBase;
+}
+
+void* ReceiveExceptions(void*) {
+    constexpr int Send = 1;
+    constexpr int Receive = 2;
+    constexpr int NotHandled = 5;
+    constexpr uint64_t MostReports = 60;
+    constexpr uint64_t MostTraps = 8;
+    static ExceptionMessage message;
+    uint64_t reports = 0;
+    uint64_t traps = 0;
+    for (;;) {
+        if (mach_msg(&message, Receive, 0, sizeof(message), exceptionPort, 0, 0) != 0) continue;
+        const bool trap = ExpectedWriteTrap(message);
+        if (trap ? traps++ < MostTraps : reports++ < MostReports) ReportException(message, reports + traps);
+        ExceptionReply reply{};
+        reply.bits = message.bits & 0x1f;
+        reply.size = sizeof(reply);
+        reply.remote = message.remote;
+        reply.identifier = message.identifier + 100;
+        for (int index = 0; index < 8; ++index) reply.representation[index] = message.representation[index];
+        reply.result = NotHandled;
+        mach_msg(&reply, Send, sizeof(reply), 0, 0, 0, 0);
+        mach_port_deallocate(mach_task_self_, message.thread);
+        mach_port_deallocate(mach_task_self_, message.task);
+    }
+}
+
+void CatchExceptions() {
+    constexpr int ReceiveRight = 1;
+    constexpr unsigned int MakeSend = 20;
+    constexpr unsigned int Mask = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 5 | 1u << 6 | 1u << 11 | 1u << 12;
+    constexpr int DefaultWithCodes = static_cast<int>(0x80000001u);
+    constexpr int StateFlavor = 6;
+    Line line;
+    line.Text(" watching exceptions");
+    int result = mach_port_allocate(mach_task_self_, ReceiveRight, &exceptionPort);
+    if (result == 0) result = mach_port_insert_right(mach_task_self_, exceptionPort, exceptionPort, MakeSend);
+    void* thread = nullptr;
+    if (result == 0) result = pthread_create(&thread, nullptr, ReceiveExceptions, nullptr);
+    if (result == 0) result = task_set_exception_ports(mach_task_self_, Mask, exceptionPort, DefaultWithCodes, StateFlavor);
+    line.Text(result == 0 ? " ready" : " unavailable, result");
+    if (result != 0) line.Decimal(static_cast<uint64_t>(static_cast<unsigned int>(result)));
+    line.Write();
+}
+
+int LargerStack(void* attributes, size_t size) {
+    if (pthread_attr_setstacksize(attributes, size + ExtraStackBytes) == 0) return 0;
+    return pthread_attr_setstacksize(attributes, size);
+}
+
+[[noreturn]] void ReportedExit(int code) {
+    if (BeginReport()) {
+        Line line;
+        line.Text(" the process ends itself with code");
+        line.Decimal(static_cast<uint64_t>(static_cast<unsigned int>(code)));
+        WriteThreadName(line);
+        line.Write();
+        uint64_t addresses[FrameReports];
+        const int count = Frames(reinterpret_cast<uint64_t>(__builtin_frame_address(0)), addresses, FrameReports);
+        line.Text(" native frames");
+        for (int index = 0; index < count && index < 12; ++index) WriteCode(line, addresses[index]);
+        line.Write();
+        ReportCurrentGuest();
+        __atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
+    }
+    _Exit(code);
+}
+
+bool WritePointer(uint64_t slot, uint64_t value) {
+    constexpr int ReadWriteCopy = 0x13;
+    if (vm_protect(mach_task_self_, slot & ~uint64_t{PageBytes - 1}, PageBytes, 0, ReadWriteCopy) != 0) return false;
+    *reinterpret_cast<volatile uint64_t*>(slot) = value;
+    return true;
+}
+
+void Redirect(const char* librarySymbol, const char* import, const void* replacement) {
+    Dl_info info{};
+    int changed = 0;
+    if (const void* symbol = Find(librarySymbol); symbol != nullptr && dladdr(symbol, &info) != 0)
+        changed = stop_report::RebindImport(static_cast<const uint8_t*>(info.dli_fbase), import, reinterpret_cast<uint64_t>(replacement), WritePointer);
+    Line line;
+    line.Text(" ");
+    line.Text(info.dli_fname != nullptr ? FileName(info.dli_fname) : librarySymbol);
+    line.Text(" ");
+    line.Text(import);
+    line.Text(changed > 0 ? " redirected" : " not redirected");
+    line.Write();
+}
+
+void Prepare(const char* caller) {
+    static int begun = 0;
+    static int done = 0;
+    if (__atomic_exchange_n(&begun, 1, __ATOMIC_ACQ_REL) != 0) {
+        while (__atomic_load_n(&done, __ATOMIC_ACQUIRE) == 0) usleep(1000);
+        return;
+    }
+    Line line;
+    line.Text(" version 4, prepared by ");
+    line.Text(caller);
+    line.Write();
+    CatchExceptions();
+    Redirect("_Z16GuestReservationmPmS_", "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
+    Redirect("_Z16GuestReservationmPmS_", "__Exit", reinterpret_cast<const void*>(ReportedExit));
+    Redirect("LibcRunEndFlush_nid_no_patch", "__Exit", reinterpret_cast<const void*>(ReportedExit));
+    Redirect("LibcRunEndFlush_nid_no_patch", "__exit", reinterpret_cast<const void*>(ReportedExit));
+    void* watcher = nullptr;
+    pthread_create(&watcher, nullptr, Watch, nullptr);
+    __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+}
+
+void* WaitForGame(void*) {
+    for (int wait = 0; wait < 12000; ++wait) {
+        usleep(50000);
+        if (Find("rx_guest_image_low") == nullptr) continue;
+        Prepare("the waiting thread");
+        break;
+    }
+    return nullptr;
+}
+
+template <typename Function>
+Function Real(const char* name, Function own) {
+    const auto real = reinterpret_cast<Function>(dlsym(reinterpret_cast<void*>(intptr_t{-1}), name));
+    if (real != nullptr && real != own) return real;
+    Line line;
+    line.Text(" cannot find the original ");
+    line.Text(name);
+    line.Write();
+    _Exit(1);
 }
 #endif
 
@@ -470,10 +718,8 @@ struct Install {
         const AppleSignalAction full{reinterpret_cast<void*>(OnFatal), 0, 0x41};
         const AppleSignalAction plain{reinterpret_cast<void*>(OnPlainFatal), 0, 1};
         for (const Fatal& fatal : Fatals) sigaction(fatal.number, fatal.number == Abort ? &plain : &full, nullptr);
-        mainPort = mach_thread_self();
-        mainThread = pthread_self();
-        void* watcher = nullptr;
-        pthread_create(&watcher, nullptr, Watch, nullptr);
+        void* waiting = nullptr;
+        pthread_create(&waiting, nullptr, WaitForGame, nullptr);
 #else
         for (const Fatal& fatal : Fatals) {
             struct sigaction action {};
@@ -488,3 +734,24 @@ struct Install {
 } install;
 
 }
+
+#ifdef __APPLE__
+extern "C" void Aps5StartGuest_nid_no_patch(void (*entry)(void*, void*), void* block) {
+    const auto real = Real("Aps5StartGuest_nid_no_patch", Aps5StartGuest_nid_no_patch);
+    Prepare("the start function");
+    real(entry, block);
+}
+
+extern "C" void EnterGuestMainStack_nid_no_patch(void* arguments, void (*entry)(void*)) {
+    const auto real = Real("EnterGuestMainStack_nid_no_patch", EnterGuestMainStack_nid_no_patch);
+    static uint8_t stackMemory[65536];
+    const AppleSignalStack stack{stackMemory, sizeof(stackMemory), 0};
+    sigaltstack(&stack, nullptr);
+    gameStackTop = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(pthread_self()));
+    gameStackBytes = pthread_get_stacksize_np(pthread_self());
+    gamePort = mach_thread_self();
+    if (const auto context = reinterpret_cast<CurrentContext>(Find("_ZN2rx14CurrentContextEv"))) gameContext = context();
+    __atomic_store_n(&gameReady, gameContext != nullptr ? 1 : 0, __ATOMIC_RELEASE);
+    real(arguments, entry);
+}
+#endif

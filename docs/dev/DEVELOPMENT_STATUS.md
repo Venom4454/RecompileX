@@ -136,7 +136,22 @@ switched off, so the cause is unknown: a fault, an exit and the memory limit all
 look like this. The conversion log was not included, so the cache reuse is not
 confirmed. The tweak now reports all three; its host test covers an abort, a
 memory fault through another handler, faults on four threads at once, a trap and
-an exit. This version has not run on a phone.
+an exit.
+
+**Third stop, first detailed log (December 24, 2026, user log).** The moved pool
+works: the game mapped 0x140000 bytes at `0x7400000000` and then about 50 blocks
+upwards to `0x7401000000`. The log ends after `protect 0x7400e00000+0x200000`,
+less than a second after the game library was loaded, with 8,165 MB still allowed
+and no signal or exit report. So it is not the memory limit. Three causes remain: a
+fault on a thread whose stack is full, an exit through `_Exit`, which skips the
+exit handlers, or a kill from outside. In a converted Dreaming Sarah whose units
+were all built without optimization, the largest frame was 513,280 bytes, about 2
+bytes for each native instruction. The game's first thread has an 8 MiB host stack,
+so a full stack needs deep nesting or much larger functions and is not established.
+
+The tweak now logs each of these cases and gives game threads larger stacks. Its
+host tests pass, and its import lookup finds the same slots as `llvm-objdump` in the
+released `libkernel.prx` and `libc.prx`. This version has not run on a phone.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
