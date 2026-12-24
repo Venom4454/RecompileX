@@ -24,6 +24,9 @@
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libkernel/File/include/File.hpp"
 #include "prx/libkernel/Pthread/include/Mutex.hpp"
+#if defined(APS5_RX_GUEST)
+#include "rx/Bridge.hpp"
+#endif
 
 namespace {
 
@@ -104,6 +107,30 @@ struct AllocParamRtti {
     RttiFree free;
     RttiNotify notify;
 };
+
+template <typename TFunction>
+TFunction HostFunction(const void* entry) {
+#if defined(APS5_RX_GUEST)
+    return rx::GuestCallable<TFunction>(reinterpret_cast<std::uint64_t>(entry));
+#else
+    return reinterpret_cast<TFunction>(const_cast<void*>(entry));
+#endif
+}
+
+using MemoryAllocate = void* (APS5_VABI*)(void*, std::size_t, void*);
+using MemoryFree = void (APS5_VABI*)(void*, void*, void*);
+using MemoryNotify = void (APS5_VABI*)(void*, int, std::size_t, void*);
+
+template <typename TFunction>
+TFunction AllocatorFunction(const void* allocator, std::size_t slot) {
+    return HostFunction<TFunction>((*static_cast<void* const* const*>(allocator))[slot]);
+}
+
+AllocParamRtti HostCallbacks(const AllocParamRtti& guest) {
+    return {HostFunction<RttiAllocate>(reinterpret_cast<const void*>(guest.allocate)),
+            HostFunction<RttiFree>(reinterpret_cast<const void*>(guest.free)),
+            HostFunction<RttiNotify>(reinterpret_cast<const void*>(guest.notify))};
+}
 
 struct AllocationContext {
     void* allocator = nullptr;
@@ -216,15 +243,14 @@ AllocParamRtti RttiCallbacks() {
 }
 
 void* Allocate(const AllocationContext& context, std::size_t size) {
-    auto* const* table = *static_cast<void* const* const*>(context.allocator);
-    const auto allocate = reinterpret_cast<void* (APS5_VABI*)(void*, std::size_t, void*)>(table[2]);
+    const auto allocate = AllocatorFunction<MemoryAllocate>(context.allocator, 2);
     void* memory;
     {
         AllocatorCallbackScope scope;
         memory = allocate(context.allocator, size, context.userData);
     }
     if (!memory) {
-        const auto notify = reinterpret_cast<void (APS5_VABI*)(void*, int, std::size_t, void*)>(table[4]);
+        const auto notify = AllocatorFunction<MemoryNotify>(context.allocator, 4);
         {
             AllocatorCallbackScope scope;
             notify(context.allocator, JsonErrorOutOfMemory, size, context.userData);
@@ -237,8 +263,7 @@ void* Allocate(const AllocationContext& context, std::size_t size) {
 }
 
 void Release(const AllocationContext& context, void* memory) {
-    auto* const* table = *static_cast<void* const* const*>(context.allocator);
-    const auto free = reinterpret_cast<void (APS5_VABI*)(void*, void*, void*)>(table[3]);
+    const auto free = AllocatorFunction<MemoryFree>(context.allocator, 3);
     AllocatorCallbackScope scope;
     free(context.allocator, memory, context.userData);
 }
@@ -1617,8 +1642,7 @@ int InitializeResources(void* self, const void* parameter, std::int32_t format, 
     auto& state = State();
     AllocationContext context;
     std::memcpy(&context, parameter, offsetof(AllocationContext, fileBufferSize));
-    auto* const* table = *static_cast<void* const* const*>(context.allocator);
-    const auto allocate = reinterpret_cast<void* (APS5_VABI*)(void*, std::size_t, void*)>(table[2]);
+    const auto allocate = AllocatorFunction<MemoryAllocate>(context.allocator, 2);
     auto* allocation = static_cast<AllocationContext*>(allocate(context.allocator, sizeof(AllocationContext), context.userData));
     if (!allocation) return JsonErrorOutOfMemory;
     std::memcpy(&context.fileBufferSize, static_cast<const std::byte*>(parameter) + offsetof(AllocationContext, fileBufferSize), sizeof(context.fileBufferSize));
@@ -3823,7 +3847,7 @@ void APS5_VABI _ZN3sce4Json17InitParameterRttiC1EPNS0_14AllocParamRttiEPvm(InitP
     if (state.allocation) return;
     const auto callbacks = LoadGuest<AllocParamRtti>(allocParam, __func__);
     if (!callbacks.allocate || !callbacks.free) return;
-    state.rtti = callbacks;
+    state.rtti = HostCallbacks(callbacks);
     StoreGuest(self, InitParameterRtti{&rttiAllocator, userData, fileBufferSize}, __func__);
 }
 
@@ -3855,7 +3879,7 @@ void APS5_VABI _ZN3sce4Json18InitParameterRtti216setAllocatorRttiEPNS0_14AllocPa
     const auto callbacks = LoadGuest<AllocParamRtti>(allocParam, __func__);
     if (!callbacks.allocate || !callbacks.free) return;
     auto parameter = LoadGuest<InitParameter2>(self, __func__);
-    state.rtti = callbacks;
+    state.rtti = HostCallbacks(callbacks);
     parameter.allocator = &rttiAllocator;
     parameter.userData = userData;
     StoreGuest(self, parameter, __func__);

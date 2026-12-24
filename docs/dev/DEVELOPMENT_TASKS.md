@@ -100,15 +100,14 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: third stop, silent.** The missing function at
-  `0x400010` and the pool above the iPhone's address space (see
-  [the recompiler notes](RECOMPILER.md#address-limit-on-iphone)) no longer stop the
-  game. It now ends within a second of starting, after about 90 memory calls, without a
-  signal, an ordinary exit or a memory shortage. Next: one
-  run with version 6 of `RecompileX-StopReport.dylib` switched on, which checks the
-  game library's signature, reads its code pages before the game starts, logs exits
-  from every library and follows the game's position without pause. No build, conversion or player update is needed for
-  it. Preserve the converted library and all conversion caches.
+- **P0 — PRAGMATA startup: confirm the `libSceJson2` fix on the phone.** The third
+  stop was `libSceJson2` jumping to an unconverted guest function (see
+  [the status](DEVELOPMENT_STATUS.md)). It needs a RecompileX IPA with the new
+  `libSceJson2.prx`; **8. Update RecompileX** does not replace libraries. No conversion
+  is needed. Preserve the converted library and all conversion caches.
+- **Convert the remaining stored guest functions.** `libSceNpCommon` and
+  `libSceAvPlayer` have the same fault, listed in
+  [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).
 - **Player regression in `c6b2ea39`: reverted, cause unknown.** Find why that
   player closes at launch before changing the settings rows or adding a
   terminate handler again. Do not convert or update with an RxProbe built from

@@ -168,6 +168,19 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Third stop found and fixed, host-tested (December 24, 2026).** In the version 6
+run all 290,527 signed pages of the game library match and every code page loads, so
+the signature is not the cause. The last sample is inside
+`sce::Json::Initializer::initialize`, called from `0x1923fce`, where the game passes an
+allocator object. `libSceJson2` read the allocate method from the object's guest table
+and jumped to the guest address, which is not executable. Mortal Kombat's
+reachability callback failed the same way on December 18, where the crash report named
+a code-signing kill inside `rx_guest_image`. The library now converts the allocator's
+methods and the allocation functions of `AllocParamRtti` with `rx::GuestCallable`.
+`GuestJsonStoredCallbacks` runs both paths on Linux with `APS5_RX_GUEST`: the previous
+library jumps to the guest address and crashes, the fixed one passes. PRAGMATA has not
+run with the fix yet.
+
 **Failed diagnostic run (December 24, 2026, user log).** Version 4 of the tweak
 stopped the game itself, so the run says nothing about PRAGMATA. It stood in for
 `Aps5StartGuest_nid_no_patch` and looked for the original with `RTLD_NEXT`, which
