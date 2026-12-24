@@ -126,8 +126,17 @@ The converter now gives iPhone conversions their own application area end; see
 tests. A Dreaming Sarah copy with the constant patched in was converted with a
 cache filled by the previous converter: 24 of 26 units came from the cache, the
 one part with the constant and `Image.s` were built, and the library differs from
-the previous one in its UUID and one instruction. No Apple build, phone run or
-PRAGMATA conversion has been made with this change.
+the previous one in its UUID and one instruction.
+
+**Run with the moved limit (December 24, 2026, user log).** RxProbe `f224be84`
+(IPA `de98ee4d...e1a3`, embedded player `36f5f9f9...5d45`) converted PRAGMATA. The
+"fixed mapping" stop did not come back. The log ends after the game opens
+`/app0/natives/PS5/runtime.args`, with no message, and the stop report tweak was
+switched off, so the cause is unknown: a fault, an exit and the memory limit all
+look like this. The conversion log was not included, so the cache reuse is not
+confirmed. The tweak now reports all three; its host test covers an abort, a
+memory fault through another handler, faults on four threads at once, a trap and
+an exit. This version has not run on a phone.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link

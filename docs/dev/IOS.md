@@ -6,33 +6,22 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## Current PRAGMATA status — address limit found, fix host-tested
+## Current PRAGMATA status — starts, then ends without a message
 
 PRAGMATA (PPSA02530) converts on a foldable iPhone Duo with an A20 Pro processor,
-iOS 27.3 and LiveContainer, and its startup code runs. The first stop, a missing
-function at `0x400010`, is fixed and confirmed on the phone. The second is a memory
-pool at `0xec00000000`, above the end of the iPhone's address space; see
-[the recompiler notes](RECOMPILER.md#address-limit-on-iphone). Graphics, audio,
-controller input, gameplay and save/load are not yet confirmed.
-
-The fix is in the converter only. The player, `librx_runtime.dylib`, the PRX
-libraries and the installed RecompileX stay as they are.
+iOS 27.3 and LiveContainer, and its startup code runs. Two stops are fixed and
+confirmed on the phone: a missing function at `0x400010`, and a memory pool above
+the end of the iPhone's address space; see
+[the recompiler notes](RECOMPILER.md#address-limit-on-iphone). The game now ends
+without a message soon after it opens `/app0/natives/PS5/runtime.args`. Graphics,
+audio, controller input, gameplay and save/load are not yet confirmed.
 
 ### Next physical run
 
-After the user approves and runs an RxProbe build:
-
-1. Check that the embedded player is the one that opens on the phone
-   (`36f5f9f9...5d45`) before using the build.
-2. Keep `Documents/ConvertCache/PPSA02530` and its backup.
-3. Tap **7. Convert Game** with the same game folder and RecompileX IPA.
-4. Before compiling, the log must show `console address limit 0xfc00000000 moved
-   to 0x8400000000 in 1 instructions at 0x19260b6`, and `cache preflight:` with 838
-   verified hits and 2 misses: one `Part` file and the image assembly. If the
-   converter asks to authorize a substantial compilation, decline and send the log.
-5. The new game library replaces the file in LiveContainer's Tweaks folder, so
-   tap the Tweaks tab's signing button again, then open the installed RecompileX
-   and start PRAGMATA once with the stop report tweak on.
+Use the converted library that is already installed; no build or conversion is
+needed. Replace the stop report tweak with the current one, switch it on, sign it
+and start PRAGMATA once; see
+[Finding out why a game stopped](#finding-out-why-a-game-stopped).
 
 The log separately contains 16 duplicate SDL Objective-C class warnings
 from `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
@@ -1627,7 +1616,9 @@ Swiping a game in the library removes it. A game added as a file, or a packaged 
 
 ### Finding out why a game stopped
 
-`tools/ios/stop-report` is a small LiveContainer tweak for bug reports. When it loads, it sets `APS5_TRACE_MEMORY`, so libkernel logs each mapping it completes, and handles `SIGABRT`. When an error ends a game, the player prints the error and aborts; the tweak then adds the guest registers of that thread to `player.log`, the four words at `rdi`, and the code addresses on the guest stack and in the frame chain, as offsets into the game's module. It then lists the page-aligned constants from `0x8000000000` to `0x10000000000` in the game's image, which an iPhone cannot map, by value and offset, and the free and used host ranges of 1 GiB or more. It finds the registers through the exported `rx::CurrentContext`, so the values are those of the last call into a library, and it reads memory with `vm_read_overwrite`. Afterwards it passes the signal on, and the app ends as before.
+`tools/ios/stop-report` is a small LiveContainer tweak for bug reports. iOS builds have no crash report of their own, so a memory fault, a trap or the end of the app's memory leaves nothing in `player.log`. When the tweak loads, it sets `APS5_TRACE_MEMORY` and `APS5_TRACE_EXIT` and handles the fatal signals. The game libraries install their own handlers for memory faults and aborts later and pass on what they do not resolve. A report names the signal and thread, the fault address, `pc` and `lr`, and the native call chain as library and offset. It then adds the guest registers, the four words at `rdi`, and the code addresses on the guest stack and in the frame chain, as offsets into the game's module. The guest registers come from the exported `rx::CurrentContext`, so they are those of the last call into a library. A normal exit is reported the same way.
+
+From the moment the game library is loaded, a second thread writes the memory in use, the memory iOS still allows, and where the main thread is, each second for 20 seconds and then every 5 seconds for up to 10 minutes. If the log ends after such a line without a report, iOS closed the app; low available memory just before points to the memory limit. To find the main thread's guest registers, that thread sends it one `SIGUSR2` after it has entered the game.
 
 `tools/ios/stop-report/build.sh <folder>` builds `RecompileX-StopReport.dylib` on Linux with clang and lld 18, without an iOS SDK, like the game libraries of `convert_game.py`. `tools/ios/stop-report/test.sh` checks the report on the host. To use it, import the library in LiveContainer's Tweaks tab, tap the signing button and start the game. Switch it off afterwards: it loads into every app, and the memory log slows games down.
 
