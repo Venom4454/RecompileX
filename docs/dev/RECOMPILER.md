@@ -41,6 +41,27 @@ part of every object's cache key.
 Dreaming Sarah had one hidden entry too: the exit handler that `_start`
 registers, which only a `lea` names.
 
+## Address limit on iPhone
+
+A console application may map memory up to `0xfc00000000`. Translated code uses
+guest addresses as host addresses, and an iPhone process ends near
+`0x7fc7d68000`, so memory a game places just below that limit cannot exist there.
+PRAGMATA does this: it takes the limit, subtracts 64 GiB and maps its pool from
+the result upwards.
+
+`TranslationTarget::applicationAreaEnd` gives the translation another limit. When
+it differs from the console's, a 64-bit `mov` of exactly `0xfc00000000` into a
+register loads it instead. No other constant changes. `rx` takes it as
+`--application-area-end`, and the iPhone converters pass `0x8400000000`. The log
+line `console address limit ... moved to ... in N instructions` lists where.
+
+`0x8400000000` puts a 64 GiB pool at `0x7400000000`. The guest arena on the phone
+ran from `0x7047d68000` to `0x7807d68000`, so ordinary allocations keep about 15
+GiB below the pool, and the pool can use about 16 GiB. The value itself is above
+the end of the host's space; only its use as a limit is meant to work. Both
+limits have the same number of digits, so source sizes and the split into parts
+stay, and only objects that contain the constant are compiled again.
+
 ## Large executable translation and current limits
 
 The user reports a PRAGMATA `eboot.bin` of about 220 MB. An earlier physical

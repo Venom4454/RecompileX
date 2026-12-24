@@ -19,6 +19,12 @@ struct PartComplexity {
     std::size_t largestFunction = 0;
 };
 
+inline constexpr std::uint64_t ConsoleApplicationAreaEnd = 0xfc00000000;
+
+struct TranslationTarget {
+    std::uint64_t applicationAreaEnd = ConsoleApplicationAreaEnd;
+};
+
 struct TranslationReport {
     std::map<std::string, PartComplexity> partComplexity;
     std::size_t functions = 0;
@@ -29,6 +35,7 @@ struct TranslationReport {
     std::size_t largestFunctionSourceBytes = 0;
     std::size_t largestCompilationUnitBytes = 0;
     std::map<std::string, std::size_t> unsupported;
+    std::vector<std::uint64_t> movedAreaEnds;
 };
 
 struct TranslationOutput {
@@ -59,14 +66,16 @@ std::vector<ImageSymbol> DiscoverFunctions(const ElfImage& image, std::vector<Im
 std::vector<ImageSymbol> DiscoverEntries(const ElfImage& image, const std::vector<ImageSymbol>& functions,
                                          const std::vector<std::uint64_t>& pointers, const TranslationProgress& progress = {});
 TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps = {},
-                            const std::vector<ImageSymbol>& entries = {});
+                            const std::vector<ImageSymbol>& entries = {}, const TranslationTarget& target = {});
 SplitTranslation TranslateSplit(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts, const JumpImports& jumps = {});
 TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts,
                                             const JumpImports& jumps, const std::filesystem::path& directory,
-                                            const TranslationProgress& progress = {}, std::size_t targetPartBytes = 0);
+                                            const TranslationProgress& progress = {}, std::size_t targetPartBytes = 0,
+                                            const TranslationTarget& target = {});
 TranslationReport TranslateEntriesToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions,
                                               const std::vector<ImageSymbol>& entries, const JumpImports& jumps,
-                                              const std::filesystem::path& directory, std::size_t targetFileBytes = 0);
+                                              const std::filesystem::path& directory, std::size_t targetFileBytes = 0,
+                                              const TranslationTarget& target = {});
 
 }
 

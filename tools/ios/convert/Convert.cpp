@@ -59,6 +59,8 @@ void WaitWhilePaused(const std::atomic_bool* paused, const std::atomic_bool* can
     if (report) report("conversion resumed from its latest in-process checkpoint; unfinished translation or active compiler work may need to repeat after termination");
 }
 
+constexpr std::uint64_t PhoneApplicationAreaEnd = 0x8400000000;
+
 void CheckRegular(const std::filesystem::path& path) {
     std::error_code error;
     const auto status = std::filesystem::symlink_status(path, error);
@@ -367,18 +369,19 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
         std::sort(pointers.begin(), pointers.end());
         pointers.erase(std::unique(pointers.begin(), pointers.end()), pointers.end());
         say("jump imports discovered: " + std::to_string(jumps.size()));
+        const rx::TranslationTarget target{PhoneApplicationAreaEnd};
         say("translation stage sizing and streaming generated C++" +
             std::string(targetPartBytes ? "; target source unit " + std::to_string(targetPartBytes) + " bytes, complete guest functions remain indivisible" : ""));
         auto translation = rx::TranslateSplitToDirectory(image, functions, parts, jumps, translated, [&](std::string_view checkpoint) {
             WaitWhilePaused(options.paused, cancelled, report);
             say("translation checkpoint: " + std::string(checkpoint));
-        }, targetPartBytes);
+        }, targetPartBytes, target);
         say("translation stage recovering call targets and code pointers the function table lacks");
         const auto entries = rx::DiscoverEntries(image, functions, pointers, [&](std::string_view checkpoint) {
             WaitWhilePaused(options.paused, cancelled, report);
             say("translation checkpoint: " + std::string(checkpoint));
         });
-        auto recovered = rx::TranslateEntriesToDirectory(image, functions, entries, jumps, translated, targetPartBytes);
+        auto recovered = rx::TranslateEntriesToDirectory(image, functions, entries, jumps, translated, targetPartBytes, target);
         std::string addresses;
         for (std::size_t index = 0; index < entries.size() && index < 8; ++index) addresses += (index ? ", " : "") + std::format("{:#x}", entries[index].address);
         if (entries.size() > 8) addresses += ", …";
@@ -386,6 +389,11 @@ ConvertReport ConvertGame(const std::filesystem::path& game, const std::filesyst
             std::to_string(recovered.instructions) + " instructions, " + std::to_string(recovered.generatedSourceBytes) +
             " generated source bytes in " + std::to_string(recovered.partComplexity.size()) + " separate files; existing translated files are unchanged");
         result.recoveredEntries = entries.size();
+        auto moved = std::move(translation.movedAreaEnds);
+        moved.insert(moved.end(), recovered.movedAreaEnds.begin(), recovered.movedAreaEnds.end());
+        std::string limits;
+        for (const auto address : moved) limits += std::format("{}{:#x}", limits.empty() ? " at " : ", ", address);
+        say(std::format("console address limit {:#x} moved to {:#x} in {} instructions{}", rx::ConsoleApplicationAreaEnd, PhoneApplicationAreaEnd, moved.size(), limits));
         AddCount(translation.instructions, recovered.instructions);
         AddCount(translation.unsupportedInstructions, recovered.unsupportedInstructions);
         AddCount(translation.generatedSourceBytes, recovered.generatedSourceBytes);

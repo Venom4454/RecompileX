@@ -135,8 +135,8 @@ std::string LabelName(std::uint64_t address) {
 class FunctionEmitter {
 public:
     FunctionEmitter(const ElfImage& image, const std::vector<std::uint64_t>& starts, const ImageSymbol& function, TranslationReport& report,
-                    const JumpImports& jumps, std::ostream& output, const TranslationProgress* progress = nullptr)
-        : image_(image), starts_(starts), function_(function), report_(report), jumps_(jumps), out_(output), progress_(progress) {}
+                    const JumpImports& jumps, std::ostream& output, const TranslationTarget& target = {}, const TranslationProgress* progress = nullptr)
+        : image_(image), starts_(starts), function_(function), report_(report), jumps_(jumps), out_(output), target_(target), progress_(progress) {}
 
     std::size_t Labels() const {
         return indirectJump_ ? instructionCount_ : labels_.size();
@@ -420,6 +420,12 @@ private:
     std::string Immediate(const ZydisDecodedOperand& operand, unsigned bits) const {
         const std::uint64_t value = operand.imm.is_signed ? static_cast<std::uint64_t>(operand.imm.value.s) : operand.imm.value.u;
         return std::format("static_cast<{}>({})", Unsigned(bits), Literal(value & Mask(bits)));
+    }
+
+    bool LoadsApplicationAreaEnd(const Decoded& decoded) const {
+        const auto& source = decoded.Op(1);
+        return target_.applicationAreaEnd != ConsoleApplicationAreaEnd && decoded.instruction.operand_width == 64 && IsGpr(decoded.Op(0)) &&
+            source.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && source.imm.value.u == ConsoleApplicationAreaEnd;
     }
 
     static bool IsStack(const ZydisDecodedOperand& operand) {
@@ -976,7 +982,10 @@ private:
         case ZYDIS_MNEMONIC_PREFETCHNTA:
             return;
         case ZYDIS_MNEMONIC_MOV:
-            if (IsGpr(op0) || IsMemory(op0)) Line(Write(op0, width, Read(decoded.Op(1), width)));
+            if (LoadsApplicationAreaEnd(decoded)) {
+                report_.movedAreaEnds.push_back(decoded.address);
+                Line(Write(op0, width, std::format("static_cast<{}>({})", Unsigned(width), Literal(target_.applicationAreaEnd))));
+            } else if (IsGpr(op0) || IsMemory(op0)) Line(Write(op0, width, Read(decoded.Op(1), width)));
             else Unsupported(decoded, "operands");
             return;
         case ZYDIS_MNEMONIC_MOVZX:
@@ -1945,6 +1954,7 @@ private:
     bool indirectJump_ = false;
     std::uint64_t undecodable_ = 0;
     std::ostream& out_;
+    TranslationTarget target_;
     const TranslationProgress* progress_ = nullptr;
 };
 
@@ -2320,7 +2330,7 @@ void AddSourceBytes(std::size_t bytes, std::size_t& total) {
 
 TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions, std::size_t parts,
                                             const JumpImports& jumps, const std::filesystem::path& directory,
-                                            const TranslationProgress& progress, std::size_t targetPartBytes) {
+                                            const TranslationProgress& progress, std::size_t targetPartBytes, const TranslationTarget& target) {
     if (parts == 0) throw std::runtime_error("a split translation needs at least one part");
     const auto starts = FunctionStarts(functions);
     const bool localDeclarations = targetPartBytes && functions.size() >= 4096;
@@ -2338,7 +2348,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
     for (std::size_t index = 0; index < functions.size(); ++index) {
         CountingBuffer buffer;
         std::ostream output(&buffer);
-        FunctionEmitter emitter(image, starts, functions[index], report, jumps, output, &progress);
+        FunctionEmitter emitter(image, starts, functions[index], report, jumps, output, target, &progress);
         const auto before = report.instructions;
         emitter.Emit("", localDeclarations);
         const auto bytes = buffer.Count();
@@ -2429,7 +2439,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
             budget = targetPartBytes ? targetPartBytes : remaining / (parts - part);
             openPart(part, source, currentPath);
         }
-        FunctionEmitter emitter(image, starts, functions[index], emittedReport, jumps, source, &progress);
+        FunctionEmitter emitter(image, starts, functions[index], emittedReport, jumps, source, target, &progress);
         const auto before = emittedReport.instructions;
         emitter.Emit("", localDeclarations);
         auto& complexity = report.partComplexity[PartName(part)];
@@ -2453,7 +2463,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
     }
     if (report.functions != emittedReport.functions || report.instructions != emittedReport.instructions ||
         report.unsupportedInstructions != emittedReport.unsupportedInstructions || report.traps != emittedReport.traps ||
-        report.unsupported != emittedReport.unsupported)
+        report.unsupported != emittedReport.unsupported || report.movedAreaEnds != emittedReport.movedAreaEnds)
         throw std::runtime_error("translation sizing and source emission passes produced different analysis results");
     report.generatedSourceBytes = moduleBytes;
     for (std::size_t index = 0; index < parts; ++index) {
@@ -2464,7 +2474,7 @@ TranslationReport TranslateSplitToDirectory(const ElfImage& image, const std::ve
 
 TranslationReport TranslateEntriesToDirectory(const ElfImage& image, const std::vector<ImageSymbol>& functions,
                                               const std::vector<ImageSymbol>& entries, const JumpImports& jumps,
-                                              const std::filesystem::path& directory, std::size_t targetFileBytes) {
+                                              const std::filesystem::path& directory, std::size_t targetFileBytes, const TranslationTarget& target) {
     TranslationReport report;
     const auto starts = FunctionStarts(functions);
     std::size_t next = 0;
@@ -2479,7 +2489,7 @@ TranslationReport TranslateEntriesToDirectory(const ElfImage& image, const std::
         auto& complexity = report.partComplexity[name];
         while (next < entries.size() && (written.empty() || targetFileBytes == 0 || fileBytes < targetFileBytes)) {
             std::ostringstream definition;
-            FunctionEmitter emitter(image, starts, entries[next], report, jumps, definition);
+            FunctionEmitter emitter(image, starts, entries[next], report, jumps, definition, target);
             const auto before = report.instructions;
             emitter.Emit("", true);
             const auto text = definition.str();
@@ -2507,7 +2517,7 @@ TranslationReport TranslateEntriesToDirectory(const ElfImage& image, const std::
 }
 
 TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol>& functions, const JumpImports& jumps,
-                            const std::vector<ImageSymbol>& entries) {
+                            const std::vector<ImageSymbol>& entries, const TranslationTarget& target) {
     TranslationOutput output;
     const auto starts = FunctionStarts(functions);
     std::ostringstream source;
@@ -2516,7 +2526,7 @@ TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol
     for (const auto& function : functions) source << "static void " << FunctionName(function.address) << "(rx::GuestContext* ctx);\n";
     source << "\n";
     for (const auto& function : functions) {
-        FunctionEmitter emitter(image, starts, function, output.report, jumps, source);
+        FunctionEmitter emitter(image, starts, function, output.report, jumps, source, target);
         emitter.Emit();
         ++output.report.functions;
     }
@@ -2524,7 +2534,7 @@ TranslationOutput Translate(const ElfImage& image, const std::vector<ImageSymbol
     if (!entries.empty()) {
         source << "\n";
         for (const auto& entry : entries) {
-            FunctionEmitter emitter(image, starts, entry, output.report, jumps, source);
+            FunctionEmitter emitter(image, starts, entry, output.report, jumps, source, target);
             emitter.Emit();
             ++output.report.functions;
         }

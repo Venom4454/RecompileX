@@ -191,6 +191,10 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES
         OPTIONS -O2 -fno-tree-vectorize
         CASES rx_arithmetic rx_mixed_widths rx_loop_sum rx_gcd rx_signed_division rx_wide_multiply rx_shifts rx_switch rx_fibonacci rx_calls
             rx_compare rx_bits rx_array_sum:bytes rx_records:bytes rx_string_length:bytes rx_linked_list:pointers rx_struct_copy:bytes rx_carry_chain rx_double_shift rx_strings:bytes rx_struct_copies:bytes rx_cpu_state rx_byte_swaps rx_two_switches)
+    add_library(rx_address_limit_functions SHARED tests/AddressLimit.c)
+    target_compile_options(rx_address_limit_functions PRIVATE -O2 -fcf-protection=none)
+    add_test(NAME rx_address_limit COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/AddressLimit.py"
+        $<TARGET_FILE:rx> $<TARGET_FILE:rx_address_limit_functions>)
     enable_language(ASM)
     rx_differential_test(integer_split Functions.c
         PARTS 3

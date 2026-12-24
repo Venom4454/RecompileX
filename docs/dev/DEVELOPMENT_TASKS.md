@@ -100,16 +100,14 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: second stop, cause found, fix not designed.** The
-  `0x400010` transfer (see [the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent))
-  is fixed and confirmed on the phone. The game now maps memory at
-  `0xec00000000`, in a 64 GiB range up to `0xfc00000000`, and an iPhone's address
-  space ends near `0x7fc7d68000`. Next: one run with the updated
-  `RecompileX-StopReport.dylib`, which lists where such constants are in the
-  game and which host ranges are free. Then decide whether the converter can move
-  them safely, for every title and only for hosts that cannot hold them, and
-  which cached objects that touches. No build, conversion or player update is
-  needed for the run. Preserve the converted library and all conversion caches.
+- **P0 — PRAGMATA startup: second stop, fix host-tested, needs a build.** The game
+  maps a pool 64 GiB below the console's application area end, which an iPhone
+  cannot address. The converter now moves that limit for iPhone conversions; see
+  [the recompiler notes](RECOMPILER.md#address-limit-on-iphone). Next, with the
+  user's approval: one local RxProbe build, a check of its embedded player, and
+  one conversion that must reuse 838 cached objects, as listed in
+  [the iOS notes](IOS.md#next-physical-run). Preserve the converted library and all
+  conversion caches.
 - **Player regression in `c6b2ea39`: reverted, cause unknown.** Find why that
   player closes at launch before changing the settings rows or adding a
   terminate handler again. Do not convert or update with an RxProbe built from

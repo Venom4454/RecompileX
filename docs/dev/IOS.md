@@ -6,35 +6,33 @@ RecompileX is a fork of AnyPS5 that aims to run PS5 games natively on an iPhone.
 2. **A static recompiler** that turns the game's x86-64 code into ARM64 when it is converted, and small bridges where recompiled code calls a library, since the two follow different calling conventions (System V x86-64 and AAPCS64). How it works and where it stands: [RECOMPILER](RECOMPILER.md).
 3. **An iOS app** that holds the recompiled game and the libraries, with the game's data imported on the device.
 
-## Current PRAGMATA status — startup branch explained, fix host-tested
+## Current PRAGMATA status — address limit found, fix host-tested
 
-On December 23, 2026, the user reports that PRAGMATA (PPSA02530) completed
-native ARM64 conversion, linking and packaging on a foldable iPhone Duo with
-an A20 Pro processor, iOS 27.3 and LiveContainer, was added to LiveContainer
-and signed, and reached its entry point. Startup then stopped at a transfer
-with no translation. Graphics, audio, controller input, gameplay and save/load
-are not yet confirmed.
+PRAGMATA (PPSA02530) converts on a foldable iPhone Duo with an A20 Pro processor,
+iOS 27.3 and LiveContainer, and its startup code runs. The first stop, a missing
+function at `0x400010`, is fixed and confirmed on the phone. The second is a memory
+pool at `0xec00000000`, above the end of the iPhone's address space; see
+[the recompiler notes](RECOMPILER.md#address-limit-on-iphone). Graphics, audio,
+controller input, gameplay and save/load are not yet confirmed.
 
-The transfer is the C runtime's call to its static-constructor runner, a real
-function that discovery dropped; see
-[the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent).
-RxProbe now recovers such functions into separate `Entries<NNNN>.cpp` files.
-The fix is in the converter only: the player, `librx_runtime.dylib` and the
-base IPA stay as they are, and `8. Update RecompileX` is not needed for it.
+The fix is in the converter only. The player, `librx_runtime.dylib`, the PRX
+libraries and the installed RecompileX stay as they are.
 
 ### Next physical run
 
 After the user approves and runs an RxProbe build:
 
-1. Keep `Documents/ConvertCache/PPSA02530` and its backup.
-2. Tap **7. Convert Game** with the same game folder and RecompileX IPA.
-3. Before compiling, the log must show `recovered entries:` with `0x400010`
-   among the count, and `cache preflight:` with 838 verified hits. The expected
-   misses are the image assembly and the `Entries` files. If the converter asks
-   to authorize a substantial compilation, decline and send the log.
-4. The new game library replaces the file in LiveContainer's Tweaks folder, so
-   tap the Tweaks tab's signing button again, then open RecompileX from
-   LiveContainer's app list and start PRAGMATA once.
+1. Check that the embedded player is the one that opens on the phone
+   (`36f5f9f9...5d45`) before using the build.
+2. Keep `Documents/ConvertCache/PPSA02530` and its backup.
+3. Tap **7. Convert Game** with the same game folder and RecompileX IPA.
+4. Before compiling, the log must show `console address limit 0xfc00000000 moved
+   to 0x8400000000 in 1 instructions at 0x19260b6`, and `cache preflight:` with 838
+   verified hits and 2 misses: one `Part` file and the image assembly. If the
+   converter asks to authorize a substantial compilation, decline and send the log.
+5. The new game library replaces the file in LiveContainer's Tweaks folder, so
+   tap the Tweaks tab's signing button again, then open the installed RecompileX
+   and start PRAGMATA once with the stop report tweak on.
 
 The log separately contains 16 duplicate SDL Objective-C class warnings
 from `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link

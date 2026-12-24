@@ -14,7 +14,7 @@
 namespace {
 
 int Usage() {
-    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count> [--target-part-bytes <bytes>]) [--function <name>]... [--report]\n";
+    std::cerr << "usage: rx <input.elf> (-o <output.cpp> | --output-dir <directory> --parts <count> [--target-part-bytes <bytes>]) [--application-area-end <address>] [--function <name>]... [--report]\n";
     return 2;
 }
 
@@ -27,6 +27,7 @@ int main(int argc, char** argv) {
         std::string directory;
         std::size_t parts = 0;
         std::size_t targetPartBytes = 0;
+        rx::TranslationTarget target;
         std::vector<std::string> names;
         bool report = false;
         for (int index = 1; index < argc; ++index) {
@@ -36,6 +37,7 @@ int main(int argc, char** argv) {
             else if (argument == "--output-dir" && index + 1 < argc) directory = argv[++index];
             else if (argument == "--parts" && index + 1 < argc) parts = std::stoul(argv[++index]);
             else if (argument == "--target-part-bytes" && index + 1 < argc) targetPartBytes = std::stoull(argv[++index]);
+            else if (argument == "--application-area-end" && index + 1 < argc) target.applicationAreaEnd = std::stoull(argv[++index], nullptr, 0);
             else if (argument == "--report") report = true;
             else if (!argument.empty() && argument[0] != '-' && input.empty()) input = argument;
             else return Usage();
@@ -65,7 +67,7 @@ int main(int argc, char** argv) {
 
         rx::TranslationReport summary;
         if (directory.empty()) {
-            const auto translation = rx::Translate(image, functions, jumps, entries);
+            const auto translation = rx::Translate(image, functions, jumps, entries, target);
             std::ofstream stream(output, std::ios::binary);
             if (!stream) {
                 std::cerr << "rx: cannot write " << output << "\n";
@@ -75,8 +77,8 @@ int main(int argc, char** argv) {
             summary = translation.report;
         } else {
             summary = rx::TranslateSplitToDirectory(image, functions, parts, jumps, directory,
-                [](std::string_view checkpoint) { std::cerr << "rx: " << checkpoint << '\n'; }, targetPartBytes);
-            const auto recovered = rx::TranslateEntriesToDirectory(image, functions, entries, jumps, directory, targetPartBytes);
+                [](std::string_view checkpoint) { std::cerr << "rx: " << checkpoint << '\n'; }, targetPartBytes, target);
+            const auto recovered = rx::TranslateEntriesToDirectory(image, functions, entries, jumps, directory, targetPartBytes, target);
             summary.functions += recovered.functions;
             summary.instructions += recovered.instructions;
             summary.unsupportedInstructions += recovered.unsupportedInstructions;
@@ -84,12 +86,15 @@ int main(int argc, char** argv) {
             summary.generatedSourceBytes += recovered.generatedSourceBytes;
             summary.largestFunctionSourceBytes = std::max(summary.largestFunctionSourceBytes, recovered.largestFunctionSourceBytes);
             summary.largestCompilationUnitBytes = std::max(summary.largestCompilationUnitBytes, recovered.largestCompilationUnitBytes);
+            summary.movedAreaEnds.insert(summary.movedAreaEnds.end(), recovered.movedAreaEnds.begin(), recovered.movedAreaEnds.end());
             for (const auto& [mnemonic, count] : recovered.unsupported) summary.unsupported[mnemonic] += count;
         }
         std::cout << "rx: " << summary.functions << " functions, " << summary.instructions << " instructions, " << summary.unsupportedInstructions
                   << " without a translation, " << summary.traps << " traps, " << summary.generatedSourceBytes << " generated source bytes, "
                   << summary.largestFunctionSourceBytes << " largest function bytes, " << summary.largestCompilationUnitBytes << " largest compilation unit bytes\n";
         std::cout << "rx: " << entries.size() << " entries recovered beside the function table\n";
+        for (const auto address : summary.movedAreaEnds)
+            std::cout << "rx: application area end moved to 0x" << std::hex << target.applicationAreaEnd << " at 0x" << address << std::dec << "\n";
         if (report) {
             std::vector<std::pair<std::string, std::size_t>> missing(summary.unsupported.begin(), summary.unsupported.end());
             std::sort(missing.begin(), missing.end(), [](const auto& left, const auto& right) { return left.second > right.second; });

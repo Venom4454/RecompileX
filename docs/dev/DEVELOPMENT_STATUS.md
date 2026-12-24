@@ -110,8 +110,24 @@ constant distance that keeps their order and differences, when the target host
 cannot hold them. That is only safe if the addresses come from few, recognizable
 constants. The tweak now lists the page-aligned constants from `0x8000000000` to
 `0x10000000000` in the game's code and data, by value and offset, and the free
-and used host ranges of 1 GiB or more. It prints no other game content. This
-version passes its host test and has not run on a phone.
+and used host ranges of 1 GiB or more. It prints no other game content.
+
+**The address limit (December 24, 2026, second user log).** The code scan covered
+the whole image and dropped no value. `0xfc00000000` occurs once in PRAGMATA's
+code, as a 64-bit `mov` immediate at `0x19260b6`, inside the failing call chain
+(return address `0x1926112`). `0xec00000000` does not occur in code, so the game
+most likely computes it as the limit minus 64 GiB; the data scan filled its table
+with unrelated values and cannot exclude another source. Other high constants are
+hashes and masks, so moving every page-aligned constant would be wrong.
+
+The converter now gives iPhone conversions their own application area end; see
+[the recompiler notes](RECOMPILER.md#address-limit-on-iphone). Host results:
+`rx_address_limit` and all 27 recompiler tests pass, and so do the probe host
+tests. A Dreaming Sarah copy with the constant patched in was converted with a
+cache filled by the previous converter: 24 of 26 units came from the cache, the
+one part with the constant and `Image.s` were built, and the library differs from
+the previous one in its UUID and one instruction. No Apple build, phone run or
+PRAGMATA conversion has been made with this change.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
