@@ -2,6 +2,46 @@
 
 `rx` turns x86-64 machine code into C++ that any C++ compiler can build for ARM64. The same C++ translator is used by the desktop/Linux reference and, through `tools/ios/convert/Convert.*`, inside RxProbe on iPhone; nothing is JIT-compiled while a game runs. The code is in `core/recompiler`.
 
+## Current PRAGMATA startup blocker
+
+The December 23 physical report reached the guest entry point, then failed at
+source `0x70851307fd` (module offset `0x580c7fd`) with target
+`0x707fd24010`. Its two messages come from one `rx::UnknownTarget` call:
+`FunctionEmitter::EmitTransfer`/indirect-dispatch emission in
+`Translator.cpp` reaches the inline `rx::Dispatch` in `Runtime.hpp`; that
+tries the generated `rx_lookup` function table, then `HostLookup` in
+`Bridge.cpp`, and terminates if neither returns a target. The generated table
+uses exact translated function starts. It does not claim coverage of all
+possible code addresses or inter-function indirect targets.
+
+The old runtime diagnostic used `dladdr` to report nearest symbol
+`rx_guest_image` as “host code.” `GuestImage.cpp` places `rx_guest_image` in
+the guest-image data section, and `dladdr` does not determine whether an
+address is executable. The diagnostic is now explicitly an image/symbol
+association, with image offset, symbol offset and target delta, and omits the
+full loaded path. It does not change dispatch semantics or ABI. Its
+data-symbol dispatch regression passes on the available Linux host.
+
+The source establishes that both lookups missed; it does not establish why.
+Possible causes still include a guest function that discovery did not emit, a
+transfer target that is not a translated function entry, an unexpected
+guest-pointer representation, or relocation/address mapping. The supplied
+trace lacks the guest ELF, target segment permissions, target function
+discovery record and relocation context needed to choose among these. No
+title-specific bypass is justified. Guest callbacks passed through
+`GuestCallable` are a separate path and remain documented under guest
+function-pointer limitations; the current trace alone does not identify that
+path.
+
+The iOS build shares `rx_runtime` as `librx_runtime.dylib`, packaged separately
+from `Game.dylib`. The diagnostic-only change is therefore player-runtime
+compatible with the existing game library and does not change compiler inputs
+or cache identity. It can improve the next physical report, but it is not a
+fix. If a correction later changes generated `rx_lookup`, dispatcher logic or
+translation, it may require rebuilding Game.dylib; preserve all validated
+cache objects until that change's source and compiler identities establish
+which entries can be reused.
+
 ## Large executable translation and current limits
 
 The user reports a PRAGMATA `eboot.bin` of about 220 MB. An earlier physical

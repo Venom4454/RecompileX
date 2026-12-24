@@ -38,11 +38,28 @@ void UnknownTarget(GuestContext* context, std::uint64_t address, std::uint64_t t
 #if !defined(_WIN32)
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(target), &info) != 0 && info.dli_fname != nullptr) {
-        std::fprintf(stderr, "rx: the target is host code in %s at offset 0x%" PRIx64 ", symbol %s, with no bridge\n", info.dli_fname,
-            target - reinterpret_cast<std::uint64_t>(info.dli_fbase), info.dli_sname != nullptr ? info.dli_sname : "(none)");
+        const auto imageBase = reinterpret_cast<std::uint64_t>(info.dli_fbase);
+        const char* imageName = info.dli_fname;
+        for (const char* character = info.dli_fname; *character != '\0'; ++character)
+            if (*character == '/') imageName = character + 1;
+        if (info.dli_saddr != nullptr) {
+            const auto symbolAddress = reinterpret_cast<std::uint64_t>(info.dli_saddr);
+            const char* direction = target >= symbolAddress ? "+" : "-";
+            const auto distance = target >= symbolAddress ? target - symbolAddress : symbolAddress - target;
+            std::fprintf(stderr,
+                "rx: unresolved transfer target resolves in loaded image %s at image offset 0x%" PRIx64
+                ", nearest symbol %s at image offset 0x%" PRIx64 " (target delta %s0x%" PRIx64
+                "); image resolution does not establish executable code or a registered bridge\n",
+                imageName, target - imageBase, info.dli_sname != nullptr ? info.dli_sname : "(none)", symbolAddress - imageBase, direction, distance);
+        } else {
+            std::fprintf(stderr,
+                "rx: unresolved transfer target resolves in loaded image %s at image offset 0x%" PRIx64
+                ", with no nearest dynamic symbol; image resolution does not establish executable code or a registered bridge\n",
+                imageName, target - imageBase);
+        }
     }
 #endif
-    Stop(context, "branch to code with no translation", address, target);
+    Stop(context, "control transfer target has no translated entry or bridge", address, target);
 }
 
 }

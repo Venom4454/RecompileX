@@ -12,16 +12,59 @@ native game library, initialized the guest memory arena and reached the game
 entry point. Startup then stopped at an unresolved translated branch. This is
 not gameplay acceptance.
 
-The reported log ends with host code at offset `0x38070010`, symbol
-`rx_guest_image`, without a bridge, followed by a branch to untranslated guest
-code at `0x70851307fd` (module offset `0x580c7fd`, value `0x707fd24010`). The
-reported guest stack/register values are retained in the user's local log,
-not copied here. The player log also contains 16 duplicate SDL Objective-C
-class warnings involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`. Their
-relationship to the unresolved branch is unknown. Release 4 preparation must
-not change compiler or runtime code.
+The reported diagnostic pair is one failed transfer, not two separate faults.
+Generated dispatch in `core/recompiler/include/rx/Runtime.hpp` tries the exact
+translated-function lookup, then `rx::HostLookup`; on a miss,
+`RuntimeSupport.cpp::UnknownTarget` prints a `dladdr` detail and calls
+`Stop`. The earlier diagnostic called the nearest loaded-image symbol
+`rx_guest_image` “host code,” but `core/recompiler/src/GuestImage.cpp` puts
+that symbol in the guest-image data section. A nearest symbol does not prove
+that the target is executable or explain why lookup failed. The branch source
+was `0x70851307fd` (module offset `0x580c7fd`) and the reported target was
+`0x707fd24010`; the reported guest stack/register values remain in the user's
+local log and are not copied here.
 
-The current task is documentation and release preparation only. The
+Source review confirms that generated `rx_lookup` is an exact translated
+function-entry table (`Translator.cpp::WriteLookupSource`). `rx::Dispatch`
+and `rx::HostLookup` both missed the target. The underlying cause remains
+unknown: the value could be an undiscovered guest function, an unsupported
+inter-function target, an unexpected guest-pointer representation or a
+relocation/mapping error. No game executable or conversion report is available
+here to map the target to a function or segment. The two reported lines alone
+do not establish which case occurred.
+
+`RuntimeSupport.cpp::UnknownTarget` now reports the loaded-image basename,
+image offset, nearest symbol offset and signed target-to-symbol delta without
+claiming the symbol is code or exposing a full sandbox path. It retains the
+same fail-fast behavior and runtime ABI. A host regression exercises
+`rx::Dispatch` with an exported data symbol to ensure the diagnostic does not
+misclassify data as host code. This diagnostic-only runtime change does not
+fix the unresolved target. The generated `rx_lookup` and inline dispatch are
+part of `Game.dylib`; changing translation or dispatch semantics could require
+new game code. The `rx_runtime` shared library is packaged separately as
+`librx_runtime.dylib`, so this diagnostic can be delivered with a player-only
+runtime update while retaining the existing Game.dylib, but that update would
+only provide better evidence.
+
+The player log also contains 16 duplicate SDL Objective-C class warnings
+involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`. Both CMake targets
+link `SDL2-static`, which is consistent with duplicate SDL Objective-C class
+definitions in the two PRXs. The class names and runtime image definitions
+were not available for confirmation. This does not establish a relationship
+to the branch, and no SDL change is made. Preview 4 release
+preparation and website deployment are suspended while the startup blocker is
+the P0.
+
+For the diagnostic correction, GCC compiled `RuntimeSupport.cpp`, `Bridge.cpp`,
+`Cpu.cpp` and the dispatch regression with `-Wall -Wconversion
+-Wsign-conversion -Werror`; the subprocess regression passed. The same
+regression passed an AddressSanitizer/UndefinedBehaviorSanitizer build. Full
+CMake/CTest was unavailable because this workspace has no CMake executable;
+the CMake test registration was not exercised. No Apple SDK build or physical
+retest was performed. No Game.dylib, player build, conversion cache, compiler
+configuration or release artifact was changed.
+
+The existing Preview 4 task is suspended. The
 authenticated GitHub API shows the user-created prerelease draft at the
 requested title/tag, targeting `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39`.
 Its body is empty and its only asset is `RxProbe-CURRENT-unsigned.ipa`,
@@ -1737,9 +1780,9 @@ replace only libc, and package the new unsigned IPA separately:
 
 ```bash
 cd "$HOME/RecompileX"
-CONVERTED=/mnt/c/Games/converted
+CONVERTED="${CONVERTED_DIR:?set CONVERTED_DIR to the local converted-games directory}"
 IPA="$CONVERTED/PPSA02929-agc-vulkan-e7c4084fd565.ipa"
-ARTIFACT=/mnt/c/Games/RecompileX_1_artifacts_lib.zip
+ARTIFACT="${ARTIFACT_ZIP:?set ARTIFACT_ZIP to the local artifact archive}"
 MANIFEST="$CONVERTED/RecompileX_1-libc-manifest.json"
 PRX="$CONVERTED/RecompileX_1-libc.prx"
 BASE_COMMIT=abb1ee929055b745966af8a4d634b5a0ea01b092
@@ -1823,7 +1866,7 @@ and recovered the actual fifth IPA's AGC metadata to the verified 7,289-export
 list. The libc replacement initially stopped at four additional locale bridge
 exports; the narrowly reviewed compatibility rule for exactly those four is
 implemented and covered by regression tests. The Cloud workspace does not
-mount `/mnt/c/Games`, so the actual replacement execution remains a WSL task.
+mount the user's converted-games directory, so the actual replacement execution remains a WSL task.
 The later physical gameplay report confirms interactive scenes, but does not
 identify the exact libc artifact revision used. Do not infer artifact
 provenance beyond the user's report.
@@ -1834,7 +1877,7 @@ reuse the previously verified baseline, manifest and extracted libc PRX:
 ```bash
 cd "$HOME/RecompileX"
 git pull --ff-only origin main
-CONVERTED=/mnt/c/Games/converted
+CONVERTED="${CONVERTED_DIR:?set CONVERTED_DIR to the local converted-games directory}"
 IPA="$CONVERTED/PPSA02929-agc-vulkan-e7c4084fd565.ipa"
 MANIFEST="$CONVERTED/RecompileX_1-libc-manifest.json"
 PRX="$CONVERTED/RecompileX_1-libc.prx"
@@ -1857,14 +1900,14 @@ bash tools/ios/package-unsigned-ipa.sh "$OUTPUT"
 
 The user supplied the WSL paths and the original IPA's full-library source
 revision `abb1ee929055b745966af8a4d634b5a0ea01b092`. That commit exists in the
-repository history. This workspace does not mount `/mnt/c/Games/converted`, so
+repository history. This workspace does not mount the user's converted-games directory, so
 the following commands are recorded for the user's WSL checkout. They preserve
 the original IPA and verify the PRX against the fourth artifact's own
 manifest; they do not use a hash from an earlier build.
 
 ```bash
 cd "$HOME/RecompileX"
-CONVERTED=/mnt/c/Games/converted
+CONVERTED="${CONVERTED_DIR:?set CONVERTED_DIR to the local converted-games directory}"
 IPA="$CONVERTED/PPSA02929.ipa"
 ARTIFACT="$CONVERTED/RecompileX_4_artifacts.zip"
 MANIFEST="$CONVERTED/agc-relocation-1665abf6010f.json"
@@ -2365,8 +2408,7 @@ still exits 1 with the same ten findings against upstream.
 
 ## Pending user decisions and authorizations
 
-- The existing unsigned Dreaming Sarah IPA remains at the user's WSL path
-  `/mnt/c/Games/converted/PPSA02929.ipa`, with full-library source revision
+- The existing unsigned Dreaming Sarah IPA remains in the user's local converted-games directory, with full-library source revision
   `abb1ee929055b745966af8a4d634b5a0ea01b092`. It is not mounted in this
   workspace; run the documented WSL comparison and replacement there. Physical
   iPhone retest remains user performed; keep game data and raw diagnostics local.

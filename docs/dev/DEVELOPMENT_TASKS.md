@@ -98,21 +98,34 @@ authorized elevated read-only fetch, requesting tool approval when prompted:
 fast-forward only if local work is an ancestor of fetched `origin/main`. Never
 reset or discard unique commits or edits to recover repository access.
 
-## Current tasks — Preview 4 and PRAGMATA runtime
+## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
 - **P0 — PRAGMATA startup investigation.** The user reports native ARM64
   conversion, linking, packaging, automatic LiveContainer installation,
   signing, library recognition, native library loading, guest-memory setup and
   guest entry-point execution on December 23, 2026. Startup then stopped at an
   unresolved branch into guest code. Graphics, audio, controller input and
-  gameplay remain unverified. The next runtime task is to trace the unresolved
-  guest branch and its expected translator/bridge coverage. Separately audit
-  the 16 duplicate SDL Objective-C class warnings involving the AGC and
-  AudioOut PRXs; do not assume they caused the stop. Preserve the tested
+  gameplay remain unverified. Source review confirms the two reported lines
+  are emitted by one `UnknownTarget` call after both the exact generated
+  function lookup and host bridge lookup miss. The nearest `rx_guest_image`
+  symbol is in the generated guest-image data section; `dladdr` does not
+  establish that the target is host code. The remaining cause could be an
+  undiscovered function, unsupported target form, pointer representation or
+  relocation/mapping issue. No title data is available to decide among these.
+  A diagnostic-only `UnknownTarget` change now records loaded-image basename,
+  image/symbol offsets and target delta without revealing the full sandbox
+  path. Its host regression passes and it preserves runtime ABI, compiler
+  arguments and cache keys. It is not a runtime fix. The change can be
+  delivered in `librx_runtime.dylib` while retaining the current Game.dylib,
+  but a player-only update would only improve evidence. The next physical test
+  should preserve the existing library/cache, launch with that diagnostic
+  runtime, and capture the updated failure report; no build was initiated.
+  Separately audit the 16 duplicate SDL Objective-C class warnings: both PRX
+  CMake targets link `SDL2-static`, consistent with duplicate SDL Objective-C
+  definitions. Exact class names/runtime definitions are unavailable and no
+  causal relationship to the branch is established. Preserve the tested
   revision `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` and all conversion caches.
-  This runtime work is outside the current documentation-only Release 4
-  change.
-- **P0 — Preview 4 release readiness.** Keep the approachable style of the
+- **Deferred — Preview 4 release readiness.** Keep the approachable style of the
   December 17, 18 and 19 prereleases. The draft in
   [`docs/releases/recompilex-preview-2026-12-23.md`](../releases/recompilex-preview-2026-12-23.md)
   separates the long first compile, cached recovery stages and final
@@ -129,14 +142,15 @@ reset or discard unique commits or edits to recover repository access.
   before final approval. The public December 19 player remains a candidate
   until compared with this converter's embedded `PlayerUpdate.zip`. Never
   substitute an untested artifact. Do not publish.
-- **Website and guides.** Preserve existing branding, screenshots, converter,
+- **Suspended — Website and guides.** Preserve existing branding, screenshots, converter,
   progress/history and input-mapper routes. Feature PRAGMATA's confirmed
   conversion/package/installation/library/entry milestones without suggesting
   gameplay. Keep Dreaming Sarah and Mortal Kombat compatibility claims
   separate, update the iPhone guide for cache preflight, cooperative pause and
   resume, package retry and automatic installation, and preserve the PC guide.
   The GitHub About field still has its previous description; the release notes
-  draft is not yet in the remote release body.
+  draft is not yet in the remote release body. Do not deploy or resume release
+  preparation until the user reprioritizes it.
   The new website content is source-only until a manually authorized Pages
   deployment; do not dispatch one here. The exact repository description is
   supplied in README and must be applied in GitHub About settings if the
@@ -405,7 +419,7 @@ reset or discard unique commits or edits to recover repository access.
   and save/load coverage remain open. Holding the iPhone in landscape before
   launch remains the validated fullscreen workaround.
 - **WSL local IPA replacement.** The user's WSL checkout is `$HOME/RecompileX`;
-  the original unsigned IPA is `/mnt/c/Games/converted/PPSA02929.ipa`. Preserve
+  the original unsigned IPA is in the local converted-games directory. Preserve
   that IPA and write the replacement to a separate filename. Its supplied
   full-library source revision is
   `abb1ee929055b745966af8a4d634b5a0ea01b092`. Extract the selected targeted
