@@ -78,11 +78,22 @@ arena or reaches past its end. Two readings fit: a hard-coded address that an
 iPhone cannot provide, or a map over the guest's own stack, which lies outside
 the arena on Apple. They need different fixes, so none was made.
 
-The player now reports the guest's registers and callers when an error ends the
-game, and has a *Detailed memory log* setting. Both are player-only changes:
-`PlayerUpdate.zip` carries them, and no library, game library or cached object
-changes. The host test `rx_guest_stop` and a syntax check of the player against
-stub headers pass; an Apple build and the phone are not tested.
+**Player regression and revert.** `c6b2ea39` added a stop report and a memory log
+setting to the player. The user's build of it (RxProbe IPA of that revision,
+player `1f257e6f...55ff`) closes when opened in LiveContainer, with two different
+base IPAs and without a crash log or `player.log`. The IPA with the previous
+player (`36f5f9f9...5d45`) opens. The cause is not known. A comparison of both
+executables found no difference in load commands, segment layout or
+dependencies, valid fixups, selectors and strings, and no changed launch code
+apart from the second settings row, whose machine code matches its source. The
+update step replaces only the player and its marker. The change is reverted; an
+RxProbe built from `c6b2ea39` must not be used for **7. Convert Game** or
+**8. Update RecompileX**, because both install that player.
+
+The report is now a separate tweak, `tools/ios/stop-report`, that works with the
+player already on the phone. Its host test reproduces the stop with stand-in
+runtime functions. The iOS library is built in the workspace with clang and lld
+18 and has not run on a phone.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link

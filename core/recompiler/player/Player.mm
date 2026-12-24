@@ -3,7 +3,6 @@
 #import <objc/runtime.h>
 
 #include "DisplayMode.hpp"
-#include "GuestStop.hpp"
 #include "LiveContainerTweaks.hpp"
 #include "TaskMemoryMetrics.hpp"
 
@@ -27,8 +26,6 @@ using GuestEntry = void (*)(void*);
 using StartGuest = void (*)(void (*)(void*, void*), void*);
 using EnterGuestMainStack = void (*)(void*, GuestEntry);
 using SyncWrittenPaths = void (*)();
-using CurrentGuestContext = const std::uint64_t* (*)();
-using GuestModuleBase = std::uint64_t (*)(std::uint64_t);
 
 int processArgumentCount = 0;
 char** processArguments = nullptr;
@@ -38,7 +35,6 @@ EnterGuestMainStack enterGuestMainStack = nullptr;
 std::atomic<std::uint64_t> presentedFrames{0};
 
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
-NSString* const MemoryLogKey = @"RXMemoryLog";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
@@ -103,42 +99,11 @@ void BuildGuestArguments() {
     guestArguments.push_back(0);
 }
 
-bool ReadGuestWord(std::uint64_t address, std::uint64_t& value) {
-    vm_size_t copied = 0;
-    return vm_read_overwrite(mach_task_self(), static_cast<vm_address_t>(address), sizeof(value), reinterpret_cast<vm_address_t>(&value), &copied) == KERN_SUCCESS &&
-        copied == sizeof(value);
-}
-
-void ReportGuestStop() {
-    const auto context = reinterpret_cast<CurrentGuestContext>(dlsym(RTLD_DEFAULT, "_ZN2rx14CurrentContextEv"));
-    const auto moduleBase = reinterpret_cast<GuestModuleBase>(dlsym(RTLD_DEFAULT, "_ZN2rx12ModuleBaseOfEy"));
-    if (context == nullptr || moduleBase == nullptr) return;
-    const auto text = rx::player::DescribeGuestStop(context(), ReadGuestWord, moduleBase);
-    if (!text.empty()) std::fprintf(stderr, "player: %s\n", text.c_str());
-}
-
-[[noreturn]] void StopOnUnhandledException() {
-    static std::atomic_flag reported;
-    if (!reported.test_and_set()) {
-        try {
-            if (std::current_exception()) std::rethrow_exception(std::current_exception());
-            std::fprintf(stderr, "player: the game stopped without an error to report\n");
-        } catch (const std::exception& error) {
-            std::fprintf(stderr, "player: the game stopped on an unhandled error: %s\n", error.what());
-        } catch (...) {
-            std::fprintf(stderr, "player: the game stopped on an unhandled error of an unknown type\n");
-        }
-        ReportGuestStop();
-    }
-    std::abort();
-}
-
 void RunGuest(void* block, void*) {
     try {
         enterGuestMainStack(block, guestEntry);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "player: the game stopped: %s\n", error.what());
-        ReportGuestStop();
     }
     std::abort();
 }
@@ -662,7 +627,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 2;
+    if (section != 0) return 1;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -672,20 +637,19 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. The detailed memory log is for bug reports: it adds every memory mapping a game makes to player.log and can slow games down, so leave it off otherwise.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        const BOOL memoryLog = indexPath.row == 1;
-        content.text = memoryLog ? @"Detailed memory log" : @"Show diagnostics in games";
+        content.text = @"Show diagnostics in games";
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
-        toggle.on = memoryLog ? [NSUserDefaults.standardUserDefaults boolForKey:MemoryLogKey] : [RxDiagnostics enabled];
+        toggle.on = [RxDiagnostics enabled];
         toggle.onTintColor = AccentColor();
-        [toggle addTarget:self action:memoryLog ? @selector(toggleMemoryLog:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
+        [toggle addTarget:self action:@selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.backgroundColor = PanelColor();
@@ -784,10 +748,6 @@ BOOL AttachWindow(UIWindow* window) {
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:[game displayTitle] message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)toggleMemoryLog:(UISwitch*)toggle {
-    [NSUserDefaults.standardUserDefaults setBool:toggle.on forKey:MemoryLogKey];
 }
 
 - (void)toggleDiagnostics:(UISwitch*)toggle {
@@ -1101,10 +1061,6 @@ BOOL AttachWindow(UIWindow* window) {
     NSString* vulkan = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     setenv("ANYPS5_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
     setenv("SDL_VULKAN_LIBRARY", vulkan.fileSystemRepresentation, 1);
-    if ([NSUserDefaults.standardUserDefaults boolForKey:MemoryLogKey]) {
-        setenv("APS5_TRACE_MEMORY", "1", 1);
-        Report(@"detailed memory log is on");
-    }
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
         return;
@@ -1133,7 +1089,6 @@ BOOL AttachWindow(UIWindow* window) {
     [self watchWindows];
     if ([RxDiagnostics enabled]) [self.diagnostics showInScene:self.window.windowScene];
     std::fprintf(stderr, "player: starting the game at %#llx\n", static_cast<unsigned long long>(*base + *entry));
-    std::set_terminate(StopOnUnhandledException);
     start(RunGuest, guestArguments.data());
 }
 

@@ -1601,12 +1601,11 @@ On Linux, linking Dreaming Sarah's objects against the real base with the update
 
 ### When the player opens
 
-1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`, and *Detailed memory log* (`RXMemoryLog`, off by default), which sets `APS5_TRACE_MEMORY` before the game loads so that libkernel logs each mapping, reservation and unmapping it completes.
+1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`.
 2. It finds each game's data in `Documents`: a top-level folder or a folder one level down whose `sce_sys/param.json` has the title ID, or `Documents/RecompileX/<title ID>/app0`. `Documents/app0` wins for its title, so existing installs keep working.
 3. Choosing a game sets the game root: `Documents` when the data is `Documents/app0` (so Dreaming Sarah keeps the saves it already has under `Documents/_sd`), otherwise `Documents/RecompileX/<title ID>`, where `app0` is a relative link to the data folder. Each game therefore has its own `_sd`, `run/data` and `run/download0`.
 4. It writes everything the game and the libraries print to `Documents/player.log` (the previous run's log moves to `player-previous.log`), points `ANYPS5_VULKAN_LIBRARY` and `SDL_VULKAN_LIBRARY` at the bundled MoltenVK, makes the game root the working folder, so `/app0` is `<root>/app0`, and loads the game's library.
 5. It starts the guest with `Aps5StartGuest_nid_no_patch`, which runs the game on its own thread while the main thread serves the run loop that UIKit and SDL need. The game thread enters the guest's entry point through `EnterGuestMainStack_nid_no_patch`, which on Apple with `APS5_RX_GUEST` gives the guest an 8 MiB stack.
-6. When an error ends the game, on its main thread or as an unhandled exception on another one, it adds the guest registers of that thread to `player.log`: the return address, the first arguments, the value at `rdi`, and the frame chain, as offsets into the game's module. It reads them through the exported `rx::CurrentContext` and `rx::ModuleBaseOf` and copies memory with `vm_read_overwrite`, so an unreadable address is left out. The registers hold the values from the last call into a library, which is the failing call when a library raised the error. `rx_guest_stop` tests the text on the host.
 
 A **three-finger tap** on the game opens the in-game menu: *Display*, *Show/Hide diagnostics*, *Quit to library* and *Resume*.
 
@@ -1627,6 +1626,12 @@ Conversions keep their compiled files. RxProbe passes `Documents/ConvertCache` a
 RxProbe's **8. Update RecompileX** calls `UpdatePlayer`, which packages a chosen RecompileX IPA with no game library and only `PlayerUpdate.zip`'s executable and marker replaced, so a player change reaches an installed library without converting a game.
 
 Swiping a game in the library removes it. A game added as a file, or a packaged game inside LiveContainer, is deleted with its metadata; where the bundle is read-only, the game is hidden under `RXHiddenGames` by library name, size and modification time, so a newer conversion shows again. Removing its files too deletes its data folder and `Documents/RecompileX/<title ID>`.
+
+### Finding out why a game stopped
+
+`tools/ios/stop-report` is a small LiveContainer tweak for bug reports. When it loads, it sets `APS5_TRACE_MEMORY`, so libkernel logs each mapping it completes, and handles `SIGABRT`. When an error ends a game, the player prints the error and aborts; the tweak then adds the guest registers of that thread to `player.log`, the four words at `rdi`, and the code addresses on the guest stack and in the frame chain, as offsets into the game's module. It finds the registers through the exported `rx::CurrentContext`, so the values are those of the last call into a library, and it reads memory with `vm_read_overwrite`. Afterwards it passes the signal on, and the app ends as before.
+
+`tools/ios/stop-report/build.sh <folder>` builds `RecompileX-StopReport.dylib` on Linux with clang and lld 18, without an iOS SDK, like the game libraries of `convert_game.py`. `tools/ios/stop-report/test.sh` checks the report on the host. To use it, import the library in LiveContainer's Tweaks tab, tap the signing button and start the game. Switch it off afterwards: it loads into every app, and the memory log slows games down.
 
 ### Converting a game on a PC
 
