@@ -100,14 +100,13 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: fourth stop, fixed mapping at `0x2000000000`.** Needs one
-  run with version 7 of `RecompileX-StopReport.dylib`, which logs where the address
-  comes from and the memory around it. Then move the area into the phone's arena, as
-  the [address limit](RECOMPILER.md) does, without changing the cache key. The pool
-  behind it is `0x2bcc00000` bytes, more than the memory iOS allowed (about 7.9 GB).
-- **Record the library build used for `libSceJson2`.** The delivered library was built
-  on Linux with clang and lld 18.1.3 and open Darwin headers, from scripts that are not
-  in the repository yet.
+- **P0 — PRAGMATA startup: fourth stop, waiting for the user's decision.** The game
+  hard-codes 133 GiB of graphics addresses, and the phone has 63 GiB in all. The
+  [status entry](DEVELOPMENT_STATUS.md) lists the areas. Either allow a memory plan
+  for this title in the converter, or pause PRAGMATA. A plan must not change the cache
+  key. Later hurdles: the game's pool is `0x2bcc00000` bytes against about 7.9 GB that
+  iOS allowed, and the phone's Vulkan driver has no mesh shaders, which the AGC driver
+  needs for some geometry programs.
 - **Convert the remaining stored guest functions.** `libSceNpCommon` and
   `libSceAvPlayer` have the same fault, listed in
   [the debt fragment](debt/changes/fix-json2-stored-callbacks.md).

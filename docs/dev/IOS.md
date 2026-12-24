@@ -1291,6 +1291,26 @@ cmake --build build-ios --target libs -- -k 0
 
 The **iOS libraries** workflow (`.github/workflows/ios-libs.yml`) does the same on GitHub. It only runs when started from the Actions tab. With *keep going* on, it builds everything it can and the run summary lists every library that failed and why, grouped by kind.
 
+### One library without a Mac
+
+`tools/ios/build_library_cross.py` builds a single game library on Linux, without an
+Apple SDK. It takes the exports, the imports and the version numbers from the
+libraries of an existing player IPA, and stops when the result differs from the
+library it replaces in architecture, platform, install name, dependencies or exports.
+
+```
+git clone --filter=blob:none https://github.com/ziglang/zig ../zig
+git -C ../zig checkout 18ce961fca33704095d3d09ddbc34703164812d0
+git clone --filter=blob:none --branch llvmorg-18.1.3 https://github.com/llvm/llvm-project ../llvm
+tools/ios/build_library_cross.py --library libSceJson2 --source Export.cpp --source InventoryExports.cpp \
+  --player RxPlayer-unsigned.ipa --zig ../zig --llvm ../llvm --out built
+```
+
+It needs clang, lld and the LLVM tools in version 18.1.3. For `libSceJson2` it gives
+the same machine code as the library that was tested on the phone. It suits a library
+whose sources use only the C and C++ standard libraries and the game libraries
+`libkernel` and `libc`; one that uses Apple frameworks still needs the Mac build.
+
 ### Selecting a macOS runner
 
 Both the **iOS libraries** and **RxProbe unsigned IPA** manual workflows offer these standard GitHub-hosted runners:

@@ -168,15 +168,36 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Fourth stop explained, decision open (December 24, 2026, user log).** Version 7
+of the tweak shows that PRAGMATA chooses its graphics addresses itself, from
+constants in its code. One function registers four areas:
+
+| Area | Address | Size |
+| --- | --- | --- |
+| 0 | `0x2000000000` | `0x1c00000000` (112 GiB) |
+| 1 | `0x1d00000000` | `0x2ffff0000` (12 GiB less 64 KiB) |
+| 2 | `0x1b00000000` | `0x200000000` (8 GiB) |
+| 3 | `0x1ac0000000` | `0x40000000` (1 GiB) |
+
+It maps blocks of 64 KiB or 4 MiB into them with `sceKernelBatchMap`. All 133 GiB
+lie in the range iOS keeps unmappable. The space above `0x7000000000` ends at
+`0x7fc7d68000`, 63 GiB in total, and also holds the game library, the host and the
+rest of the guest's memory. Moving the areas is therefore not enough: they have to
+shrink too. Replacing the constants by value is unsafe, because the same values are
+used as bit flags: `0x2000000000` appears 72 times in the code. No general method
+that fits has been found. The remaining method is a memory plan for this title, a
+list of instruction addresses with replacement constants, which the rule against
+title-specific changes excludes. The user decides. Nothing has been changed for it.
+
 **Third stop fixed on the phone, fourth stop open (December 24, 2026, user log).** With
 the `libSceJson2` fix PRAGMATA passes `Initializer::initialize`, starts its threads,
 opens its window and creates the Vulkan device and a 2034x1398 swapchain. It then
 allocates `0x2bcc00000` bytes of direct memory and calls `sceKernelBatchMap` for
 `0x10000` bytes at the fixed address `0x2000000000`, called from `0x5cba5a`. iOS keeps
 `0x1000000000` to `0x7000000000` unmappable, so the call stops the game. No reservation
-in the log returned that address, so the game chose it itself. Its source and the size
-of the area behind it are not known yet. Version 7 of the tweak logs both, and leaves
-the signature check, which had answered its question, to a separate thorough build.
+in the log returned that address, so the game chose it itself. Version 7 of the tweak
+logs where the address comes from, and leaves the signature check, which had answered
+its question, to a separate thorough build.
 
 **Third stop found and fixed, host-tested (December 24, 2026).** In the version 6
 run all 290,527 signed pages of the game library match and every code page loads, so
