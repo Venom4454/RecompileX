@@ -93,7 +93,25 @@ RxProbe built from `c6b2ea39` must not be used for **7. Convert Game** or
 The report is now a separate tweak, `tools/ios/stop-report`, that works with the
 player already on the phone. Its host test reproduces the stop with stand-in
 runtime functions. The iOS library is built in the workspace with clang and lld
-18 and has not run on a phone.
+18.
+
+**The refused address (December 24, 2026, user log).** The tweak works on the
+phone. PRAGMATA maps 0x140000 bytes of direct memory at the fixed address
+`0xec00000000`, with flags `0x90` (fixed, no overwrite), protection `0x3f2` and
+physical address `0xa32c0000`. Its registers hold `0xec00000000` and
+`0xfc00000000`: a 64 GiB range that ends where the console's application area
+ends. The iPhone's address space ends at `0x7fc7d68000`, so no iPhone library
+change can place that mapping. The other reading, a map over the guest's stack,
+is ruled out. Translated code uses guest addresses as host addresses, and
+translating each access would slow every game and discard every cached object.
+
+The candidate is to move such addresses while the game is converted, by one
+constant distance that keeps their order and differences, when the target host
+cannot hold them. That is only safe if the addresses come from few, recognizable
+constants. The tweak now lists the page-aligned constants from `0x8000000000` to
+`0x10000000000` in the game's code and data, by value and offset, and the free
+and used host ranges of 1 GiB or more. It prints no other game content. This
+version passes its host test and has not run on a phone.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link

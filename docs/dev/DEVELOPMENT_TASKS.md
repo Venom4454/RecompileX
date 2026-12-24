@@ -100,18 +100,16 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: second stop, needs one run with the stop report.** The
+- **P0 — PRAGMATA startup: second stop, cause found, fix not designed.** The
   `0x400010` transfer (see [the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent))
-  is fixed and confirmed on the phone. The game now stops on a fixed mapping
-  outside the guest arena, and the log does not say which address it asked for.
-  Next: import `RecompileX-StopReport.dylib` as a LiveContainer tweak, sign it,
-  launch PRAGMATA once, collect `player.log` and switch the tweak off. No build,
-  conversion or player update is needed. The values at `rdi`, `rsi` and `rcx`
-  give the address, size and flags. Then choose the general fix in `libkernel`
-  or `libc`. Those libraries are in the player base IPA, not in
-  `PlayerUpdate.zip`, and `replace-ios-library-in-ipa.py` does not accept
-  `libkernel` yet, so plan that delivery with the fix. Preserve the converted
-  library and all conversion caches.
+  is fixed and confirmed on the phone. The game now maps memory at
+  `0xec00000000`, in a 64 GiB range up to `0xfc00000000`, and an iPhone's address
+  space ends near `0x7fc7d68000`. Next: one run with the updated
+  `RecompileX-StopReport.dylib`, which lists where such constants are in the
+  game and which host ranges are free. Then decide whether the converter can move
+  them safely, for every title and only for hosts that cannot hold them, and
+  which cached objects that touches. No build, conversion or player update is
+  needed for the run. Preserve the converted library and all conversion caches.
 - **Player regression in `c6b2ea39`: reverted, cause unknown.** Find why that
   player closes at launch before changing the settings rows or adding a
   terminate handler again. Do not convert or update with an RxProbe built from
