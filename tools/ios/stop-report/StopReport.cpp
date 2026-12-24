@@ -606,7 +606,7 @@ void* ReceiveExceptions(void*) {
 void CatchExceptions() {
     constexpr int ReceiveRight = 1;
     constexpr unsigned int MakeSend = 20;
-    constexpr unsigned int Mask = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 5 | 1u << 6 | 1u << 11 | 1u << 12;
+    constexpr unsigned int Mask = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 5 | 1u << 11 | 1u << 12;
     constexpr int DefaultWithCodes = static_cast<int>(0x80000001u);
     constexpr int StateFlavor = 6;
     Line line;
@@ -619,6 +619,47 @@ void CatchExceptions() {
     line.Text(result == 0 ? " ready" : " unavailable, result");
     if (result != 0) line.Decimal(static_cast<uint64_t>(static_cast<unsigned int>(result)));
     line.Write();
+}
+
+struct ThreadStart {
+    void* (*entry)(void*);
+    void* argument;
+};
+
+constexpr int MostThreads = 512;
+constexpr size_t SignalStackBytes = 32768;
+ThreadStart threadStarts[MostThreads];
+uint8_t threadSignalStacks[MostThreads][SignalStackBytes];
+int threadCount = 0;
+
+void* RunThread(void* argument) {
+    constexpr size_t FirstThreadStack = size_t{8} << 20;
+    static int first = 0;
+    const auto* start = static_cast<const ThreadStart*>(argument);
+    const AppleSignalStack stack{threadSignalStacks[start - threadStarts], SignalStackBytes, 0};
+    sigaltstack(&stack, nullptr);
+    void* self = pthread_self();
+    const size_t bytes = pthread_get_stacksize_np(self);
+    if (bytes >= FirstThreadStack && __atomic_exchange_n(&first, 1, __ATOMIC_ACQ_REL) == 0) {
+        gameStackTop = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(self));
+        gameStackBytes = bytes;
+        gamePort = mach_thread_self();
+        if (const auto context = reinterpret_cast<CurrentContext>(Find("_ZN2rx14CurrentContextEv"))) gameContext = context();
+        __atomic_store_n(&gameReady, gameContext != nullptr ? 1 : 0, __ATOMIC_RELEASE);
+        Line line;
+        line.Text(" the game's first thread starts, stack KB");
+        line.Decimal(bytes >> 10);
+        line.Text(gameContext != nullptr ? "" : " without a context");
+        line.Write();
+    }
+    return start->entry(start->argument);
+}
+
+int CreateThread(void** thread, const void* attributes, void* (*entry)(void*), void* argument) {
+    const int index = __atomic_fetch_add(&threadCount, 1, __ATOMIC_ACQ_REL);
+    if (index >= MostThreads) return pthread_create(thread, attributes, entry, argument);
+    threadStarts[index] = {entry, argument};
+    return pthread_create(thread, attributes, RunThread, &threadStarts[index]);
 }
 
 int LargerStack(void* attributes, size_t size) {
@@ -665,47 +706,34 @@ void Redirect(const char* librarySymbol, const char* import, const void* replace
     line.Write();
 }
 
-void Prepare(const char* caller) {
-    static int begun = 0;
-    static int done = 0;
-    if (__atomic_exchange_n(&begun, 1, __ATOMIC_ACQ_REL) != 0) {
-        while (__atomic_load_n(&done, __ATOMIC_ACQUIRE) == 0) usleep(1000);
-        return;
-    }
+void Prepare() {
+    constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
+    constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 4, prepared by ");
-    line.Text(caller);
+    line.Text(" version 5");
     line.Write();
+    Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
+    Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
+    Redirect(Kernel, "__Exit", reinterpret_cast<const void*>(ReportedExit));
+    Redirect(Runtime, "__Exit", reinterpret_cast<const void*>(ReportedExit));
+    Redirect(Runtime, "__exit", reinterpret_cast<const void*>(ReportedExit));
     CatchExceptions();
-    Redirect("_Z16GuestReservationmPmS_", "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
-    Redirect("_Z16GuestReservationmPmS_", "__Exit", reinterpret_cast<const void*>(ReportedExit));
-    Redirect("LibcRunEndFlush_nid_no_patch", "__Exit", reinterpret_cast<const void*>(ReportedExit));
-    Redirect("LibcRunEndFlush_nid_no_patch", "__exit", reinterpret_cast<const void*>(ReportedExit));
     void* watcher = nullptr;
     pthread_create(&watcher, nullptr, Watch, nullptr);
-    __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    line.Text(" ready");
+    line.Write();
 }
 
 void* WaitForGame(void*) {
-    for (int wait = 0; wait < 12000; ++wait) {
-        usleep(50000);
+    for (int wait = 0; wait < 120000; ++wait) {
+        usleep(5000);
         if (Find("rx_guest_image_low") == nullptr) continue;
-        Prepare("the waiting thread");
+        Prepare();
         break;
     }
     return nullptr;
 }
 
-template <typename Function>
-Function Real(const char* name, Function own) {
-    const auto real = reinterpret_cast<Function>(dlsym(reinterpret_cast<void*>(intptr_t{-1}), name));
-    if (real != nullptr && real != own) return real;
-    Line line;
-    line.Text(" cannot find the original ");
-    line.Text(name);
-    line.Write();
-    _Exit(1);
-}
 #endif
 
 struct Install {
@@ -734,24 +762,3 @@ struct Install {
 } install;
 
 }
-
-#ifdef __APPLE__
-extern "C" void Aps5StartGuest_nid_no_patch(void (*entry)(void*, void*), void* block) {
-    const auto real = Real("Aps5StartGuest_nid_no_patch", Aps5StartGuest_nid_no_patch);
-    Prepare("the start function");
-    real(entry, block);
-}
-
-extern "C" void EnterGuestMainStack_nid_no_patch(void* arguments, void (*entry)(void*)) {
-    const auto real = Real("EnterGuestMainStack_nid_no_patch", EnterGuestMainStack_nid_no_patch);
-    static uint8_t stackMemory[65536];
-    const AppleSignalStack stack{stackMemory, sizeof(stackMemory), 0};
-    sigaltstack(&stack, nullptr);
-    gameStackTop = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(pthread_self()));
-    gameStackBytes = pthread_get_stacksize_np(pthread_self());
-    gamePort = mach_thread_self();
-    if (const auto context = reinterpret_cast<CurrentContext>(Find("_ZN2rx14CurrentContextEv"))) gameContext = context();
-    __atomic_store_n(&gameReady, gameContext != nullptr ? 1 : 0, __ATOMIC_RELEASE);
-    real(arguments, entry);
-}
-#endif

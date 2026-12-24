@@ -20,7 +20,8 @@ if [ "$found" != "$expected" ]; then
     printf 'failed rebind\nexpected:\n%s\nfound:\n%s\n' "$expected" "$found"
     exit 1
 fi
-for name in _Aps5StartGuest_nid_no_patch _EnterGuestMainStack_nid_no_patch; do
-    "${NM:-llvm-nm-18}" -gU "$library" | grep -q " T $name\$" || { echo "failed: $name is not exported"; exit 1; }
-done
+if [ -n "$("${NM:-llvm-nm-18}" -gU "$library")" ]; then
+    echo "failed: the tweak exports a symbol, which could shadow one of the game's"
+    exit 1
+fi
 echo "ok rebind"

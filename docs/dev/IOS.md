@@ -1618,11 +1618,12 @@ Swiping a game in the library removes it. A game added as a file, or a packaged 
 
 `tools/ios/stop-report` is a small LiveContainer tweak for bug reports. iOS builds have no crash report of their own, so a memory fault, a trap or the end of the app's memory leaves nothing in `player.log`. When the tweak loads, it sets `APS5_TRACE_MEMORY` and `APS5_TRACE_EXIT` and handles the fatal signals. The game libraries install their own handlers for memory faults and aborts later and pass on what they do not resolve. A report names the signal and thread, the fault address, `pc` and `lr`, and the native call chain as library and offset. It then adds the guest registers, the four words at `rdi`, and the code addresses on the guest stack and in the frame chain, as offsets into the game's module. The guest registers come from the exported `rx::CurrentContext`, so they are those of the last call into a library. A normal exit is reported the same way.
 
-The tweak also exports `Aps5StartGuest_nid_no_patch` and `EnterGuestMainStack_nid_no_patch`. The player looks both up with `RTLD_DEFAULT`, and a tweak is loaded before the system libraries, so the player calls the tweak's versions, which call the real ones through `RTLD_NEXT`. Before the game starts, the tweak:
+The tweak exports nothing and replaces no function of the game. As soon as the game library is loaded, and before the game starts, it writes over entries in the import tables of `libkernel.prx` and `libc.prx`. An entry it cannot find is logged as `not redirected` and leaves the game as it is. The tweak:
 
-- receives the app's Mach exceptions on a thread of its own, logs them and passes them on, so a fault is logged even when the faulting thread has no stack left for a signal handler;
-- redirects `_Exit` and `_exit` in `libkernel.prx` and `libc.prx`, so an exit that skips the exit handlers is logged with its caller;
-- adds 64 MiB to the host stack of each game thread, the first one included. This changes how the game runs: compare a run with the tweak against one without it before drawing conclusions about stack use;
+- redirects `_Exit` and `_exit`, so an exit that skips the exit handlers is logged with its caller;
+- redirects `pthread_create` in `libkernel.prx`, so it knows the game's first thread, and each thread it creates gets a signal stack;
+- redirects `pthread_attr_setstacksize` there and adds 64 MiB to each host stack. This changes how the game runs: compare a run with the tweak against one without it before drawing conclusions about stack use;
+- receives the app's Mach exceptions, except breakpoints, which LiveContainer uses, on a thread of its own, logs them and passes them on, so a fault is logged even when the faulting thread has no stack left for a signal handler;
 - starts a thread that logs the memory in use, the memory iOS still allows, the stack the game's first thread has used and where that thread is. For the first 3 seconds it logs this every 200 ms, and between those lines the guest return address whenever it changes, sampled every 10 ms. Later it logs every second, then every 5 seconds, for up to 10 minutes.
 
 If the log ends without any report, something outside the app closed it.

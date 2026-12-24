@@ -151,7 +151,17 @@ so a full stack needs deep nesting or much larger functions and is not establish
 
 The tweak now logs each of these cases and gives game threads larger stacks. Its
 host tests pass, and its import lookup finds the same slots as `llvm-objdump` in the
-released `libkernel.prx` and `libc.prx`. This version has not run on a phone.
+released `libkernel.prx` and `libc.prx`.
+
+**Failed diagnostic run (December 24, 2026, user log).** Version 4 of the tweak
+stopped the game itself, so the run says nothing about PRAGMATA. It stood in for
+`Aps5StartGuest_nid_no_patch` and looked for the original with `RTLD_NEXT`, which
+on Apple searches only the libraries the caller was linked against. It also looked
+for `libkernel.prx` through a symbol that is in its symbol table but not in its
+exports. The log does show that import entries in `libc.prx` can be redirected and
+that the exception port is accepted on the phone. Version 5 replaces no function
+and exports none, a test checks that, and each symbol it looks up was checked
+against the export tries of the released libraries. It has not run on a phone.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
