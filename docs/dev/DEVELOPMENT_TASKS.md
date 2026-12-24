@@ -105,8 +105,9 @@ reset or discard unique commits or edits to recover repository access.
   [the recompiler notes](RECOMPILER.md#address-limit-on-iphone)) no longer stop the
   game. It now ends within a second of starting, after about 90 memory calls, without a
   signal, an ordinary exit or a memory shortage. Next: one
-  run with the current `RecompileX-StopReport.dylib` switched on, which logs
-  Mach exceptions, direct exits, stack use and the game's position. No build, conversion or player update is needed for
+  run with version 6 of `RecompileX-StopReport.dylib` switched on, which checks the
+  game library's signature, reads its code pages before the game starts, logs exits
+  from every library and follows the game's position without pause. No build, conversion or player update is needed for
   it. Preserve the converted library and all conversion caches.
 - **Player regression in `c6b2ea39`: reverted, cause unknown.** Find why that
   player closes at launch before changing the settings rows or adding a

@@ -153,6 +153,21 @@ The tweak now logs each of these cases and gives game threads larger stacks. Its
 host tests pass, and its import lookup finds the same slots as `llvm-objdump` in the
 released `libkernel.prx` and `libc.prx`.
 
+**Third stop, version 5 log and version 6 (December 24, 2026, user log).** The
+version 5 run ends on the same line, about 10 ms after the last position sample,
+with a 72 MB first thread stack and no exception, signal or exit report. So a full
+stack is unlikely and the cause repeats. The line is logged before `mprotect` runs,
+so the stop is in that call or in the code after it. An iOS report from 00:24:12
+belongs to the earlier abort at `0xec00000000`; it shows that iOS runs the app with
+`CS_HARD` and `CS_KILL`, so a code page that does not match its signature would
+close it without a signal. That is the main suspect and is not established. The
+user found no iOS report for the third stop, but the abort at 00:34 left none
+either, so this does not exclude a kill. Version 6 checks the signature page by
+page, reads every code page before the game starts, logs exits from every library
+and samples the game without pause. Its signature check is tested against a signed,
+a changed and an unsigned library. Its phone-only code ran on Linux against
+stand-ins for the Apple functions, and has not run on a phone.
+
 **Failed diagnostic run (December 24, 2026, user log).** Version 4 of the tweak
 stopped the game itself, so the run says nothing about PRAGMATA. It stood in for
 `Aps5StartGuest_nid_no_patch` and looked for the original with `RTLD_NEXT`, which

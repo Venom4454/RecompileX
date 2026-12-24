@@ -1,4 +1,5 @@
 #include "Rebind.hpp"
+#include "Signature.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -49,6 +50,20 @@ void* pthread_get_stackaddr_np(void* thread);
 size_t pthread_get_stacksize_np(void* thread);
 int pthread_attr_setstacksize(void* attributes, size_t size);
 [[noreturn]] void _Exit(int code);
+[[noreturn]] void _exit(int code);
+[[noreturn]] void exit(int code);
+int* __error(void);
+int mprotect(void* address, size_t size, int protection);
+int open(const char* path, int flags, ...);
+int close(int descriptor);
+long pread(int descriptor, void* bytes, size_t size, long long offset);
+int getpid(void);
+int csops(int process, unsigned int operation, void* data, size_t size);
+uint64_t clock_gettime_nsec_np(int clock);
+unsigned char* CC_SHA256(const void* data, unsigned int size, unsigned char* digest);
+uint32_t _dyld_image_count(void);
+const uint8_t* _dyld_get_image_header(uint32_t index);
+const char* _dyld_get_image_name(uint32_t index);
 int pthread_getname_np(void* thread, char* name, size_t size);
 int pthread_create(void** thread, const void* attributes, void* (*entry)(void*), void* argument);
 long write(int descriptor, const void* bytes, size_t size);
@@ -398,7 +413,18 @@ unsigned int gamePort = 0;
 const uint64_t* gameContext = nullptr;
 uint64_t gameStackTop = 0;
 size_t gameStackBytes = 0;
+int gameArrived = 0;
 int gameReady = 0;
+int gameReleased = 0;
+
+struct Loaded {
+    uint64_t begin;
+    uint64_t end;
+    const char* name;
+};
+constexpr int MostLoaded = 3000;
+Loaded loadedImages[MostLoaded];
+int loadedCount = 0;
 
 struct ThreadState {
     uint64_t words[34] = {};
@@ -476,28 +502,310 @@ void Beat(uint64_t milliseconds) {
     }
 }
 
-void* Watch(void*) {
-    constexpr unsigned int Sample = 10;
-    const auto moduleBase = reinterpret_cast<ModuleBaseOf>(Find("_ZN2rx12ModuleBaseOfEy"));
-    uint64_t lastWord = 0;
-    uint64_t nextBeat = 0;
-    for (uint64_t milliseconds = 0; milliseconds < 600000; milliseconds += Sample) {
-        if (__atomic_load_n(&reporting, __ATOMIC_ACQUIRE) != 0) break;
-        if (milliseconds >= nextBeat) {
-            Beat(milliseconds);
-            nextBeat = milliseconds + (milliseconds < 3000 ? 200 : milliseconds < 30000 ? 1000 : 5000);
-        } else if (milliseconds < 3000 && moduleBase != nullptr && __atomic_load_n(&gameReady, __ATOMIC_ACQUIRE) != 0) {
-            uint64_t word = 0;
-            if (Read(gameContext[Rsp], word) && word != lastWord) {
-                lastWord = word;
-                Line line;
-                line.Text(" ms");
-                line.Decimal(milliseconds);
-                WriteGuestPlace(line, moduleBase, 5);
+uint64_t Now() {
+    constexpr int UptimeRaw = 8;
+    return clock_gettime_nsec_np(UptimeRaw);
+}
+
+template <typename Use>
+void EachSegment(const uint8_t* header, Use&& use) {
+    constexpr uint32_t SegmentCommand = 0x19;
+    constexpr size_t HeaderBytes = 32;
+    const uint32_t commands = stop_report::Value<uint32_t>(header + 16);
+    const uint8_t* command = header + HeaderBytes;
+    uint64_t slide = 0;
+    for (uint32_t index = 0; index < commands; ++index, command += stop_report::Value<uint32_t>(command + 4)) {
+        if (stop_report::Value<uint32_t>(command) != SegmentCommand) continue;
+        const uint64_t address = stop_report::Value<uint64_t>(command + 24);
+        if (stop_report::Same(reinterpret_cast<const char*>(command + 8), "__TEXT", 16)) slide = reinterpret_cast<uint64_t>(header) - address;
+        use(address + slide, stop_report::Value<uint64_t>(command + 32), stop_report::Value<uint32_t>(command + 60));
+    }
+}
+
+void ListLoaded() {
+    constexpr uint32_t Executable = 4;
+    int count = 0;
+    const uint32_t images = _dyld_image_count();
+    for (uint32_t index = 0; index < images && count < MostLoaded; ++index) {
+        const uint8_t* header = _dyld_get_image_header(index);
+        const char* name = _dyld_get_image_name(index);
+        if (header == nullptr || name == nullptr) continue;
+        EachSegment(header, [&](uint64_t address, uint64_t size, uint32_t protection) {
+            if ((protection & Executable) != 0 && count < MostLoaded) loadedImages[count++] = {address, address + size, FileName(name)};
+        });
+    }
+    loadedCount = count;
+}
+
+const Loaded* FindLoaded(uint64_t address) {
+    static const Loaded* last = loadedImages;
+    if (address >= last->begin && address < last->end) return last;
+    for (int index = 0; index < loadedCount; ++index)
+        if (address >= loadedImages[index].begin && address < loadedImages[index].end) return last = &loadedImages[index];
+    return nullptr;
+}
+
+void WritePlace(Line& line, const Loaded* image, uint64_t address) {
+    if (image == nullptr) {
+        line.Hex(address);
+        return;
+    }
+    line.Text(" ");
+    line.Text(image->name);
+    line.Text("+0x");
+    line.Digits(address - image->begin, 16);
+}
+
+constexpr size_t PageGroupBytes = size_t{1} << 20;
+constexpr size_t SignatureHashBytes = size_t{64} << 10;
+uint8_t signatureBuffer[PageGroupBytes + SignatureHashBytes];
+
+stop_report::SignatureResult CheckFileSignature(const char* path) {
+    const int file = open(path, 0);
+    if (file < 0) {
+        stop_report::SignatureResult result;
+        result.failure = "cannot open the file";
+        return result;
+    }
+    const auto read = [file](uint64_t offset, uint8_t* target, size_t bytes) {
+        for (size_t done = 0; done < bytes;) {
+            const long count = pread(file, target + done, bytes - done, static_cast<long long>(offset + done));
+            if (count <= 0) return false;
+            done += static_cast<size_t>(count);
+        }
+        return true;
+    };
+    const auto hash = [](const uint8_t* data, size_t bytes, uint8_t* found) { CC_SHA256(data, static_cast<unsigned int>(bytes), found); };
+    const auto result = stop_report::CheckSignature(signatureBuffer, sizeof(signatureBuffer), read, hash);
+    close(file);
+    return result;
+}
+
+void WriteSignature(const char* path, const stop_report::SignatureResult& result) {
+    Line line;
+    line.Text(" signature of ");
+    line.Text(FileName(path));
+    if (result.failure != nullptr) {
+        line.Text(" not checked: ");
+        line.Text(result.failure);
+    }
+    line.Text(" pages");
+    line.Decimal(result.pages);
+    line.Text(" of");
+    line.Decimal(result.pageBytes);
+    line.Text(" covering");
+    line.Hex(result.covered);
+    line.Text(" signature at");
+    line.Hex(result.signatureOffset);
+    line.Text(" executable");
+    line.Hex(result.executableBytes);
+    line.Text(" flags");
+    line.Hex(result.flags);
+    line.Text(" different pages");
+    line.Decimal(result.different);
+    for (uint64_t index = 0; index < result.different && index < stop_report::SignatureResult::MostOffsets; ++index) line.Hex(result.offsets[index]);
+    line.Write();
+}
+
+bool Contains(const char* text, const char* part) {
+    for (; *text != 0; ++text) {
+        size_t index = 0;
+        while (part[index] != 0 && text[index] == part[index]) ++index;
+        if (part[index] == 0) return true;
+    }
+    return false;
+}
+
+bool AppLibrary(const char* path, const uint8_t* header) {
+    Dl_info own{};
+    if (dladdr(reinterpret_cast<const void*>(&AppLibrary), &own) != 0 && own.dli_fbase == header) return false;
+    return !stop_report::Same(path, "/usr/", 5) && !stop_report::Same(path, "/System/", 8) && !Contains(path, "/preboot/") && !Contains(path, "/LiveContainer.app/");
+}
+
+template <typename Use>
+void EachAppLibrary(Use&& use) {
+    const uint32_t images = _dyld_image_count();
+    for (uint32_t index = 0; index < images; ++index) {
+        const uint8_t* header = _dyld_get_image_header(index);
+        const char* path = _dyld_get_image_name(index);
+        if (header != nullptr && path != nullptr && AppLibrary(path, header)) use(path, header);
+    }
+}
+
+void CheckSignatures(const char* game) {
+    Line line;
+    unsigned int flags = 0;
+    if (csops(getpid(), 0, &flags, sizeof(flags)) == 0) {
+        line.Text(" app signing flags");
+        line.Hex(flags);
+        line.Write();
+    }
+    uint64_t libraries = 0;
+    EachAppLibrary([&](const char* path, const uint8_t*) {
+        if (FileName(path)[0] == 0 || stop_report::Same(path, game, 4096)) return;
+        const auto result = CheckFileSignature(path);
+        ++libraries;
+        if (result.failure != nullptr || result.different != 0) WriteSignature(path, result);
+    });
+    line.Text(" other libraries checked");
+    line.Decimal(libraries);
+    line.Write();
+    WriteSignature(game, CheckFileSignature(game));
+}
+
+void ReadCodePages(const uint8_t* header) {
+    constexpr uint32_t Executable = 4;
+    constexpr uint64_t GroupBytes = uint64_t{4} << 20;
+    EachSegment(header, [&](uint64_t address, uint64_t size, uint32_t protection) {
+        if ((protection & Executable) == 0) return;
+        Line line;
+        for (uint64_t offset = 0; offset < size; offset += PageBytes) {
+            if (offset % GroupBytes == 0) {
+                line.Text(" reading game code");
+                line.Hex(offset);
                 line.Write();
             }
+            static_cast<void>(*reinterpret_cast<const volatile uint8_t*>(address + offset));
         }
-        usleep(Sample * 1000);
+        line.Text(" game code read, bytes");
+        line.Hex(size);
+        line.Write();
+    });
+}
+
+struct Callers {
+    static constexpr int Words = 128;
+    static constexpr int Most = 6;
+
+    uint64_t values[Most];
+    int count = 0;
+    uint64_t top = 0;
+
+    Callers(uint64_t base, uint64_t stack) {
+        uint64_t words[Words];
+        uintptr_t copied = 0;
+        const bool whole = vm_read_overwrite(mach_task_self_, stack, sizeof(words), reinterpret_cast<uintptr_t>(words), &copied) == 0 && copied == sizeof(words);
+        for (int index = 0; index < Words && count < Most; ++index) {
+            if (!whole && !Read(stack + index * 8, words[index])) break;
+            if (index == 0) top = words[0];
+            if (words[index] - base < ModuleSpan) values[count++] = words[index] - base;
+        }
+    }
+};
+
+void WriteGuestCode(uint64_t base, const Callers& callers) {
+    constexpr uint64_t BlockBytes = 512;
+    constexpr uint64_t RowBytes = 256;
+    constexpr int MostBlocks = 1000;
+    static uint8_t written[ModuleSpan / BlockBytes / 8];
+    static int blocks = 0;
+    for (int index = 0; index < callers.count && blocks < MostBlocks; ++index) {
+        const uint64_t block = callers.values[index] / BlockBytes;
+        if ((written[block / 8] >> (block % 8) & 1) != 0) continue;
+        written[block / 8] = static_cast<uint8_t>(written[block / 8] | 1u << (block % 8));
+        ++blocks;
+        uint8_t code[BlockBytes];
+        uintptr_t copied = 0;
+        if (vm_read_overwrite(mach_task_self_, base + block * BlockBytes, BlockBytes, reinterpret_cast<uintptr_t>(code), &copied) != 0 || copied != BlockBytes) continue;
+        for (uint64_t row = 0; row < BlockBytes; row += RowBytes) {
+            Line line;
+            line.Text(" code");
+            line.Hex(block * BlockBytes + row);
+            line.Text(" ");
+            for (uint64_t at = 0; at < RowBytes; ++at) {
+                line.Digits(code[row + at] >> 4, 16);
+                line.Digits(code[row + at] & 15, 16);
+            }
+            line.Write();
+        }
+    }
+}
+
+void Follow(uint64_t base) {
+    constexpr uint64_t Duration = 4000000000;
+    constexpr uint64_t Quiet = 1000000;
+    constexpr uint64_t MemoryEvery = 20000000;
+    constexpr int MostLines = 20000;
+    const uint64_t began = Now();
+    uint64_t lastWord = 0;
+    uint64_t lastLine = 0;
+    uint64_t lastMemory = 0;
+    const Loaded* lastImage = nullptr;
+    int lines = 0;
+    for (uint64_t now = began; now - began < Duration && lines < MostLines; now = Now()) {
+        if (__atomic_load_n(&reporting, __ATOMIC_ACQUIRE) != 0) return;
+        Line line;
+        if (now - lastMemory >= MemoryEvery) {
+            lastMemory = now;
+            line.Text(" us");
+            line.Decimal((now - began) / 1000);
+            WriteMemory(line);
+            line.Write();
+        }
+        ThreadState state;
+        if (!state.Get(gamePort)) {
+            usleep(100);
+            continue;
+        }
+        const Callers callers(base, gameContext[Rsp]);
+        const uint64_t code = state.Code() & AddressMask;
+        const Loaded* image = FindLoaded(code);
+        if (callers.top == lastWord && image == lastImage && now - lastLine < Quiet) continue;
+        const bool moved = callers.top != lastWord;
+        lastWord = callers.top;
+        lastImage = image;
+        lastLine = now;
+        ++lines;
+        line.Text(" us");
+        line.Decimal((now - began) / 1000);
+        WritePlace(line, image, code);
+        line.Text(" from");
+        const uint64_t link = state.Link() & AddressMask;
+        WritePlace(line, FindLoaded(link), link);
+        line.Text(" game code");
+        for (int index = 0; index < callers.count; ++index) line.Hex(callers.values[index]);
+        line.Text(" rax");
+        line.Hex(gameContext[0]);
+        line.Text(" rdi");
+        line.Hex(gameContext[Rdi]);
+        line.Write();
+        if (moved) WriteGuestCode(base, callers);
+    }
+}
+
+void WaitForArrival() {
+    for (int wait = 0; wait < 120000 && __atomic_load_n(&gameArrived, __ATOMIC_ACQUIRE) == 0; ++wait) usleep(5000);
+}
+
+void RedirectExits();
+
+void* Watch(void*) {
+    Line line;
+    line.Text(" waiting for the game,");
+    WriteMemory(line);
+    line.Write();
+    WaitForArrival();
+    if (__atomic_load_n(&gameArrived, __ATOMIC_ACQUIRE) == 0) return nullptr;
+    RedirectExits();
+    Dl_info game{};
+    const void* symbol = Find("rx_guest_image_low");
+    if (symbol != nullptr && dladdr(symbol, &game) != 0) {
+        CheckSignatures(game.dli_fname);
+        ReadCodePages(static_cast<const uint8_t*>(game.dli_fbase));
+    }
+    ListLoaded();
+    const bool ready = __atomic_load_n(&gameReady, __ATOMIC_ACQUIRE) != 0;
+    const auto* base = static_cast<const uint64_t*>(Find("rx_module_base"));
+    line.Text(" the game may run");
+    line.Write();
+    __atomic_store_n(&gameReleased, 1, __ATOMIC_RELEASE);
+    if (ready && base != nullptr) Follow(*base);
+    const uint64_t began = Now();
+    constexpr uint64_t Second = 1000000000;
+    for (uint64_t seconds = 0; seconds < 600; seconds = (Now() - began) / Second) {
+        if (__atomic_load_n(&reporting, __ATOMIC_ACQUIRE) != 0) break;
+        Beat(seconds * 1000);
+        usleep(seconds < 30 ? 1000000 : 5000000);
     }
     return nullptr;
 }
@@ -646,11 +954,13 @@ void* RunThread(void* argument) {
         gamePort = mach_thread_self();
         if (const auto context = reinterpret_cast<CurrentContext>(Find("_ZN2rx14CurrentContextEv"))) gameContext = context();
         __atomic_store_n(&gameReady, gameContext != nullptr ? 1 : 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&gameArrived, 1, __ATOMIC_RELEASE);
         Line line;
         line.Text(" the game's first thread starts, stack KB");
         line.Decimal(bytes >> 10);
         line.Text(gameContext != nullptr ? "" : " without a context");
         line.Write();
+        for (int wait = 0; wait < 60000 && __atomic_load_n(&gameReleased, __ATOMIC_ACQUIRE) == 0; ++wait) usleep(1000);
     }
     return start->entry(start->argument);
 }
@@ -667,7 +977,7 @@ int LargerStack(void* attributes, size_t size) {
     return pthread_attr_setstacksize(attributes, size);
 }
 
-[[noreturn]] void ReportedExit(int code) {
+void WriteExit(int code, const uint64_t frame) {
     if (BeginReport()) {
         Line line;
         line.Text(" the process ends itself with code");
@@ -675,14 +985,43 @@ int LargerStack(void* attributes, size_t size) {
         WriteThreadName(line);
         line.Write();
         uint64_t addresses[FrameReports];
-        const int count = Frames(reinterpret_cast<uint64_t>(__builtin_frame_address(0)), addresses, FrameReports);
+        const int count = Frames(frame, addresses, FrameReports);
         line.Text(" native frames");
         for (int index = 0; index < count && index < 12; ++index) WriteCode(line, addresses[index]);
         line.Write();
         ReportCurrentGuest();
         __atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
     }
+}
+
+[[noreturn]] void ReportedExit(int code) {
+    WriteExit(code, reinterpret_cast<uint64_t>(__builtin_frame_address(0)));
     _Exit(code);
+}
+
+[[noreturn]] void ReportedFullExit(int code) {
+    WriteExit(code, reinterpret_cast<uint64_t>(__builtin_frame_address(0)));
+    exit(code);
+}
+
+int ReportedProtect(void* address, size_t size, int protection) {
+    constexpr int MostLines = 3000;
+    static int lines = 0;
+    const int result = mprotect(address, size, protection);
+    if (__atomic_fetch_add(&lines, 1, __ATOMIC_RELAXED) >= MostLines) return result;
+    const int error = *__error();
+    Line line;
+    line.Text(" protected");
+    line.Hex(reinterpret_cast<uint64_t>(address));
+    line.Text(" size");
+    line.Hex(size);
+    line.Text(" as");
+    line.Decimal(static_cast<uint64_t>(static_cast<unsigned int>(protection)));
+    line.Text(result == 0 ? " done" : " failed, error");
+    if (result != 0) line.Decimal(static_cast<uint64_t>(static_cast<unsigned int>(error)));
+    line.Write();
+    *__error() = error;
+    return result;
 }
 
 bool WritePointer(uint64_t slot, uint64_t value) {
@@ -706,17 +1045,36 @@ void Redirect(const char* librarySymbol, const char* import, const void* replace
     line.Write();
 }
 
+void RedirectExits() {
+    int changed = 0;
+    int libraries = 0;
+    EachAppLibrary([&](const char*, const uint8_t* header) {
+        const int before = changed;
+        changed += stop_report::RebindImport(header, "__Exit", reinterpret_cast<uint64_t>(ReportedExit), WritePointer);
+        changed += stop_report::RebindImport(header, "__exit", reinterpret_cast<uint64_t>(ReportedExit), WritePointer);
+        changed += stop_report::RebindImport(header, "_exit", reinterpret_cast<uint64_t>(ReportedFullExit), WritePointer);
+        if (changed != before) ++libraries;
+    });
+    Line line;
+    line.Text(" exits redirected");
+    line.Decimal(static_cast<uint64_t>(changed));
+    line.Text(" in libraries");
+    line.Decimal(static_cast<uint64_t>(libraries));
+    line.Write();
+}
+
 void Prepare() {
     constexpr const char* Kernel = "EnterGuestMainStack_nid_no_patch";
     constexpr const char* Runtime = "LibcRunEndFlush_nid_no_patch";
     Line line;
-    line.Text(" version 5");
+    line.Text(" version 6");
     line.Write();
     Redirect(Kernel, "_pthread_create", reinterpret_cast<const void*>(CreateThread));
     Redirect(Kernel, "_pthread_attr_setstacksize", reinterpret_cast<const void*>(LargerStack));
     Redirect(Kernel, "__Exit", reinterpret_cast<const void*>(ReportedExit));
     Redirect(Runtime, "__Exit", reinterpret_cast<const void*>(ReportedExit));
     Redirect(Runtime, "__exit", reinterpret_cast<const void*>(ReportedExit));
+    Redirect(Runtime, "_mprotect", reinterpret_cast<const void*>(ReportedProtect));
     CatchExceptions();
     void* watcher = nullptr;
     pthread_create(&watcher, nullptr, Watch, nullptr);
