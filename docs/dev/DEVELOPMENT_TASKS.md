@@ -100,18 +100,18 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — PRAGMATA startup: cause found, fix host-tested, needs a build.** The
-  unresolved transfer is `_start`'s call to the C runtime's static-constructor
-  runner at `0x400010`, a function without an unwind entry that discovery
-  dropped (see [the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent)).
-  RxProbe now recovers such functions into separate files that leave every
-  cached object valid. Next, with the user's approval: one local RxProbe build,
-  then **7. Convert Game** on the existing cache. Expect 838 verified hits, with
-  only the image assembly and the `Entries` files compiled; decline if the
-  converter asks to authorize a substantial compilation. Then sign in the Tweaks
-  tab and launch once. Preserve the tested revision
-  `405ab8039d5a3dbb6d85fa46dbbe037a1bb1ec39` and all conversion caches. No
-  runtime or player update is needed for this fix.
+- **P0 — PRAGMATA startup: second stop, needs one diagnostic player build.** The
+  `0x400010` transfer (see [the recompiler notes](RECOMPILER.md#pragmata-startup-blocker-a-function-hidden-by-a-guessed-extent))
+  is fixed and confirmed on the phone. The game now stops on a fixed mapping
+  outside the guest arena, and the log does not say which address it asked for.
+  Next, with the user's approval: one local RxProbe build, then **8. Update
+  RecompileX**, with no conversion. Turn on *Detailed memory log*, launch
+  PRAGMATA once and collect `player.log`. The `rdi`, value at `rdi`, `rsi` and
+  `rcx` it prints give the address, size and flags. Then choose the general fix
+  in `libkernel` or `libc`. Those libraries are in the player base IPA, not in
+  `PlayerUpdate.zip`, and `replace-ios-library-in-ipa.py` does not accept
+  `libkernel` yet, so plan that delivery with the fix. Preserve the converted
+  library and all conversion caches.
 - **Separate — duplicate SDL Objective-C classes.** Both `libSceAgcDriver` and
   `libSceAudioOut` link `SDL2-static`. Not related to the transfer; no change
   without evidence of a fault.

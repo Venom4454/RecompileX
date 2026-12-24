@@ -61,7 +61,28 @@ held the 1,189,381,848-byte PRAGMATA library and `WriteLinkInputs` still read
 the base with the general 1 GiB member limit. It now uses the game artifact
 limit; the new link-input test fails with the same message without the change.
 No build is needed to continue: a base IPA without PRAGMATA avoids the check.
-Startup with the recovered functions is still to be tested.
+Startup with the recovered functions was tested in the next run.
+
+**Second phone run (December 23, 2026, user logs).** With a base IPA without
+PRAGMATA the conversion completed: 839 verified cache hits, only `Image.s`
+compiled, and a 1,189,995,672-byte library. PRAGMATA passed the former
+`0x400010` stop. It mapped 0x1b1c000 bytes of direct memory at `0x7048000000`,
+started a thread and opened `/app0/natives/PS5/runtime.args`. It then stopped on
+its main thread with "fixed mapping is outside the guest address space arena".
+The arena was `0x200000000`-`0x7807d68000`; the host's space ends at
+`0x7fc7d68000`.
+
+The message has no address, so the cause is not established. The call is a fixed
+map (a fixed reserve returns `EINVAL` instead) whose range starts below the
+arena or reaches past its end. Two readings fit: a hard-coded address that an
+iPhone cannot provide, or a map over the guest's own stack, which lies outside
+the arena on Apple. They need different fixes, so none was made.
+
+The player now reports the guest's registers and callers when an error ends the
+game, and has a *Detailed memory log* setting. Both are player-only changes:
+`PlayerUpdate.zip` carries them, and no library, game library or cached object
+changes. The host test `rx_guest_stop` and a syntax check of the player against
+stub headers pass; an Apple build and the phone are not tested.
 
 The player log also contains 16 duplicate SDL Objective-C class warnings
 involving `libSceAgcDriver.prx` and `libSceAudioOut.prx`, which both link
