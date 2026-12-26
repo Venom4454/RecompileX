@@ -3432,10 +3432,12 @@ struct UploadCopies {
         Pieces pieces;
         std::shared_ptr<const Spans> sparseSpans;
         std::list<Key>::iterator recent;
+        std::uint64_t round = 0;
     };
     std::map<Key, Entry> entries;
     std::list<Key> recency;
     std::size_t bytes = 0;
+    std::uint64_t round = 0;
 };
 
 std::size_t uploadCacheBudget() {
@@ -3447,6 +3449,8 @@ std::size_t uploadCacheBudget() {
 }
 
 constexpr std::size_t uploadCacheEntries = 256;
+
+std::atomic<std::uint64_t> uploadCopiedBytes{0};
 
 UploadCopies& UploadCopyCache() {
     static UploadCopies copies;
@@ -3501,6 +3505,7 @@ std::shared_ptr<Buffer> findUploaded(const Context& context, std::uint64_t begin
     const auto found = copies.entries.find(key);
     if (found == copies.entries.end() || found->second.generation != generation) return nullptr;
     copies.recency.splice(copies.recency.end(), copies.recency, found->second.recent);
+    found->second.round = copies.round;
     return found->second.buffer;
 }
 
@@ -3608,7 +3613,7 @@ void insertUploaded(const Context& context, std::uint64_t begin, const UploadCop
         copies.recency.pop_front();
     }
     copies.recency.push_back(key);
-    copies.entries.emplace(key, UploadCopies::Entry{buffer, generation, backed, std::move(sparseSpans), std::prev(copies.recency.end())});
+    copies.entries.emplace(key, UploadCopies::Entry{buffer, generation, backed, std::move(sparseSpans), std::prev(copies.recency.end()), copies.round});
     copies.bytes += bytes;
 }
 
@@ -7003,6 +7008,31 @@ void ClearUploadCopies(VkDevice device) {
     if (copies.device == device) resetUploadCache(copies, VK_NULL_HANDLE);
 }
 
+UploadCopyCounts UploadCopyTotals() {
+    auto& copies = UploadCopyCache();
+    std::lock_guard lock(copies.mutex);
+    return {uploadCopiedBytes.load(std::memory_order_relaxed), copies.bytes};
+}
+
+std::uint64_t ReleaseIdleUploadCopies(std::uint64_t rounds) {
+    std::vector<std::shared_ptr<Buffer>> dropped;
+    std::uint64_t released = 0;
+    auto& copies = UploadCopyCache();
+    std::lock_guard lock(copies.mutex);
+    ++copies.round;
+    while (!copies.recency.empty()) {
+        const auto oldest = copies.entries.find(copies.recency.front());
+        if (oldest->second.round + rounds > copies.round) break;
+        const auto bytes = std::get<1>(oldest->first);
+        copies.bytes -= bytes;
+        released += bytes;
+        dropped.push_back(std::move(oldest->second.buffer));
+        copies.entries.erase(oldest);
+        copies.recency.pop_front();
+    }
+    return released;
+}
+
 std::size_t RetainedSpaceCount() {
     std::size_t count = 0;
     pruneRetained([&count](const RetainedAddressSpace&) {
@@ -7578,8 +7608,9 @@ bool GuestBufferMemory::copyBehindGpuWork(const Region& region, bool locked) con
     return written || StorageTexture::AnyPendingOverlaps(range) || AnyShadowedOverlaps(region.begin, bytes);
 }
 
-bool GuestBufferMemory::bindableInPlace(std::uint64_t offset, bool addressable) const {
+bool GuestBufferMemory::bindableInPlace(const Region& region, std::uint64_t offset, bool addressable) const {
     if (adjustedRegions && !addressable) return offset % 4 == 0;
+    if (largeAdjustedRegions && region.end - region.begin > gpuCopyLimit() && offset % 4 == 0) return true;
     return offset % context.limits.minStorageBufferOffsetAlignment == 0;
 }
 
@@ -7802,7 +7833,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
             // record the copies: UploadFinish then binds the region in place).
             region.adaptiveInPlace = Recorder::Active() != nullptr && stagingWanted(region, addressable) && adaptiveInPlace(region, true);
             bool staged = Recorder::Active() != nullptr && stagingEligible(region, addressable);
-            const bool misaligned = !bindableInPlace(HostImportOffset(*entry, region.begin), addressable);
+            const bool misaligned = !bindableInPlace(region, HostImportOffset(*entry, region.begin), addressable);
             if (staged) {
                 const auto allocateStart = std::chrono::steady_clock::now();
                 region.buffer = regionShadow(region, addressable);
@@ -8043,7 +8074,7 @@ void GuestBufferMemory::UploadFinish(bool addressable, std::optional<std::pair<s
             // A staged region (see stagingEligible) is copied out of the import even when aligned;
             // without a recorder to record the copies it binds in place like any other.
             const bool staged = recorder != nullptr && stagingEligible(region, addressable);
-            if (entry != nullptr && !staged && bindableInPlace(HostImportOffset(*entry, region.begin), addressable)) {
+            if (entry != nullptr && !staged && bindableInPlace(region, HostImportOffset(*entry, region.begin), addressable)) {
                 region.direct = entry;
                 region.runCut = runImport;
                 if (runImport && profile) {
@@ -8265,6 +8296,7 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
         if (!shared) std::memcpy(region.buffer->Bytes().data(), region.snapshot.data(), region.snapshot.size());
         readBytes += region.snapshot.size();
     }
+    uploadCopiedBytes.fetch_add(readBytes, std::memory_order_relaxed);
     if (sparseSpans) insertUploaded(context, region.begin, region.backed, allocated, usage, region.buffer, 0, std::move(sparseSpans));
     region.snapshot.clear();
     if (uploadGeneration != 0 && uploadUnchanged(region.begin, region.sparse, region.backed, static_cast<std::size_t>(allocated), uploadGeneration)) insertUploaded(context, region.begin, region.backed, static_cast<std::size_t>(allocated), usage, region.buffer, uploadGeneration);

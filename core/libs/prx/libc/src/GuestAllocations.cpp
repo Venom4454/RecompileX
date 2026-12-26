@@ -1121,7 +1121,8 @@ bool GuestAllocationsSetUse_nid_no_patch(const std::vector<UseSpan>& spans) {
             cursor = std::max(finish, cursor + 1);
             const bool settles = range->use == Use::Unsettled && span.serial != 0 && range->backingSerial == span.serial;
             const bool changes = range->use == Use::Unused && (span.use == Use::Used || span.use == Use::Margin);
-            if (from >= to || (!settles && !changes)) continue;
+            const bool returns = (range->use == Use::Used || range->use == Use::Margin) && span.returned && span.use != Use::Used && range->backingSerial == span.serial;
+            if (from >= to || (!settles && !changes && !returns)) continue;
             std::map<std::uint64_t, std::shared_ptr<const Range>> pieces;
             const auto piece = [&](std::uint64_t first, std::uint64_t last, Use use) {
                 if (first >= last) return;

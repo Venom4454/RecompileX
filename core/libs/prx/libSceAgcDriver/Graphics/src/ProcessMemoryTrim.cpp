@@ -1,10 +1,15 @@
 #include "prx/libSceAgcDriver/Graphics/include/ProcessMemoryTrim.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 #ifdef __APPLE__
 #include <malloc/malloc.h>
@@ -19,10 +24,14 @@ constexpr std::uint64_t ShortProcessMemory = 1536ull << 20u;
 constexpr std::uint64_t CriticalProcessMemory = 768ull << 20u;
 constexpr std::uint64_t ShortIdlePresents = 30;
 constexpr std::uint64_t CriticalIdlePresents = 8;
+constexpr std::uint64_t CopyIdleRounds = 4;
 constexpr auto IdleInterval = std::chrono::seconds(1);
 constexpr auto BufferIdle = std::chrono::seconds(2);
 constexpr auto HeapInterval = std::chrono::seconds(10);
 constexpr auto ReportInterval = std::chrono::seconds(10);
+constexpr auto EmptyInterval = std::chrono::seconds(10);
+constexpr auto LongestEmptyInterval = std::chrono::seconds(160);
+constexpr std::uint64_t WorthReturning = 64ull << 20u;
 
 bool memoryLow() {
     const auto left = ProcessMemoryLeft();
@@ -43,8 +52,9 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     const auto left = ProcessMemoryLeft().value_or(LowProcessMemory);
     const auto presents = idlePresents(left);
     const auto images = ReleaseIdleStorageImages(presents) + ReleaseIdleDepthPlaneCopies(presents);
-    std::uint64_t buffers = 0;
-    if (context.bufferPool != nullptr) buffers = left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
+    std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds);
+    if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
+    returnEmpty(now);
     imageBytes += images;
     bufferBytes += buffers;
     if (imageBytes + bufferBytes != 0 && now - reported >= ReportInterval) {
@@ -54,6 +64,17 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
         bufferBytes = 0;
     }
     return images + buffers;
+}
+
+std::uint64_t ProcessMemoryTrim::returnEmpty(std::chrono::steady_clock::time_point now) {
+    static const bool disabled = std::getenv("APS5_NO_EMPTY_MEMORY_RETURN") != nullptr;
+    if (disabled || now < emptyNext) return 0;
+    const auto returned = ReturnEmptyMemory([] {
+        if (auto* recorder = Recorder::Active(); recorder != nullptr) recorder->Sync();
+    });
+    emptyInterval = returned >= WorthReturning || emptyInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(emptyInterval * 2, LongestEmptyInterval);
+    emptyNext = std::chrono::steady_clock::now() + emptyInterval;
+    return returned;
 }
 
 std::uint64_t ProcessMemoryTrim::ReleaseHeap(std::chrono::steady_clock::time_point now) {

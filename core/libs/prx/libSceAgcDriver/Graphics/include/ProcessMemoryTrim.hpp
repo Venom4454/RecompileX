@@ -13,9 +13,13 @@ public:
     std::uint64_t ReleaseHeap(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
 private:
+    std::uint64_t returnEmpty(std::chrono::steady_clock::time_point now);
+
     std::chrono::steady_clock::time_point idleReleased{};
     std::chrono::steady_clock::time_point heapReleased{};
     std::chrono::steady_clock::time_point reported{};
+    std::chrono::steady_clock::time_point emptyNext{};
+    std::chrono::steady_clock::duration emptyInterval{};
     std::uint64_t imageBytes = 0;
     std::uint64_t bufferBytes = 0;
 };

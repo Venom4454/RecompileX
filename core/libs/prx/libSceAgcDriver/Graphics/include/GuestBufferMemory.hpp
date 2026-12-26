@@ -381,6 +381,12 @@ struct RetainedAddressSpace {
 };
 void ClearRetainedSpaces(VkDevice device);
 void ClearUploadCopies(VkDevice device);
+struct UploadCopyCounts {
+    std::uint64_t copiedBytes = 0;
+    std::uint64_t keptBytes = 0;
+};
+UploadCopyCounts UploadCopyTotals();
+std::uint64_t ReleaseIdleUploadCopies(std::uint64_t rounds);
 std::size_t RetainedSpaceCount();
 
 struct AddressCopy {
@@ -438,6 +444,7 @@ public:
     void AllowPassStaging() { passStaging = true; }
     void DisallowAddressStaging() { addressStaging = false; }
     void AllowAdjustedRegions() { adjustedRegions = true; }
+    void AllowLargeAdjustedRegions() { largeAdjustedRegions = true; }
     std::vector<const ImageMirror*> HeldMirrors() const;
     bool EvictMirror(const std::shared_ptr<ImageMirror>& mirror);
     bool WasEvicted(std::uint64_t address) const;
@@ -691,7 +698,7 @@ private:
     bool adaptiveInPlace(const Region& region, bool use) const;
     bool overlayCandidate(const Region& inside, bool readOnly) const;
     void resolveOverlays();
-    bool bindableInPlace(std::uint64_t offset, bool addressable) const;
+    bool bindableInPlace(const Region& region, std::uint64_t offset, bool addressable) const;
     // Records the import-to-buffer copies of the given gpuCopy regions into the open batch, with
     // the barriers that order them after earlier recorded writes and before the shaders reading them.
     void recordGpuCopies(std::span<Region* const> copies, bool addressable);
@@ -715,6 +722,7 @@ private:
     bool passStaging = false;
     bool addressStaging = true;
     bool adjustedRegions = false;
+    bool largeAdjustedRegions = false;
     bool addressStores = false;
     std::size_t declaredWrites = 0;
     std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> storedPages;

@@ -100,16 +100,22 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
-- **P0 — Player build with lane order in every pipeline on the Mac.** With the user's approval, run
+- **P0 — Player build with less wired memory on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: the small ray tracing tree.** The log must name the counters of the sort
-  (26,423 words) as `count in lane order` with its program address, not only with `program 0x0`. If it
-  has `left a loop that did not end`, take the `region` lines after it and check the sorted keys first.
-  Rows that are there twice or missing with the right order mean that a store or a load was lost. Then
-  look at the program that writes the keys (16 groups), at staged copies
-  (`APS5_NO_ATOMIC_STAGING=1`, `APS5_NO_WRITTEN_SHADOW=1`) and at the unused memory
-  (`APS5_UNUSED_MEMORY_FROM_MIB=0`). `APS5_LOOP_LIMIT=0` turns the
-  limit off, `APS5_ORDERED_SHARED_ATOMICS=0` the lane order, `APS5_NO_SLOW_DISPATCH_PARTS=1` the parts,
+- **P0 — PRAGMATA: the first frames of the level.** Look for `gave back` lines, `wired MB` (9.8 GB
+  before), the active `buffer` memory (0.7 GB before) and `in the system percent`. `player: app state`
+  lines tell whether iOS put the app aside when its limit fell to 6 GB. Then see where a frame's time
+  goes and whether the picture is really black. `APS5_NO_EMPTY_MEMORY_RETURN=1` keeps zeros in the
+  imports.
+- **PRAGMATA: storage images in the level.** One frame reads about 620 MB of images from title memory
+  and writes 350 MB back, because the cache is held at its smallest size of 512 MB while memory is
+  short. See whether it grows once memory is free.
+- **PRAGMATA: the small ray tracing tree.** Two of 756 sorted rows were there twice and two were
+  missing in the 10:56 log. If the log has `left a loop that did not end`, take the `region` lines after
+  it and check the sorted keys first. Then look at the program that writes the keys (16 groups), at
+  staged copies (`APS5_NO_ATOMIC_STAGING=1`, `APS5_NO_WRITTEN_SHADOW=1`) and at the unused memory
+  (`APS5_UNUSED_MEMORY_FROM_MIB=0`). `APS5_LOOP_LIMIT=0` turns the limit off,
+  `APS5_ORDERED_SHARED_ATOMICS=0` the lane order, `APS5_NO_SLOW_DISPATCH_PARTS=1` the parts,
   `APS5_SLOW_BATCH_MS=0` the separation too and `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file.
 - **Coherent loads as atomic loads on Apple devices.** `APS5_COHERENT_ATOMIC_LOADS` is part of the
   shader cache key, so turning it on discards the stored shaders. Do it together with the next change

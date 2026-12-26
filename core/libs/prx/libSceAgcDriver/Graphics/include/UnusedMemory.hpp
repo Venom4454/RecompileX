@@ -2,6 +2,7 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_UNUSEDMEMORY_HPP
 
 #include <cstdint>
+#include <functional>
 
 namespace AgcDriver::Graphics {
 
@@ -20,6 +21,8 @@ struct UnusedMemoryCounts {
     std::uint64_t unwatchedBytes = 0;
     std::uint64_t zeroBytes = 0;
     std::uint64_t releasedBytes = 0;
+    std::uint64_t returnedBytes = 0;
+    std::uint64_t returnedChanges = 0;
     double footprintFellMib = 0.0;
 };
 
@@ -30,6 +33,7 @@ void ClassifyUnusedMemory();
 void SettleUnusedMemory();
 bool OverlapsUnusedMemory(std::uint64_t address, std::uint64_t bytes);
 bool TakeMemoryIntoUse(std::uint64_t address, std::uint64_t bytes, const char* user);
+std::uint64_t ReturnEmptyMemory(const std::function<void()>& finishGpuWork, std::uint64_t leastBytes = std::uint64_t{16} << 20u);
 UnusedMemoryCounts UnusedMemoryTotals();
 
 }

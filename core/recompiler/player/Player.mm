@@ -176,6 +176,12 @@ NSString* SceneState(UISceneActivationState state) {
     }
 }
 
+void ReportAppState(NSString* event) {
+    const double available = static_cast<double>(os_proc_available_memory()) / (1024.0 * 1024.0);
+    NSProcessInfo* process = NSProcessInfo.processInfo;
+    std::fprintf(stderr, "player: app state %s, %.0f MB free, heat %ld, low power %d\n", event.UTF8String, available, static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0);
+}
+
 void ReportGeometry(NSString* moment, NSArray<UIWindow*>* windows) {
     UIScreen* screen = UIScreen.mainScreen;
     NSMutableString* text = [NSMutableString stringWithFormat:@"geometry %@: main screen %@ native %@ scale %.1f", moment,
@@ -767,6 +773,7 @@ BOOL AttachWindow(UIWindow* window) {
 @property(nonatomic, strong) UIView* displayMetal;
 @property(nonatomic, copy) NSString* displayReport;
 @property(nonatomic, assign) NSInteger displayAttempts;
+@property(nonatomic, strong) dispatch_source_t memoryPressure;
 @end
 
 @implementation RxPlayerDelegate
@@ -788,8 +795,28 @@ BOOL AttachWindow(UIWindow* window) {
     [self.window makeKeyAndVisible];
     for (NSNotificationName name in @[UISceneDidActivateNotification, UISceneWillEnterForegroundNotification, UISceneWillConnectNotification])
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sceneChanged:) name:name object:nil];
+    for (NSNotificationName name in @[UIApplicationWillResignActiveNotification, UIApplicationDidBecomeActiveNotification, UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification, UIApplicationDidReceiveMemoryWarningNotification, NSProcessInfoThermalStateDidChangeNotification, NSProcessInfoPowerStateDidChangeNotification])
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appStateChanged:) name:name object:nil];
+    [self watchMemoryPressure];
     ReportGeometry(@"launch", @[self.window]);
     return YES;
+}
+
+- (void)appStateChanged:(NSNotification*)notification {
+    ReportAppState(notification.name);
+}
+
+- (void)watchMemoryPressure {
+    self.memoryPressure = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (self.memoryPressure == nil) return;
+    __weak RxPlayerDelegate* weakSelf = self;
+    dispatch_source_set_event_handler(self.memoryPressure, ^{
+        dispatch_source_t source = weakSelf.memoryPressure;
+        if (source == nil) return;
+        const unsigned long level = dispatch_source_get_data(source);
+        ReportAppState(level & DISPATCH_MEMORYPRESSURE_CRITICAL ? @"memory pressure critical" : level & DISPATCH_MEMORYPRESSURE_WARN ? @"memory pressure warning" : @"memory pressure normal");
+    });
+    dispatch_resume(self.memoryPressure);
 }
 
 - (NSArray<UIWindow*>*)ownedWindows {

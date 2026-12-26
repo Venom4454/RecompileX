@@ -76,6 +76,7 @@ struct UseSpan {
     std::uint64_t end = 0;
     std::uint64_t serial = 0;
     Use use = Use::Used;
+    bool returned = false;
 };
 
 extern "C" {

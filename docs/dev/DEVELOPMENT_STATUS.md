@@ -191,6 +191,30 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The level is reached, the phone is out of memory (December 26, 2026, 14:54, user log of player
+`c04a46ec`).** The run took 423 seconds instead of 188. The second loading screen ended and the title
+drew the first frames of the level, a black picture, at one frame in ten seconds. Then iOS ended it.
+
+- *Finding.* The lane order now covers the variant of the sort (`0x70427c2300`). The small tree no longer
+  loops: the log has no loop that was left and no GPU error.
+- *Finding.* The app itself had 0.9 GB left. The phone had about 100 MB free, because 9.8 of its 12 GB
+  were wired: 4.6 GB of title memory and 3 GB of images and buffers for the GPU. iOS had compressed
+  1.4 GB of the 1.7 GB heap. 62 to 70 percent of the processor time was spent in the system, and a draw
+  or dispatch took about 25 ms instead of one. The low frame rate is this shortage, not the GPU.
+- *Finding.* At 387 seconds the memory limit of the app fell from 8 GB to 6 GB. All earlier runs kept
+  8 GB until the end. The reason is not in the log.
+- *Change.* Buffers whose start is not a multiple of 16 bytes were copied by the CPU when they are larger
+  than 1 MiB and the program is a dispatch or loads through addresses. At the start of the level that
+  were about 1,100 copies with 13 GB, and 560 MB of them stayed allocated. Such buffers are now bound in
+  place, and the shader adds the rest of the offset, as it already did for simple draws.
+- *Change.* Copies that nothing uses for four trim rounds are dropped when memory is low.
+- *Change.* 917 MB of the wired title memory held only zeros in blocks of 1 MiB. Under memory pressure
+  runs of at least 4 MiB of zeros leave the imports again, after the GPU is idle and with the writes to
+  them watched. The random tests of the unused memory do this between their steps (3,000 seeds).
+- *Change.* The player logs when iOS changes its state, memory pressure, heat and Low Power Mode.
+- *Not known.* What the picture shows once frames come faster, and how much of the shortage is left. The
+  two doubled rows of the entry below can't be checked, because nothing failed and no dump was written.
+
 **The sort ran without lane order (December 26, 2026, 10:56, user log of player `dfd67db4`).** The
 run took about 188 seconds. The process used 4.4 to 5.3 GB. The chains ran in order, the small tree over
 1,008 instances hung the GPU again, and the log held the memory of that job for the first time.
