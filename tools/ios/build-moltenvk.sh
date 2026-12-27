@@ -73,7 +73,11 @@ text = path.read_text(encoding="utf-8")
 split = "(lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]) - meshPrims * sizeof(uint32_t[4])) / 2;"
 if text.count(split) != 1:
     sys.exit(f"{path} no longer splits the mesh memory as expected")
-path.write_text(text.replace(split, "lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]);"), encoding="utf-8")
+text = text.replace(split, "lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]);")
+listed = "void MVKDevice::encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVKResourceUsageStages stage) {\n"
+if text.count(listed) != 1:
+    sys.exit(f"{path} no longer lists the addressable buffers as expected")
+path.write_text(text.replace(listed, listed + "\tif (hasResidencySet()) { return; }\n"), encoding="utf-8")
 PYTHON
 [ "$(cat "$work/MoltenVK/ExternalRevisions/SPIRV-Cross_repo_revision")" = "$cross_revision" ] || { echo "MoltenVK $revision names another SPIRV-Cross revision" >&2; exit 1; }
 

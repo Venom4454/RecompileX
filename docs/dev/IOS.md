@@ -382,7 +382,8 @@ commits, because the released 1.4.2 has no `VK_EXT_mesh_shader`:
 The MoltenVK change splits Metal's 32 KiB of threadgroup memory in fixed halves between
 a mesh shader's shared variables and its outputs. The script makes it report the whole
 amount for each, because the sum depends on the shader; Metal refuses a pipeline that
-needs more in total. Two scripts change SPIRV-Cross:
+needs more in total. The script also stops MoltenVK from listing every addressable buffer
+for each pass when a residency set already holds them. Two more scripts change SPIRV-Cross:
 [`localize_mesh_outputs.py`](../../tools/ios/localize_mesh_outputs.py) keeps mesh outputs in
 each thread's own memory, and [`keep_loop_values.py`](../../tools/ios/keep_loop_values.py)
 corrects loops that end in more than one block. MoltenVK and SPIRV-Cross are under the

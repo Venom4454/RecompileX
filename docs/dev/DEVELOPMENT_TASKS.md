@@ -135,6 +135,12 @@ reset or discard unique commits or edits to recover repository access.
   - `[draw] pipelined`: the time per recorded draw (665 us before) and the drains of the queue.
   - `[present]`: the GPU's share of a frame (118 to 160 of 380 ms now, 20 to 50 before).
   - `[refresh-waits]`: images that still wait for the GPU. There is no such line when none did.
+  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them. It should fall well below 6 to 7 of ten
+    seconds. If something flickers or shows old data, take the line with `encodeGPUAddressableBuffers` out of
+    `tools/ios/build-moltenvk.sh` and compare.
+
+  Compile the driver for the A12 and newer (`-march=armv8.3-a`, for faster atomic operations) together with the next
+  change that discards the stored shaders: the instruction set is part of their key.
 
   Where the GPU is the limit, as in the opening screens: smaller half-precision math on the phone (its own NaN bits,
   native minimum, maximum and reciprocal) and no fault checks on constants that were all readable. Both discard stored

@@ -191,6 +191,24 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA's frame rate: three causes on the title screen (December 27, 2026, from the 13:15 log).** Changed in source,
+not measured on the phone yet.
+
+- *Finding.* A frame takes about 385 ms. The main graphics queue waits 90 ms of it for the GPU, for the arguments of two
+  indirect draws. It waits another 170 ms for the thread that records the draws.
+- *Finding.* That thread, `draw-commit`, is the one that everything waits for, but it ran at normal priority while the
+  queue workers ran at the highest. In 47 % of the samples it had work, and it got 29 % of a core.
+- *Finding.* MoltenVK encodes all passes on one thread. For every pass with a program that uses addresses it listed
+  every addressable buffer of the title as read and written, although a residency set already keeps them available.
+  About 45 submits a frame then hand such lists to the system. The threads without a name, mostly this one, took 6 to
+  7 of ten seconds, more than half of it in the system. It delays the GPU's start and keeps such passes from overlapping.
+- *Change.* `draw-commit` gets the same priority as the queue workers, and so does MoltenVK's thread.
+- *Change.* The player's MoltenVK no longer lists the buffers when a residency set exists. Vulkan's barriers still order
+  the passes, as they do for all other buffers.
+- *Finding.* The same GPU work took about three times as long as on December 26 (storage uploads of 174 MiB: 3.6 ms
+  instead of 1.1), and the fast cores ran at about 1.5 GHz. The phone lowers both clocks, so less work per frame counts
+  more than spreading it.
+
 **PRAGMATA reaches the title screen again and stops over one compute program (December 27, 2026, from the 13:15 log).**
 The run used `5899c1984cc` with "Draw on more cores" on. It passed the second loading screen without a memory error.
 
@@ -213,7 +231,7 @@ The run used `5899c1984cc` with "Draw on more cores" on. It passed the second lo
 - *Change.* When a compute program is refused, the log also gets its code.
 - *Finding.* The pinned SPIRV-Cross also writes exchanges between lanes, and derivatives, into `?:`, `&&` and `||`. SPIR-V
   runs them for all lanes; Metal then runs them only where the condition holds, and the other lanes read undefined
-  values. At least 88 of the 554 stored modules are written that way. Whether this shows in the picture, for example as
+  values. 142 of the 554 stored modules are written that way. Whether this shows in the picture, for example as
   the noise on the Moon, is not known.
 - *Change.* The build script adds seven upstream corrections to SPIRV-Cross. No stored module has a lane exchange inside a
   condition any more. Two related corrections (`bf0e342`, `83fa691`) stay out: with them valid loops fail.
