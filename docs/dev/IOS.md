@@ -375,7 +375,9 @@ commits, because the released 1.4.2 has no `VK_EXT_mesh_shader`:
   which is not merged upstream;
 - SPIRV-Cross `6c09849f`, the revision that MoltenVK names, with the fixes of
   [pull request 2686](https://github.com/KhronosGroup/SPIRV-Cross/pull/2686), which is
-  merged upstream.
+  merged upstream, and seven later upstream corrections (`cross_corrections` in the script).
+  The most important ones keep operations between lanes out of `?:`, `&&` and `||`, where
+  Metal runs them only for some of the lanes.
 
 The MoltenVK change splits Metal's 32 KiB of threadgroup memory in fixed halves between
 a mesh shader's shared variables and its outputs. The script makes it report the whole

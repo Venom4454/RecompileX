@@ -211,6 +211,14 @@ The run used `5899c1984cc` with "Draw on more cores" on. It passed the second lo
 - *Evidence.* Of about 4,900 random valid modules, 31 failed before; none of about 25,000 fails now. All 554 modules
   of the stored programs give the same Metal source as before. The Mac has not built this MoltenVK yet.
 - *Change.* When a compute program is refused, the log also gets its code.
+- *Finding.* The pinned SPIRV-Cross also writes exchanges between lanes, and derivatives, into `?:`, `&&` and `||`. SPIR-V
+  runs them for all lanes; Metal then runs them only where the condition holds, and the other lanes read undefined
+  values. At least 88 of the 554 stored modules are written that way. Whether this shows in the picture, for example as
+  the noise on the Moon, is not known.
+- *Change.* The build script adds seven upstream corrections to SPIRV-Cross. No stored module has a lane exchange inside a
+  condition any more. Two related corrections (`bf0e342`, `83fa691`) stay out: with them valid loops fail.
+- *Limit.* MoltenVK's cache keeps the Metal source of programs that were converted before. Those keep the old text
+  until they are converted again, which needs the user's approval.
 
 **PRAGMATA stops in the second loading screen, for lack of GPU memory (December 27, 2026, from the 12:02 log).** The
 run used `78ac1d5bd7c` with "Draw on more cores" off. A run with it on closed as well, but its log was

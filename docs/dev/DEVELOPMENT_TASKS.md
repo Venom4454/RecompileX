@@ -125,6 +125,10 @@ reset or discard unique commits or edits to recover repository access.
 - **P0 — PRAGMATA: leave the options and start a new game.** The compute program that MoltenVK refused is built again
   before the next start. If a program is still refused, the log has its code after the first refusal: convert it on
   Linux with the changed SPIRV-Cross.
+- **P0 — PRAGMATA: convert the stored programs with lane exchanges again.** Ask first: the first start afterwards takes some
+  minutes longer. Change the generator word of modules with group or derivative operations before
+  `vkCreateShaderModule`; then only those get a new place in MoltenVK's cache, and nothing is deleted. Compare the Moon,
+  the keys of the ray tracing trees and the picture before and after.
 - **P0, first priority — PRAGMATA: frame rate.** The title screen still runs at 2.3 to 2.9 frames a second
   (`5899c1984cc`, 2.7 with `af4117229d9`). In the log look at:
   - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.

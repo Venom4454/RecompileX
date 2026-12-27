@@ -56,6 +56,7 @@ class KeepLoopValuesTests(unittest.TestCase):
         place = script.index('python3 "$loop_values" "$work/SPIRV-Cross"')
         self.assertLess(place, script.index("./fetchDependencies"))
         self.assertGreater(place, script.index('python3 "$mesh_outputs" "$work/SPIRV-Cross"'))
+        self.assertLess(script.index('"$work/cross-correction.patch"'), place)
 
 
 if __name__ == "__main__":
