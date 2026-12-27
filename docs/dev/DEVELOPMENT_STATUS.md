@@ -203,9 +203,9 @@ the first priority.
   waits, captures, and reads and writes of the title's own threads all waited for it.
 - *Change.* The scan for stores through addresses recognises the address of the lock table: both words from its
   specialization constants, and an index that cannot leave the table. Every other store still counts.
-- *Tested.* Of 155 stored title programs translated as on the phone, some of them twice, the answer changes only for this one. The scan's new tests, the
-  64-bit image tests with locks and the 62 driver tests in three modes give the expected results. The gain on
-  the phone is not measured.
+- *Tested.* Of 155 stored title programs translated as on the phone, some of them twice, the answer changes only
+  for this one. The scan's new tests, the 64-bit image tests with locks and the 62 driver tests in three
+  modes give the expected results. The gain on the phone is not measured.
 
 **Settings, and the first start of a new game (December 26, 2026, 21:45 and 22:05, user logs of player
 `74f4fb16132`).** Both runs passed the place of the GPU hang and reached the title screen. None of the new
