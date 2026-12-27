@@ -810,6 +810,8 @@ public:
     static void AddGpuTiming(CommandClass which, double nanoseconds, std::uint64_t bytes);
     // Presentations, so the [gputime] class totals can be given per present.
     static void CountPresent();
+    static std::vector<std::uint32_t> GuestCode(std::uint64_t program);
+    static bool ReadGuestWords(std::uint64_t address, std::span<std::uint32_t> words);
     // Presentations so far (never reset): a frame clock for policies that count per frame, such as
     // StorageTexture's write-back hysteresis.
     static std::uint64_t Presents();

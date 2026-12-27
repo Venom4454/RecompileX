@@ -48,6 +48,7 @@ struct WriteIndexOutcomes {
 WriteIndexOutcomes WriteIndexOutcomesCounted();
 std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage = false);
 std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents);
+std::vector<std::pair<std::uint64_t, std::uint64_t>> SampledSurfaceSpans();
 std::uint64_t StorageReclaimScans();
 struct StorageTextureBudgetSnapshot {
     std::optional<std::uint32_t> heap;

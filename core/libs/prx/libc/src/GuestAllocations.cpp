@@ -1015,7 +1015,7 @@ Lease GuestAllocationsAcquireMapped_nid_no_patch(const Mapped& mapped) {
     std::sort(targets.begin(), targets.end(), [](const auto& a, const auto& b) { return a->first < b->first; });
     auto ranges = std::make_shared<Lease::Ranges>();
     const auto continues = [](const Range& before, const Range& after) {
-        return before.address + before.bytes == after.address && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable() && (before.use == Use::Unused) == (after.use == Use::Unused);
+        return before.address + before.bytes == after.address && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable() && KeptOut(before.use) == KeptOut(after.use);
     };
     for (const auto target : targets) {
         if (!ranges->empty() && target->first < ranges->back()->address + ranges->back()->bytes) continue;
@@ -1120,7 +1120,7 @@ bool GuestAllocationsSetUse_nid_no_patch(const std::vector<UseSpan>& spans) {
             const auto to = std::min(span.end, finish);
             cursor = std::max(finish, cursor + 1);
             const bool settles = range->use == Use::Unsettled && span.serial != 0 && range->backingSerial == span.serial;
-            const bool changes = range->use == Use::Unused && (span.use == Use::Used || span.use == Use::Margin);
+            const bool changes = KeptOut(range->use) && (span.use == Use::Used || span.use == Use::Margin);
             const bool returns = (range->use == Use::Used || range->use == Use::Margin) && span.returned && span.use != Use::Used && range->backingSerial == span.serial;
             if (from >= to || (!settles && !changes && !returns)) continue;
             std::map<std::uint64_t, std::shared_ptr<const Range>> pieces;

@@ -14,12 +14,15 @@ public:
 
 private:
     std::uint64_t returnEmpty(std::chrono::steady_clock::time_point now);
+    std::uint64_t setTexturesAside(std::chrono::steady_clock::time_point now);
 
     std::chrono::steady_clock::time_point idleReleased{};
     std::chrono::steady_clock::time_point heapReleased{};
     std::chrono::steady_clock::time_point reported{};
     std::chrono::steady_clock::time_point emptyNext{};
     std::chrono::steady_clock::duration emptyInterval{};
+    std::chrono::steady_clock::time_point asideNext{};
+    std::chrono::steady_clock::duration asideInterval{};
     std::uint64_t imageBytes = 0;
     std::uint64_t bufferBytes = 0;
 };

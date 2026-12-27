@@ -3012,6 +3012,14 @@ void Recorder::NoteAccess(CommandClass which, const Access& access) {
     for (const auto& [image, written] : access.images) tracker.images.push_back({image, written, access.stages});
 }
 
+std::vector<std::uint32_t> Recorder::GuestCode(std::uint64_t program) {
+    return guestCode(program);
+}
+
+bool Recorder::ReadGuestWords(std::uint64_t address, std::span<std::uint32_t> words) {
+    return readArguments(address, words);
+}
+
 void Recorder::CountPresent() {
     {
         std::lock_guard lock(presentMarkMutex);

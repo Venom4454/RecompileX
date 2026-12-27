@@ -161,6 +161,7 @@ struct GuestBufferMemory::UnusedSpace {
         std::uint64_t end = 0;
         std::uint64_t coreBegin = 0;
         std::uint64_t coreEnd = 0;
+        bool readable = true;
     };
     std::shared_ptr<Buffer> zero;
     std::vector<Span> spans;
@@ -1883,7 +1884,7 @@ bool importStaysWatched(const Context& context, HostImports& state, const Import
 }
 
 bool sameAccess(const GuestAllocations::Range& before, const GuestAllocations::Range& after) {
-    return before.HostReadable() && after.HostReadable() && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable() && (before.use == GuestAllocations::Use::Unused) == (after.use == GuestAllocations::Use::Unused);
+    return before.HostReadable() && after.HostReadable() && before.readable == after.readable && before.writable == after.writable && before.gpu == after.gpu && before.HostWritable() == after.HostWritable() && GuestAllocations::KeptOut(before.use) == GuestAllocations::KeptOut(after.use);
 }
 
 bool continuesRun(const GuestAllocations::Range& before, const GuestAllocations::Range& after) {
@@ -1968,7 +1969,7 @@ bool joinedWithin(const HostImports& state, std::uint64_t begin, std::uint64_t e
 
 RunBounds importRunBounds(const GuestAllocations::Lease& lease, std::uint64_t address, std::uint64_t largest = std::numeric_limits<std::uint64_t>::max(), std::uint64_t budget = 0) {
     const auto index = leasedIndexContaining(lease, address);
-    if (index == lease.size() || lease[index]->use == GuestAllocations::Use::Unused) return {};
+    if (index == lease.size() || GuestAllocations::KeptOut(lease[index]->use)) return {};
     const RunBounds single{index, index, true};
     const auto& containing = *lease[index];
     const auto& state = Imports();
@@ -2036,7 +2037,7 @@ bool runCovers(const GuestAllocations::Lease& lease, std::uint64_t begin, std::u
 
 ImportRun crossedRun(const GuestAllocations::Lease& lease, std::uint64_t begin, std::uint64_t end) {
     auto last = leasedIndexContaining(lease, begin);
-    if (last == lease.size() || lease[last]->use == GuestAllocations::Use::Unused) return {};
+    if (last == lease.size() || GuestAllocations::KeptOut(lease[last]->use)) return {};
     const auto first = last;
     while (lease[last]->address + lease[last]->bytes < end) {
         if (last + 1 == lease.size() || !continuesRun(*lease[last], *lease[last + 1])) return {};
@@ -6088,11 +6089,11 @@ void clearUnusedZero(VkDevice device) {
     shared.device = VK_NULL_HANDLE;
 }
 
-void appendUnusedRanges(const Buffer& zero, std::uint64_t begin, std::uint64_t end, std::vector<ShaderRecompiler::BdaAbi::Range>& ranges) {
+void appendUnusedRanges(const Buffer& zero, std::uint64_t begin, std::uint64_t end, bool readable, std::vector<ShaderRecompiler::BdaAbi::Range>& ranges) {
     namespace Abi = ShaderRecompiler::BdaAbi;
     for (auto at = begin; at < end;) {
         const auto to = std::min(end, at + UnusedZeroBytes);
-        ranges.push_back({at, to, zero.DeviceAddress(), Abi::Read | Abi::Write | Abi::Spill | Abi::Masked, 0});
+        ranges.push_back({at, to, zero.DeviceAddress(), (readable ? Abi::Read : 0u) | Abi::Write | Abi::Spill | Abi::Masked, 0});
         if (to == end) break;
         at = to - UnusedMemoryMarginBytes;
     }
@@ -6145,10 +6146,11 @@ std::shared_ptr<const GuestBufferMemory::UnusedSpace> GuestBufferMemory::collect
     using GuestAllocations::Use;
     std::shared_ptr<UnusedSpace> unused;
     for (std::size_t index = 0; index < lease.size(); ++index) {
-        if (lease[index]->use != Use::Unused) continue;
+        const auto use = lease[index]->use;
+        if (!GuestAllocations::KeptOut(use)) continue;
         const auto first = index;
-        while (index + 1 < lease.size() && lease[index + 1]->use == Use::Unused && continuesRun(*lease[index], *lease[index + 1])) ++index;
-        const auto margin = [&](const GuestAllocations::Range& neighbor, bool joined) { return joined && neighbor.use == Use::Margin ? std::min<std::uint64_t>(neighbor.bytes / 2, UnusedMemoryOverlapBytes) : 0; };
+        while (index + 1 < lease.size() && lease[index + 1]->use == use && continuesRun(*lease[index], *lease[index + 1])) ++index;
+        const auto margin = [&](const GuestAllocations::Range& neighbor, bool joined) { return joined && use == Use::Unused && neighbor.use == Use::Margin ? std::min<std::uint64_t>(neighbor.bytes / 2, UnusedMemoryOverlapBytes) : 0; };
         const auto& front = *lease[first];
         const auto& back = *lease[index];
         const auto access = [&](const GuestAllocations::Range& neighbor) { return neighbor.readable == front.readable && neighbor.writable == front.writable && neighbor.gpu == front.gpu && neighbor.HostWritable() == front.HostWritable(); };
@@ -6161,7 +6163,8 @@ std::shared_ptr<const GuestBufferMemory::UnusedSpace> GuestBufferMemory::collect
             unused = std::make_shared<UnusedSpace>();
             unused->zero = unusedZeroBuffer(context);
         }
-        appendUnusedRanges(*unused->zero, span.begin, span.end, unused->ranges);
+        span.readable = use == Use::Unused;
+        appendUnusedRanges(*unused->zero, span.begin, span.end, span.readable, unused->ranges);
         unused->spans.push_back(span);
     }
     return unused;
@@ -6404,7 +6407,7 @@ void GuestBufferMemory::AcquireRegistered() {
         std::uint64_t coveredEnd = 0;
         std::uint64_t copiedBytes = 0;
         for (const auto& range : lease) {
-            if (!range->HostReadable() || !range->gpu || range->use == GuestAllocations::Use::Unused) continue;
+            if (!range->HostReadable() || !range->gpu || GuestAllocations::KeptOut(range->use)) continue;
             validate(range->address, range->bytes);
             Region region{range->address, range->address + range->bytes, range->HostWritable(), {}, nullptr};
             const HostImport* entry = nullptr;
@@ -7372,6 +7375,15 @@ bool writtenShadowEnabled() {
     return !disabled;
 }
 
+bool deviceLocalCopiesEnabled() {
+#ifdef __APPLE__
+    static const bool enabled = std::getenv("APS5_DEVICE_LOCAL_COPIES") != nullptr;
+    return enabled;
+#else
+    return true;
+#endif
+}
+
 bool atomicStagingEnabled() {
     static const bool disabled = std::getenv("APS5_NO_ATOMIC_STAGING") != nullptr;
     return !disabled;
@@ -7639,7 +7651,7 @@ bool GuestBufferMemory::StagingDecisionsCurrent() const {
 }
 
 bool GuestBufferMemory::stagingWanted(const Region& region, bool addressable) const {
-    if (!stagingAllowed || (addressable && !region.overlay) || region.unstaged || !gpuCopiesEnabled() || region.sparse || region.mirror != nullptr) return false;
+    if (!deviceLocalCopiesEnabled() || !stagingAllowed || (addressable && !region.overlay) || region.unstaged || !gpuCopiesEnabled() || region.sparse || region.mirror != nullptr) return false;
     const auto bytes = region.end - region.begin;
     if (!WritesOverlap(region.begin, static_cast<std::size_t>(bytes))) return false;
     if (region.atomic && atomicStagingEnabled() && bytes <= atomicStageMax()) return true;
@@ -7647,7 +7659,7 @@ bool GuestBufferMemory::stagingWanted(const Region& region, bool addressable) co
 }
 
 bool GuestBufferMemory::overlayCandidate(const Region& inside, bool readOnly) const {
-    return !readOnly && bdaStagingEnabled() && stagingAllowed && addressStaging && gpuCopiesEnabled() && writtenShadowEnabled() && inside.direct != nullptr && inside.mirror == nullptr && !inside.sparse && Recorder::Active() != nullptr;
+    return !readOnly && deviceLocalCopiesEnabled() && bdaStagingEnabled() && stagingAllowed && addressStaging && gpuCopiesEnabled() && writtenShadowEnabled() && inside.direct != nullptr && inside.mirror == nullptr && !inside.sparse && Recorder::Active() != nullptr;
 }
 
 void GuestBufferMemory::resolveOverlays() {
@@ -9339,7 +9351,7 @@ std::vector<ShaderRecompiler::BdaAbi::Range> GuestBufferMemory::AddressRanges() 
         for (const auto& span : unusedSpace->spans) {
             auto cursor = span.coreBegin;
             const auto append = [&](std::uint64_t end) {
-                if (cursor < end) appendUnusedRanges(*unusedSpace->zero, cursor == span.coreBegin ? span.begin : cursor, end == span.coreEnd ? span.end : end, unused);
+                if (cursor < end) appendUnusedRanges(*unusedSpace->zero, cursor == span.coreBegin ? span.begin : cursor, end == span.coreEnd ? span.end : end, span.readable, unused);
             };
             auto cover = std::partition_point(result.begin(), result.end(), [&](const AddressRange& range) { return range.end <= span.coreBegin; });
             for (; cover != result.end() && cover->begin < span.coreEnd; ++cover) {

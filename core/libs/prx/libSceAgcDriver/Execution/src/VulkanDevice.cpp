@@ -17,6 +17,7 @@
 #include "SpirvBackend/SpirvOptimizer.hpp"
 #endif
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PictureReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/CommandCheckpoints.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
@@ -4871,6 +4872,15 @@ FrameDumps& Dumps() {
 
 }
 
+namespace {
+
+void reportPicture(Graphics::Recorder& recorder) {
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    Graphics::PictureReport::FrameEnds({[&] { recorder.Sync(); }, Graphics::Recorder::ReadGuestWords, Graphics::Recorder::GuestCode, Graphics::StorageTexture::Report, Graphics::ReportDepthSurfaces});
+}
+
+}
+
 bool VulkanDevice::PresentDisplayBuffer(const DisplayBuffer& buffer, const DisplayBuffer* plane) {
     state->presentingGuestFrame = true;
     struct ClearGuestFrame {
@@ -4891,6 +4901,7 @@ bool VulkanDevice::PresentDisplayBuffer(const DisplayBuffer& buffer, const Displ
     static const bool storeAtFlip = Graphics::StorageTexture::StoreAtFlipRequested(std::getenv("APS5_STORE_AT_FLIP"));
     if (storeAtFlip) Graphics::StorageTexture::FlushAllPending("flip", state->device);
     else Graphics::StorageTexture::FlushDumpSelected("flip");
+    if (Graphics::PictureReport::Wanted()) reportPicture(*state->recorder);
     auto& dumps = Dumps();
     const bool passthrough = state->surfaceColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT;
     require(!passthrough || DisplayPq(buffer.pixelFormat), "only a PQ display buffer is presented to the HDR10 swapchain");
@@ -7183,6 +7194,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     if (recorder.PacesGpu()) work.inputs = dispatchInputs(*record.shader->program);
     const auto dispatchParts = work.parts = recorder.DispatchParts(work);
     recorder.NoteDispatch(work);
+    if (Graphics::PictureReport::Active()) Graphics::PictureReport::NoteDispatch(work, *record.shader->program);
     const auto gpuTiming = recorder.BeginGpuTiming(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
     AgcDriver::FaultToken faultToken = 0;
     if (state->checkpointMarker != nullptr || state->bufferMarker != nullptr) {

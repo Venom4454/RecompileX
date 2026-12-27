@@ -25,12 +25,14 @@
 #include <span>
 #include <tuple>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 
 namespace AgcDriver::Graphics {
 
 class Buffer;
 class ResidentColor;
+struct ReportedImage;
 class CommandBatch;
 class FlushExclusion {
 public:
@@ -412,6 +414,7 @@ public:
     static std::size_t StoreDrawnLinearTouching(const char* reason, const std::function<bool(std::uint64_t, std::uint64_t)>& touches, bool all);
     static bool AnyPending();
     static void FlushDumpSelected(const char* reason);
+    static void Report(const std::unordered_set<std::uint64_t>& addresses, const std::function<bool(const ReportedImage&)>& sink);
     static bool StoreAtFlipRequested(const char* value);
     static bool StoreAtLabelRequested(const char* value);
     // See PendingSerial: a change of a surface's source outside the registry (a unit shadow

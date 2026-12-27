@@ -6,6 +6,8 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Pm4.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PictureReport.hpp"
+#include "ControlFlow/RequestSerializer.hpp"
 #include "Optimization/ResourceProgram.hpp"
 #include <algorithm>
 #include <chrono>
@@ -299,6 +301,7 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> Driver::materializeDraw
     }
     stageCapture.userDataMask = mask;
     phaseTiming.Phase(DrawRowRecompile);
+    if (Graphics::PictureReport::Active() && stageCapture.compiled != nullptr) Graphics::PictureReport::NoteProgram(program.binary.codeAddress, stageCapture.compiled->variantId, [&] { return ShaderRecompiler::RequestSerializer{}.Serialize(request); });
     return stageCapture.compiled;
 } catch (const DrawCompilePending&) {
     throw;

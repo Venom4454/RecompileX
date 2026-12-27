@@ -15,6 +15,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTextureLayout.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PictureReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
@@ -6543,6 +6544,20 @@ std::uint32_t PendingHtileDepthClearDispatches(std::uint64_t htileAddress) {
         if (surface->active->load(std::memory_order_acquire) && surface->target.htileAddress == htileAddress) pending += surface->clearDispatchesPending;
     }
     return pending;
+}
+
+void ReportDepthSurfaces(const std::function<bool(const ReportedImage&)>& sink) {
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    std::lock_guard lock(surfacesMutex());
+    for (const auto& surface : surfaces()) {
+        const auto& target = surface->target;
+        const auto extent = target.extent;
+        if (!surface->active->load(std::memory_order_acquire) || target.samples != 1u || extent.width < PictureReport::LeastWidth || extent.height < PictureReport::LeastHeight) continue;
+        const std::size_t texelBytes = surface->hostFormat == VK_FORMAT_D16_UNORM || surface->hostFormat == VK_FORMAT_D16_UNORM_S8_UINT ? 2u : 4u;
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+        if (!ReportImage(surface->context, surface->image, region, {target.address, extent.width, extent.height, static_cast<std::uint32_t>(surface->hostFormat), texelBytes}, PictureReport::DepthColumns, sink)) return;
+    }
 }
 
 bool DepthUploadImage(const Context& context) {

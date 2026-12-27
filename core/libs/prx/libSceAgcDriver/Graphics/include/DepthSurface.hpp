@@ -18,6 +18,7 @@ namespace AgcDriver::Graphics {
 
 class Texture;
 class StorageTexture;
+struct ReportedImage;
 
 VkImageView DepthSurfaceView(const Context& context, const DepthTarget& target, bool depthWritten = true, bool stencilTested = false);
 VkImageView DepthSurfaceViewWithStencilWriteIntent(const Context& context, const DepthTarget& target, bool depthWritten, bool stencilTested, bool stencilWritten, std::optional<std::uint8_t> overwrittenStencil = std::nullopt);
@@ -229,6 +230,7 @@ struct DepthClearStatistics {
 };
 DepthClearStatistics DepthClearCounts();
 void SetDepthPlaneClearForTest(bool enabled);
+void ReportDepthSurfaces(const std::function<bool(const ReportedImage&)>& sink);
 
 }
 

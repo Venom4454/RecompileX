@@ -22,6 +22,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MapImportGate.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PictureReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
 // For the declaration of PendingStorageOverlaps, defined below.
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
@@ -6713,6 +6714,29 @@ bool StorageDumpReady() {
     return gate == nullptr || std::filesystem::exists(gate, error);
 }
 
+}
+
+void StorageTexture::Report(const std::unordered_set<std::uint64_t>& addresses, const std::function<bool(const ReportedImage&)>& sink) {
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    std::vector<std::shared_ptr<StorageTexture>> selected;
+    {
+        auto& live = Live();
+        std::lock_guard lock(live.mutex);
+        for (auto* texture : live.textures) {
+            const auto& surface = texture->descriptor;
+            if (surface.width < PictureReport::LeastWidth || surface.height < PictureReport::LeastHeight || !texture->Cached() || !addresses.contains(surface.baseAddress) || BlockWidth(surface.format) != 1u) continue;
+            if (auto alive = texture->weak_from_this().lock()) selected.push_back(std::move(alive));
+        }
+    }
+    std::stable_sort(selected.begin(), selected.end(), [](const auto& left, const auto& right) { return left->attachable > right->attachable; });
+    for (const auto& texture : selected) {
+        const auto& surface = texture->descriptor;
+        const std::size_t texelBytes = BytesPerElement(surface.format);
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, texture->geometry.CopyLayer(0), 1};
+        region.imageOffset = {0, 0, texture->geometry.CopyDepth(0)};
+        if (!ReportImage(texture->context, texture->image, region, {surface.baseAddress, surface.width, surface.height, static_cast<std::uint32_t>(texture->imageFormat), texelBytes}, PictureReport::ColorColumns, sink)) return;
+    }
 }
 
 void StorageTexture::FlushDumpSelected(const char* reason) {

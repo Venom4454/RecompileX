@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureService.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
 #include "ImageTableAbi.hpp"
@@ -664,6 +665,13 @@ void BdaResources::checkFault(const BdaResources& record) const {
     if (report.reason == ShaderRecompiler::BdaAbi::FaultReason::WindowLaneSpill) {
         message << "shader stage " << report.stage << ": a relative write stored " << report.bytes << " in lane " << (report.address >> 32u) << " of vector window slot " << (report.address & 0xffffffffu) << ", which holds a scalar spilled with v_writelane_b32 that a later v_readlane_b32 was replaced with";
         throw std::runtime_error(message.str());
+    }
+    if ((report.reason == ShaderRecompiler::BdaAbi::FaultReason::Permission || report.reason == ShaderRecompiler::BdaAbi::FaultReason::Unmapped) && TakeReadMemoryIntoUse(report.address, report.bytes)) {
+        static std::atomic<std::uint64_t> reads{0};
+        if (const auto count = reads.fetch_add(1, std::memory_order_relaxed) + 1; count <= 16 || (count & (count - 1)) == 0) std::fprintf(stderr, "[unused-memory] a shader read 0x%llx through an address while its texture memory was set aside, time %llu; what read it ended early\n", static_cast<unsigned long long>(report.address), static_cast<unsigned long long>(count));
+        std::memset(record.faultBytes().data(), 0, record.faultBytes().size());
+        record.attachStorePages();
+        return;
     }
     message << "BDA access failed: address=0x" << std::hex << report.address << " instruction=0x" << report.instruction << std::dec << " bytes=" << report.bytes << " stage=" << report.stage << " reason=" << static_cast<std::uint32_t>(report.reason);
     if (report.reason == ShaderRecompiler::BdaAbi::FaultReason::Permission && table != nullptr) {

@@ -103,7 +103,7 @@ public:
     std::string Trail() const;
     std::vector<GpuWork> Suspects() const;
     void LoopEnded(std::uint64_t code, const ReadArguments& read = {});
-    std::string Describe(std::span<const GpuWork> works, const ReadArguments& read, std::size_t mostBytes = MostDescribedBytes) const;
+    static std::string Describe(std::span<const GpuWork> works, const ReadArguments& read, std::size_t mostBytes = MostDescribedBytes);
     void ReportLost(Clock::time_point now, const ReadArguments& read = {}, const std::function<void(const GpuWork&)>& reportCode = {});
 
 private:

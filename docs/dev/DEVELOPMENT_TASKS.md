@@ -102,16 +102,20 @@ reset or discard unique commits or edits to recover repository access.
 
 - **P0 — Player build with less wired memory on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: the first frames of the level.** Look for `gave back` lines, `wired MB` (9.8 GB
-  before), the active `buffer` memory (0.7 GB before) and `in the system percent`. `player: app state`
-  lines tell whether iOS put the app aside when its limit fell to 6 GB. Then see where a frame's time
-  goes and whether the picture is really black. `APS5_NO_EMPTY_MEMORY_RETURN=1` keeps zeros in the
-  imports.
+- **P0 — PRAGMATA: the surface of the Moon.** The title screen of the 17:59 run shows bright and dark flat
+  pieces there. Take a picture report on that screen and open it with `tools/picture_report.py`. Compare
+  the normals with the depth surface: if the depth is smooth and the normals are not, look at the
+  corner values that mesh draws pass to emulate barycentrics. If both are right, look at the shadows and
+  the trees behind them.
+- **P0 — PRAGMATA: frame rate of the title screen.** Look for `set aside` in the `[unused-memory]` lines,
+  `wired MB` (9.1 to 9.8 GB before) and `in the system percent`. `shader read` lines name texture memory
+  that a shader reads through an address. Next are the waits of dispatches for the draw thread (3.6 of
+  ten seconds) and the compares of address-based builds (about 1.5 ms each).
 - **PRAGMATA: storage images in the level.** One frame reads about 620 MB of images from title memory
   and writes 350 MB back, because the cache is held at its smallest size of 512 MB while memory is
   short. See whether it grows once memory is free.
 - **P0 — PRAGMATA: damaged keys of the ray tracing trees.** 201,642 keys in the 16:20 log, two of 756
-  rows in the 10:56 log. If the log has `left a loop that did not end`, take the `region` lines after
+  rows in the 10:56 log, none in the 17:59 log. If the log has `left a loop that did not end`, take the `region` lines after
   it: the rows the key programs wrote, the digit counts, the output of each pass and the sorted list.
   The first of them that is wrong names the step. Then test that step with `APS5_NO_ATOMIC_STAGING=1`,
   `APS5_NO_WRITTEN_SHADOW=1`, `APS5_UNUSED_MEMORY_FROM_MIB=0` and `APS5_DIRECT_MEMORY_FOLDER=` (empty).
@@ -122,10 +126,6 @@ reset or discard unique commits or edits to recover repository access.
   of the recompiler that discards them anyway.
 - **PRAGMATA: the costliest compute programs.** Before the level load one dispatch over
   1920x1080 takes 14 to 17 ms per frame. Its code (2,356 words, no loops) is in the 02:48 log.
-- **PRAGMATA: texture memory in the imports.** Sampled textures exist twice, as images and as wired
-  title memory, about 1 GB. Shaders that read through addresses need every import, and they report an
-  address outside the mapped ranges (`BdaAbi::FaultReason::Unmapped`). Memory that only holds sampled
-  textures could stay out of the imports if such a report brought it back instead of ending the game.
 - **Other titles after this change.** Open Dreaming Sarah and Mortal Kombat once. Whether they map
   768 MiB, where the file and the empty memory start to matter, is not known.
 - **PRAGMATA: about 0.4 GB of Metal memory without an owner.** It is not leftover shader text: at the

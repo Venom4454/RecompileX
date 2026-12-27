@@ -492,7 +492,7 @@ int main(int argc, char** argv) {
     const std::string_view writer = concurrentSave ? argv[2] : "";
     if (concurrentSave) Check(writer == "first" || writer == "second", "expected first or second cache writer");
     const std::string_view mode(argv[1]);
-    Check(mode == "startup" || mode == "now" || mode == "busy" || mode == "destructor" || mode == "worker" || mode == "interval-on" || mode == "interval-off" || mode == "read-retry" || mode == "first-save" || mode == "external-merge" || mode == "unloadable-data" || mode == "mapped" || mode == "mapped-low-memory" || mode == "mapped-sweep-retry" || mode == "mapped-default" || mode == "mapped-no-slot" || mode == "mapped-no-protection" || mode == "mapped-no-helper" || mode == "mapped-working-set" || mode == "mapped-stress" || mode == "mapped-starved" || mode == "put-off" || mode == "setting", "unknown mode");
+    Check(mode == "startup" || mode == "now" || mode == "busy" || mode == "destructor" || mode == "worker" || mode == "interval-on" || mode == "interval-off" || mode == "read-retry" || mode == "first-save" || mode == "external-merge" || mode == "unloadable-data" || mode == "worth-saving" || mode == "mapped" || mode == "mapped-low-memory" || mode == "mapped-sweep-retry" || mode == "mapped-default" || mode == "mapped-no-slot" || mode == "mapped-no-protection" || mode == "mapped-no-helper" || mode == "mapped-working-set" || mode == "mapped-stress" || mode == "mapped-starved" || mode == "put-off" || mode == "setting", "unknown mode");
     if (mode == "put-off") {
         const std::uint64_t mib = std::uint64_t{1} << 20u;
         const auto limit = PipelineCache::PutOffsBeforeForcedSave;
@@ -593,6 +593,14 @@ int main(int argc, char** argv) {
         Check(caches.empty(), "the interval test leaked Vulkan objects");
         PipelineCache reloaded(context, properties);
         Check(PipelineCacheTestAccess::HasHeader(reloaded), "device teardown did not save the cache");
+        return 0;
+    }
+    if (mode == "worth-saving") {
+        constexpr std::size_t MiB = std::size_t{1} << 20u;
+        const auto worth = [](std::size_t saved, std::size_t bytes, std::chrono::steady_clock::duration since) { return PipelineCacheTestAccess::WorthSaving(saved * MiB, bytes * MiB, since); };
+        Check(worth(0, 1, 1s) && worth(20, 21, 1s), "a small cache was not saved at once");
+        Check(!worth(130, 131, 10s) && !worth(130, 133, 200s), "a large cache was saved for little growth");
+        Check(worth(130, 135, 10s) && worth(130, 131, 5min) && worth(130, 100, 10s), "a large cache was not saved after growth or a long wait");
         return 0;
     }
     if (mode == "unloadable-data") {

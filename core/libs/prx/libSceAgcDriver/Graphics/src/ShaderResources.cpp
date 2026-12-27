@@ -603,6 +603,25 @@ TextureCounters& TextureCounts() {
 thread_local std::uint64_t sampledLookupKeyScans = 0;
 thread_local std::uint64_t sampledLookupKeyProofs = 0;
 
+struct SampledMemory {
+    AgcDriver::Mutex mutex;
+    std::unordered_map<std::uint64_t, std::pair<std::uint64_t, std::uint64_t>> surfaces;
+};
+
+SampledMemory& sampledMemory() {
+    static auto* memory = new SampledMemory;
+    return *memory;
+}
+
+void noteSampledMemory(std::uint64_t address, std::uint64_t bytes, std::uint64_t generation) {
+    constexpr std::size_t MostSurfaces = 32768;
+    auto& memory = sampledMemory();
+    std::lock_guard lock(memory.mutex);
+    if (memory.surfaces.size() >= MostSurfaces) memory.surfaces.clear();
+    auto& surface = memory.surfaces[address];
+    if (bytes >= surface.first || !GuestMemory::UnchangedSince(address, static_cast<std::size_t>(surface.first), surface.second)) surface = {bytes, generation};
+}
+
 bool TextureCountersReported() {
     static const bool reported = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     return reported;
@@ -1438,6 +1457,7 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
         entry.accounted = entry.texture->AllocationBytes();
         if (entry.bytes.size() > SnapshotCompareBytes && (entry.generation != 0 || entry.untracked[0] != 0)) parkSnapshot(cache, entry.bytes);
         counters.snapshots.fetch_add(1, std::memory_order_relaxed);
+        if (*keys == DccKeys::Uncompressed && !pending && !entry.slabs.has_value() && !entry.committed.has_value() && entry.generation != 0 && bytes == guestBytes) noteSampledMemory(address, guestBytes, entry.generation);
     }
     const auto budget = sampledBudget(context, cache);
     auto texture = entry.texture;
@@ -2461,6 +2481,20 @@ std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage) {
     }
     if (profile) LookupOutcomes::Add(LookupOutcomes::Release, releaseStart);
     return freed;
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> SampledSurfaceSpans() {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> spans;
+    auto& memory = sampledMemory();
+    std::lock_guard lock(memory.mutex);
+    spans.reserve(memory.surfaces.size());
+    std::erase_if(memory.surfaces, [&](const auto& surface) {
+        const auto [bytes, generation] = surface.second;
+        if (!GuestMemory::UnchangedSince(surface.first, static_cast<std::size_t>(bytes), generation)) return true;
+        spans.emplace_back(surface.first, surface.first + bytes);
+        return false;
+    });
+    return spans;
 }
 
 std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents) {

@@ -11,7 +11,9 @@
 
 namespace GuestAllocations {
 
-enum class Use : std::uint8_t { Unsettled, Used, Margin, Unused };
+enum class Use : std::uint8_t { Unsettled, Used, Margin, Unused, Aside };
+
+inline constexpr bool KeptOut(Use use) noexcept { return use == Use::Unused || use == Use::Aside; }
 
 struct Range {
     std::uint64_t address;

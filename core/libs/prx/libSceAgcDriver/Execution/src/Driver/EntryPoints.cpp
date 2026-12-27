@@ -7,6 +7,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Screenshot.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PictureReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libkernel/Time/include/SleepWake.hpp"
@@ -250,6 +251,14 @@ extern "C" void AgcDriverWorkCounters_nid_postfix(AgcDriver::WorkCounters* count
     const auto packets = AgcDriver::PacketCounters::Sum();
     const auto [batches, nanoseconds] = AgcDriver::Graphics::Recorder::StampedBatches();
     *counters = {packets.draws, packets.dispatches, batches, nanoseconds, AgcDriver::Graphics::Recorder::BatchStampsEnabled()};
+}
+
+extern "C" void AgcDriverReportPicture_nid_no_patch() {
+    AgcDriver::Graphics::PictureReport::Request();
+}
+
+extern "C" bool AgcDriverPictureReportPending_nid_no_patch() {
+    return AgcDriver::Graphics::PictureReport::Pending();
 }
 
 extern "C" void AgcDriverDrawProfileTotals_nid_no_patch(AgcDriver::DrawProfileTotals* totals) {

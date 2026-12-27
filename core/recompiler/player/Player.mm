@@ -1032,6 +1032,10 @@ BOOL AttachWindow(UIWindow* window) {
         style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
         [weakSelf showDisplayMenu];
     }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Report picture problem" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf closeMenu];
+        [weakSelf reportPicture];
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Quit to library" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
         [weakSelf confirmQuit];
     }]];
@@ -1043,6 +1047,30 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)closeMenu {
     self.menuWindow.hidden = YES;
+}
+
+- (void)reportPicture {
+    const auto request = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "AgcDriverReportPicture_nid_no_patch"));
+    const auto pending = reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, "AgcDriverPictureReportPending_nid_no_patch"));
+    if (request == nullptr || pending == nullptr) return;
+    request();
+    __weak RxPlayerDelegate* weakSelf = self;
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer* timer) {
+        if (pending()) return;
+        [timer invalidate];
+        [weakSelf showNotice:@"Picture report written" message:@"It is in player.log, with small copies of this picture and parts of the game's shaders. Share it only with someone you trust."];
+    }];
+}
+
+- (void)showNotice:(NSString*)title message:(NSString*)message {
+    if (self.menuWindow == nil || !self.menuWindow.hidden) return;
+    self.menuWindow.hidden = NO;
+    UIAlertController* notice = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    __weak RxPlayerDelegate* weakSelf = self;
+    [notice addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        [weakSelf closeMenu];
+    }]];
+    [self.menuWindow.rootViewController presentViewController:notice animated:YES completion:nil];
 }
 
 - (void)confirmQuit {

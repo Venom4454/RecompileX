@@ -191,6 +191,36 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The title screen loads (December 26, 2026, 17:59, user log and screenshot of player `c39fa2fb7aa`).** For
+the first time the Moon, the Earth, the logo and "PRESS ANY BUTTON" are on screen. The run took about 600
+seconds and the user ended it. No loop was ended and the log has no GPU error.
+
+- *Finding.* The early screens run at 6 to 9 frames per second. The title scene started with about one
+  frame in four seconds and reached 1 to 1.5 per second at the end, while its shaders were still being
+  compiled. The GPU worked 210 to 330 ms per frame and waited 420 to 700 ms for the processor.
+- *Finding.* 9.1 to 9.8 of the phone's 12 GB were wired and 100 to 280 MB free. The same work takes 10 to
+  100 times as long as at 6 GB: a captured draw 1 to 20 ms instead of 0.1. So wired memory is still the first
+  thing to reduce. 4.67 GB of it are title memory in the imports, about 0.65 GB of that only textures of
+  which the driver holds its own images.
+- *Finding.* About 200 MB per ten seconds went into copies in GPU memory and back again. They help a card
+  with its own memory. The phone has one memory for both.
+- *Finding.* The Metal pipeline cache (131 to 151 MB) was saved 12 times, for up to ten seconds each.
+- *Not known.* The surface of the Moon is wrong. Its outline is smooth and its texture is visible, but
+  bright and dark flat pieces cut through each other. The log does not hold what is needed to tell wrong
+  normals, wrong shadows and wrong heights apart.
+- *Change.* On macOS and iOS buffers are no longer copied to separate GPU memory.
+  `APS5_DEVICE_LOCAL_COPIES=1` brings the copies back.
+- *Change.* A pipeline cache above 32 MiB is saved once it grew by a thirty-second or after five minutes.
+- *Change.* While iOS is short of memory, title memory that holds only sampled textures leaves the imports.
+  A write by the title or a described buffer over it brings it back. A shader that reads it through an
+  address ends early once and brings it back for good. `APS5_NO_TEXTURE_MEMORY_ASIDE=1` turns this off.
+- *Change.* The menu of the player (tap with three fingers) has **Report picture problem**. It writes one
+  frame to `player.log`: its draws and dispatches, the programs and small copies of the images and depth
+  surfaces. `tools/picture_report.py` turns them into pictures.
+- *Checked.* The driver tests pass on Linux as before, also with memory set aside at random between
+  dispatches. The report was read back from a software Vulkan device. None of this ran on a phone yet, and
+  how much memory the textures give back there is not known.
+
 **A large tree over damaged keys (December 26, 2026, 16:20, user log of player `907a5dd7`).** The
 run took about 380 seconds. The limit stayed at 8 GB and iOS sent two memory warnings. The second loading
 screen ran to its end again. Then a compute program ran for 34 seconds and iOS stopped the GPU.

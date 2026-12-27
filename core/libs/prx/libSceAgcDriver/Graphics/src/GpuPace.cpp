@@ -329,7 +329,7 @@ std::vector<GpuWork> GpuPace::lastWorks(std::uint64_t code) const {
     return {found.base() - static_cast<std::ptrdiff_t>(count), found.base()};
 }
 
-std::string GpuPace::Describe(std::span<const GpuWork> works, const ReadArguments& read, std::size_t mostBytes) const {
+std::string GpuPace::Describe(std::span<const GpuWork> works, const ReadArguments& read, std::size_t mostBytes) {
     constexpr std::size_t ConstantBytes = 256;
     constexpr std::size_t LineWords = 48;
     std::string text;

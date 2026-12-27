@@ -375,6 +375,71 @@ void ReturnTests(AgcDriver::VulkanDevice& device) {
     }
 }
 
+std::uint64_t SetAside(AgcDriver::VulkanDevice& device, const GuestHeap& heap, std::uint64_t from, std::uint64_t to) {
+    return AgcDriver::Graphics::SetMemoryAside({{heap.Address() + from, heap.Address() + to}}, [&] { device.WaitIdle(); }, 1);
+}
+
+std::uint64_t Aside() {
+    AgcDriver::Graphics::SettleUnusedMemory();
+    return AgcDriver::Graphics::UnusedMemoryTotals().asideBytes;
+}
+
+void AsideTests(AgcDriver::VulkanDevice& device) {
+    const GuestHeap heap(HeapBytes, 512);
+    const Outputs outputs(12);
+    Runner run(device);
+    const auto value = [](std::uint64_t at) { return 0x99000000u + static_cast<std::uint32_t>(at / Block); };
+    for (std::uint64_t at = 0; at < HeapBytes; at += Block) heap.Store(at + 4096, value(at));
+    const Enabled enabled;
+    run.Load(heap.Address() + 3 * Cell, outputs.At(0));
+    run.Wait();
+    const auto first = [&](std::uint64_t at) { return [wanted = value(at)](std::uint32_t thread) { return thread == 0 ? wanted : 0u; }; };
+    const auto untouched = [](std::uint32_t) { return 0xddddddddu; };
+    Require(Unused() == 0 && Aside() == 0, "aside memory: a full heap is not in use");
+    Require(SetAside(device, heap, 4 * Cell, 4 * Cell + Cell / 2) == 0, "aside memory: less than a cell was set aside");
+    const auto kept = SetAside(device, heap, 4 * Cell + 100, 12 * Cell + 100);
+    Require(kept == 8 * Cell - 3 * Block && Aside() == kept && Unused() == 0, "aside memory: " + std::to_string(kept) + " bytes were set aside of eight cells, and " + std::to_string(Aside()) + " are");
+    run.Load(heap.Address() + 4 * Cell + 4096, outputs.At(0));
+    run.Load(heap.Address() + 4 * Cell + Block + 4096, outputs.At(1));
+    run.Copy(heap.Address() + 6 * Cell + 4096, AddressOf(outputs.At(2)));
+    run.Store(heap.Address() + 7 * Cell + 256);
+    run.Wait();
+    Expect(outputs.At(0), first(4 * Cell), "a load beside memory set aside");
+    Expect(outputs.At(1), first(4 * Cell + Block), "a load from the edge of memory set aside");
+    Expect(outputs.At(2), first(6 * Cell), "a buffer read of memory set aside");
+    for (std::uint32_t thread = 0; thread < Threads; ++thread) Require(heap.Load(7 * Cell + 256 + thread * 4u) == Stored(thread), "aside memory: a store through an address was lost");
+    Require(heap.Load(7 * Cell + 4096) == value(7 * Cell), "aside memory: a store through an address changed other values");
+    Require(Aside() <= kept - 2 * Cell && Aside() >= kept - 3 * Cell, "aside memory: a buffer read and a store left " + std::to_string(Aside()) + " of " + std::to_string(kept) + " bytes aside");
+    run.Load(heap.Address() + 7 * Cell + 256, outputs.At(3));
+    heap.Store(8 * Cell + 4100, 0x12345678u);
+    run.Load(heap.Address() + 8 * Cell + 4096, outputs.At(4));
+    run.Wait();
+    Expect(outputs.At(3), Stored, "a load after a store into memory set aside");
+    Expect(outputs.At(4), [&](std::uint32_t thread) { return thread == 0 ? value(8 * Cell) : thread == 1 ? 0x12345678u : 0u; }, "a load after the CPU wrote into memory set aside");
+    const auto reads = AgcDriver::Graphics::UnusedMemoryTotals().asideReads;
+    run.Load(heap.Address() + 10 * Cell + 4096, outputs.At(5));
+    run.Load(heap.Address() + 10 * Cell + 4096, outputs.At(6));
+    run.Wait();
+    Expect(outputs.At(5), untouched, "a load through an address from memory set aside");
+    Require(AgcDriver::Graphics::UnusedMemoryTotals().asideReads > reads, "aside memory: a load through an address was not noticed");
+    run.Load(heap.Address() + 10 * Cell + 4096, outputs.At(7));
+    run.WideLoad(heap.Address() + 9 * Cell - Bytes / 2, outputs.At(8));
+    run.Wait();
+    Expect(outputs.At(7), first(10 * Cell), "a load after the memory was taken into use again");
+    static_cast<void>(SetAside(device, heap, 10 * Cell, 11 * Cell));
+    run.Load(heap.Address() + 10 * Cell + 4096, outputs.At(9));
+    run.Wait();
+    Expect(outputs.At(9), first(10 * Cell), "a load from memory that was read through an address before");
+    for (std::uint32_t round = 0; round < 8; ++round) {
+        static_cast<void>(SetAside(device, heap, 13 * Cell, 14 * Cell));
+        run.Copy(heap.Address() + 13 * Cell + 4096, AddressOf(outputs.At(10)));
+        run.Wait();
+        Expect(outputs.At(10), first(13 * Cell), "a buffer read in round " + std::to_string(round));
+    }
+    Require(SetAside(device, heap, 13 * Cell, 14 * Cell) == 0, "aside memory: memory that always comes back is set aside again");
+    for (std::uint64_t at = 0; at < HeapBytes; at += Block) Require(heap.Load(at + 4096) == value(at), "aside memory: guest memory changed at " + Hex(at));
+}
+
 void ConcurrentTests(AgcDriver::VulkanDevice& device, std::uint32_t rounds) {
     constexpr std::uint64_t Stride = 40960;
     for (std::uint32_t round = 0; round < rounds; ++round) {
@@ -449,7 +514,8 @@ void RandomTests(AgcDriver::VulkanDevice& device, std::uint32_t seed, std::uint3
     for (std::uint32_t step = 0; step < steps; ++step) {
         const auto at = offset();
         const auto other = offset();
-        const auto kind = random() % 14;
+        const auto kind = random() % 15;
+        if ((kind >= 2 && kind <= 4) || kind == 11 || kind == 8) AgcDriver::Graphics::TakeMemoryIntoUse(heap.Address() + at, Bytes + 16, "a test");
         history += " " + std::to_string(kind) + ":" + Hex(at) + "/" + Hex(other);
         if (kind <= 1) {
             if (taken(at, 4)) settle();
@@ -493,6 +559,8 @@ void RandomTests(AgcDriver::VulkanDevice& device, std::uint32_t seed, std::uint3
             std::fill_n(model.begin() + static_cast<std::ptrdiff_t>(first / 4), length / 4, 0u);
         } else if (kind == 13) {
             Return(device);
+        } else if (kind == 14) {
+            static_cast<void>(SetAside(device, heap, std::min(at, other), std::max(at, other)));
         } else if (kind == 10) {
             const auto view = static_cast<std::uint32_t>(std::min<std::uint64_t>(HeapBytes - other, Cell + Cell / 2));
             if (at < other + view && other < at + Bytes) continue;
@@ -572,6 +640,7 @@ int main(int argc, char** argv) {
         RemapTests(*device);
         ZeroTests(*device);
         ReturnTests(*device);
+        AsideTests(*device);
         ConcurrentTests(*device, argc > 1 ? static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)) : 6);
         for (std::uint32_t seed = 0; seed < 6; ++seed) RandomTests(*device, seed, 40);
         std::puts("unused memory tests passed");

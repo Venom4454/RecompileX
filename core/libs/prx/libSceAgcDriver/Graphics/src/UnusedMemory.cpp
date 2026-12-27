@@ -13,6 +13,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -30,6 +32,7 @@ namespace AgcDriver::Graphics {
 
 namespace {
 
+using GuestAllocations::KeptOut;
 using GuestAllocations::Use;
 using GuestAllocations::UseEntry;
 using GuestAllocations::UseSpan;
@@ -37,6 +40,7 @@ using GuestWriteWatch::ZeroPages;
 using Spans = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
 
 constexpr std::uint64_t BlockBytes = 65536;
+constexpr std::uint32_t StaysInUse = 0x40000000u;
 constexpr std::uint64_t DefaultCellBytes = std::uint64_t{2} << 20u;
 
 struct Monitor {
@@ -44,6 +48,7 @@ struct Monitor {
     std::uint64_t end = 0;
     std::uint64_t watchBegin = 0;
     std::uint64_t watchEnd = 0;
+    bool aside = false;
 };
 
 struct Stamp {
@@ -60,6 +65,7 @@ struct State {
     std::vector<Stamp> stamps;
     std::unordered_map<std::uint64_t, std::uint64_t> known;
     std::unordered_map<std::uint64_t, std::uint32_t> returns;
+    std::unordered_map<std::uint64_t, std::uint32_t> setAside;
     std::vector<UseEntry> entries;
     Spans changes;
     Spans open;
@@ -201,12 +207,15 @@ bool listMonitors(State& state) {
         return false;
     };
     std::uint64_t bytes = 0;
+    std::uint64_t aside = 0;
+    std::uint64_t asideSpans = 0;
     bool fresh = false;
     for (std::size_t index = 0; index < entries.size(); ++index) {
         fresh = fresh || unsettled(state, entries[index]);
-        if (entries[index].use != Use::Unused) continue;
+        const auto use = entries[index].use;
+        if (!KeptOut(use)) continue;
         const auto first = index;
-        while (index + 1 < entries.size() && entries[index + 1].use == Use::Unused && continues(entries[index], entries[index + 1])) ++index;
+        while (index + 1 < entries.size() && entries[index + 1].use == use && continues(entries[index], entries[index + 1])) ++index;
         const auto begin = entries[first].address;
         const auto end = entries[index].address + entries[index].bytes;
         const auto* before = first > 0 && continues(entries[first - 1], entries[first]) ? &entries[first - 1] : nullptr;
@@ -222,14 +231,17 @@ bool listMonitors(State& state) {
         }
         if (cutBefore != 0) changes.push_back({begin, begin + cutBefore, 0, Use::Margin});
         if (cutAfter != 0) changes.push_back({end - cutAfter, end, 0, Use::Margin});
-        state.monitors.push_back({begin + cutBefore, end - cutAfter, begin - marginBefore, end + marginAfter});
-        bytes += end - cutAfter - begin - cutBefore;
+        state.monitors.push_back({begin + cutBefore, end - cutAfter, begin - marginBefore, end + marginAfter, use == Use::Aside});
+        (use == Use::Aside ? aside : bytes) += end - cutAfter - begin - cutBefore;
+        asideSpans += use == Use::Aside ? 1u : 0u;
     }
     const bool changed = !changes.empty() && GuestAllocations::GuestAllocationsSetUse_nid_no_patch(changes);
     if (changed || fresh) state.listed = 0;
     state.counts.unusedBytes = bytes;
-    state.counts.spans = state.monitors.size();
-    unusedBytes.store(bytes, std::memory_order_release);
+    state.counts.spans = state.monitors.size() - asideSpans;
+    state.counts.asideBytes = aside;
+    state.counts.asideSpans = asideSpans;
+    unusedBytes.store(bytes + aside, std::memory_order_release);
     return changed;
 }
 
@@ -290,7 +302,7 @@ void checkWritten(State& state, std::uint64_t begin, std::uint64_t end, Spans& u
     visitMonitors(state, begin, end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) {
         for (auto at = from; at < to;) {
             const auto next = std::min(to, cellOf(at) + cellBytes);
-            if (!stillZeros(state, at, next, monitor.begin, monitor.end)) addCells(monitor, at, next, used);
+            if (monitor.aside || !stillZeros(state, at, next, monitor.begin, monitor.end)) addCells(monitor, at, next, used);
             at = next;
         }
     });
@@ -400,8 +412,8 @@ bool inUse(const State& state, std::size_t index) {
     if (!entry.candidate) return false;
     if (entry.use == Use::Unsettled) return recognized(state, entry);
     if (entry.use != Use::Margin) return entry.use == Use::Used;
-    const bool before = index > 0 && continues(entries[index - 1], entry) && entries[index - 1].use == Use::Unused;
-    const bool after = index + 1 < entries.size() && continues(entry, entries[index + 1]) && entries[index + 1].use == Use::Unused;
+    const bool before = index > 0 && continues(entries[index - 1], entry) && KeptOut(entries[index - 1].use);
+    const bool after = index + 1 < entries.size() && continues(entry, entries[index + 1]) && KeptOut(entries[index + 1].use);
     return !before && !after;
 }
 
@@ -454,7 +466,7 @@ void listEntries(State& state) {
     GuestAllocations::GuestAllocationsUseEntries_nid_no_patch(state.entries, listed, mapped);
 }
 
-std::uint64_t returnSpans(State& state, const Spans& spans) {
+std::uint64_t keepSpansOut(State& state, const Spans& spans, Use use) {
     const auto cellBytes = configuredCellBytes.load(std::memory_order_relaxed);
     std::vector<UseSpan> pieces;
     std::vector<Stamp> stamps;
@@ -467,17 +479,17 @@ std::uint64_t returnSpans(State& state, const Spans& spans) {
             const auto size = static_cast<std::size_t>(to - from);
             guard(from, to, true);
             const auto generation = GuestMemory::CollectWrites(from, size);
-            if (generation == 0 || !holdsZeros(from, to, true) || GuestMemory::ChangedSince(from, size, generation, written) == 0 || !written.empty()) {
+            if (generation == 0 || (use == Use::Unused && !holdsZeros(from, to, true)) || GuestMemory::ChangedSince(from, size, generation, written) == 0 || !written.empty()) {
                 guard(from, to, false);
                 continue;
             }
             appendSpan(pieces, state, first, last, reached, from, Use::Used);
             appendSpan(pieces, state, first, last, from, from + UnusedMemoryMarginBytes, Use::Margin);
-            appendSpan(pieces, state, first, last, from + UnusedMemoryMarginBytes, to - UnusedMemoryMarginBytes, Use::Unused);
+            appendSpan(pieces, state, first, last, from + UnusedMemoryMarginBytes, to - UnusedMemoryMarginBytes, use);
             appendSpan(pieces, state, first, last, to - UnusedMemoryMarginBytes, to, Use::Margin);
             stamps.push_back({from, to, generation});
             bytes += to - from - 2 * UnusedMemoryMarginBytes;
-            for (auto cell = from; cell < to; cell += cellBytes) ++state.returns[cell];
+            for (auto cell = cellOf(from); cell < to; cell += cellBytes) ++(use == Use::Aside ? state.setAside : state.returns)[cell];
             reached = to;
         }
         if (reached != begin) appendSpan(pieces, state, first, last, reached, end, Use::Used);
@@ -487,9 +499,53 @@ std::uint64_t returnSpans(State& state, const Spans& spans) {
     GuestAllocations::GuestAllocationsSetUse_nid_no_patch(pieces);
     replaceStamps(state, stamps);
     relist(state);
-    state.counts.returnedBytes += bytes;
-    ++state.counts.returnedChanges;
+    (use == Use::Aside ? state.counts.setAsideBytes : state.counts.returnedBytes) += bytes;
+    ++(use == Use::Aside ? state.counts.setAsideChanges : state.counts.returnedChanges);
     return bytes;
+}
+
+Spans asideSpans(const State& state, const Spans& wanted) {
+    constexpr std::uint32_t MostTimes = 6;
+    const auto cellBytes = configuredCellBytes.load(std::memory_order_relaxed);
+    Spans spans;
+    visitUsed(state, [&](std::size_t, std::size_t, std::uint64_t begin, std::uint64_t end) {
+        std::uint64_t from = 0;
+        std::uint64_t to = 0;
+        const auto close = [&] {
+            if (to - from >= cellBytes) spans.emplace_back(from, to);
+            from = to = 0;
+        };
+        auto it = std::lower_bound(wanted.begin(), wanted.end(), begin, [](const auto& span, std::uint64_t address) { return span.second <= address; });
+        for (; it != wanted.end() && it->first < end; ++it) {
+            const auto low = (std::max(begin, it->first) + BlockBytes - 1) / BlockBytes * BlockBytes;
+            const auto high = std::min(end, it->second) / BlockBytes * BlockBytes;
+            for (auto at = low; at < high;) {
+                const auto next = std::min(high, cellOf(at) + cellBytes);
+                const auto found = state.setAside.find(cellOf(at));
+                if ((found != state.setAside.end() && found->second >= MostTimes) || !GuestMemory::Watched(at, static_cast<std::size_t>(next - at))) {
+                    close();
+                } else {
+                    if (at != to) close();
+                    if (to == 0) from = at;
+                    to = next;
+                }
+                at = next;
+            }
+        }
+        close();
+    });
+    return spans;
+}
+
+void joinSpans(Spans& spans) {
+    std::sort(spans.begin(), spans.end());
+    std::size_t kept = 0;
+    for (const auto& span : spans) {
+        if (span.first >= span.second) continue;
+        if (kept != 0 && span.first <= spans[kept - 1].second) spans[kept - 1].second = std::max(spans[kept - 1].second, span.second);
+        else spans[kept++] = span;
+    }
+    spans.resize(kept);
 }
 
 bool touchesMonitor(const State& state, std::uint64_t begin, std::uint64_t end) {
@@ -597,6 +653,27 @@ void settleWritten(State& state) {
     takeIntoUse(state, cells, state.counts.writtenBytes, &state.counts.writtenChanges);
 }
 
+std::uint64_t keepOut(State& state, const std::function<void()>& finishGpuWork, std::uint64_t leastBytes, Use use, const std::function<Spans(const State&)>& find) {
+    Spans spans;
+    {
+        std::lock_guard lock(state.mutex);
+        classify(state);
+        listEntries(state);
+        spans = find(state);
+    }
+    std::uint64_t bytes = 0;
+    for (const auto& [begin, end] : spans) bytes += end - begin;
+    if (bytes == 0 || bytes < leastBytes) return 0;
+    finishGpuWork();
+    std::lock_guard lock(state.mutex);
+    classify(state);
+    settleWritten(state);
+    listEntries(state);
+    const auto kept = keepSpansOut(state, spans, use);
+    if (kept != 0) GuestMemory::BreakProofs();
+    return kept;
+}
+
 bool profiled() {
     static const bool enabled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     return enabled;
@@ -617,9 +694,9 @@ void report(State& state) {
     state.reported = now;
     const auto mib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; };
     const auto& counts = state.counts;
-    AgcDriver::ProfilePrint_nid_no_patch("[unused-memory] %.1f MiB in %llu spans kept out of the imports; so far probed %.1f MiB, found unused %.1f MiB; taken into use after a write %.1f MiB (%llu times), for an access %.1f MiB (%llu times), unwatched %.1f MiB; found zeros after writes in %.1f MiB, gave back %.1f MiB while the footprint fell by %.1f MiB; returned %.1f MiB of zeros %llu times\n", mib(counts.unusedBytes),
+    AgcDriver::ProfilePrint_nid_no_patch("[unused-memory] %.1f MiB in %llu spans kept out of the imports; so far probed %.1f MiB, found unused %.1f MiB; taken into use after a write %.1f MiB (%llu times), for an access %.1f MiB (%llu times), unwatched %.1f MiB; found zeros after writes in %.1f MiB, gave back %.1f MiB while the footprint fell by %.1f MiB; returned %.1f MiB of zeros %llu times; %.1f MiB of textures in %llu spans set aside, %.1f MiB in %llu times so far, %llu read through an address\n", mib(counts.unusedBytes),
         static_cast<unsigned long long>(counts.spans), mib(counts.probedBytes), mib(counts.foundUnusedBytes), mib(counts.writtenBytes), static_cast<unsigned long long>(counts.writtenChanges), mib(counts.accessedBytes), static_cast<unsigned long long>(counts.accessedChanges),
-        mib(counts.unwatchedBytes), mib(counts.zeroBytes), mib(counts.releasedBytes), counts.footprintFellMib, mib(counts.returnedBytes), static_cast<unsigned long long>(counts.returnedChanges));
+        mib(counts.unwatchedBytes), mib(counts.zeroBytes), mib(counts.releasedBytes), counts.footprintFellMib, mib(counts.returnedBytes), static_cast<unsigned long long>(counts.returnedChanges), mib(counts.asideBytes), static_cast<unsigned long long>(counts.asideSpans), mib(counts.setAsideBytes), static_cast<unsigned long long>(counts.setAsideChanges), static_cast<unsigned long long>(counts.asideReads));
 }
 
 }
@@ -633,6 +710,7 @@ void SetUnusedMemory(std::uint64_t fromBytes, std::uint64_t cellBytes) {
         std::uint64_t bytes = 0;
         takeIntoUse(state, all, bytes, nullptr);
         state.returns.clear();
+        state.setAside.clear();
         crossed.store(false, std::memory_order_release);
     }
     thresholdBytes.store(fromBytes, std::memory_order_release);
@@ -688,32 +766,45 @@ bool TakeMemoryIntoUse(std::uint64_t address, std::uint64_t bytes, const char* u
     return !used.empty();
 }
 
+bool TakeReadMemoryIntoUse(std::uint64_t address, std::uint64_t bytes) {
+    if (bytes == 0 || address > std::numeric_limits<std::uint64_t>::max() - bytes) return false;
+    auto& state = Shared();
+    std::lock_guard lock(state.mutex);
+    const auto cellBytes = configuredCellBytes.load(std::memory_order_relaxed);
+    bool known = false;
+    for (auto cell = cellOf(address); cell < address + bytes; cell += cellBytes) {
+        const auto found = state.setAside.find(cell);
+        if (found == state.setAside.end()) continue;
+        found->second = StaysInUse;
+        known = true;
+    }
+    if (!known) return false;
+    ++state.counts.asideReads;
+    Spans used;
+    visitMonitors(state, address, address + bytes, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) {
+        if (monitor.aside) addCells(monitor, from, to, used);
+    });
+    takeIntoUse(state, used, state.counts.accessedBytes, &state.counts.accessedChanges);
+    return true;
+}
+
 std::uint64_t ReturnEmptyMemory(const std::function<void()>& finishGpuWork, std::uint64_t leastBytes) {
     if (!UnusedMemoryActive()) return 0;
     const auto started = std::chrono::steady_clock::now();
-    auto& state = Shared();
-    Spans spans;
-    {
-        std::lock_guard lock(state.mutex);
-        classify(state);
-        listEntries(state);
-        spans = emptySpans(state);
-    }
-    std::uint64_t bytes = 0;
-    for (const auto& [begin, end] : spans) bytes += end - begin;
-    if (bytes == 0 || bytes < leastBytes) return 0;
-    finishGpuWork();
-    std::lock_guard lock(state.mutex);
-    classify(state);
-    settleWritten(state);
-    listEntries(state);
-    const auto returned = returnSpans(state, spans);
-    if (returned != 0) {
-        GuestMemory::BreakProofs();
-        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-        std::fprintf(stderr, "[unused-memory] gave back %.1f MiB of the title's memory that holds only zeros, in %.0f ms\n", static_cast<double>(returned) / 1048576.0, ms);
-    }
+    const auto returned = keepOut(Shared(), finishGpuWork, leastBytes, Use::Unused, emptySpans);
+    if (returned != 0) std::fprintf(stderr, "[unused-memory] gave back %.1f MiB of the title's memory that holds only zeros, in %.0f ms\n", static_cast<double>(returned) / 1048576.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     return returned;
+}
+
+std::uint64_t SetMemoryAside(MemorySpans spans, const std::function<void()>& finishGpuWork, std::uint64_t leastBytes) {
+    if (!UnusedMemoryActive()) return 0;
+    const auto started = std::chrono::steady_clock::now();
+    joinSpans(spans);
+    std::uint64_t wanted = 0;
+    for (const auto& [begin, end] : spans) wanted += end - begin;
+    const auto kept = keepOut(Shared(), finishGpuWork, leastBytes, Use::Aside, [&](const State& state) { return asideSpans(state, spans); });
+    if (kept != 0) std::fprintf(stderr, "[unused-memory] set %.1f MiB aside that hold only textures, of %.1f MiB the sampled textures were read from, in %.0f ms\n", static_cast<double>(kept) / 1048576.0, static_cast<double>(wanted) / 1048576.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    return kept;
 }
 
 UnusedMemoryCounts UnusedMemoryTotals() {

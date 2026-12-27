@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <utility>
+#include <vector>
 
 namespace AgcDriver::Graphics {
 
@@ -23,6 +25,11 @@ struct UnusedMemoryCounts {
     std::uint64_t releasedBytes = 0;
     std::uint64_t returnedBytes = 0;
     std::uint64_t returnedChanges = 0;
+    std::uint64_t asideBytes = 0;
+    std::uint64_t asideSpans = 0;
+    std::uint64_t setAsideBytes = 0;
+    std::uint64_t setAsideChanges = 0;
+    std::uint64_t asideReads = 0;
     double footprintFellMib = 0.0;
 };
 
@@ -33,6 +40,10 @@ void ClassifyUnusedMemory();
 void SettleUnusedMemory();
 bool OverlapsUnusedMemory(std::uint64_t address, std::uint64_t bytes);
 bool TakeMemoryIntoUse(std::uint64_t address, std::uint64_t bytes, const char* user);
+using MemorySpans = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
+
+std::uint64_t SetMemoryAside(MemorySpans spans, const std::function<void()>& finishGpuWork, std::uint64_t leastBytes = std::uint64_t{64} << 20u);
+bool TakeReadMemoryIntoUse(std::uint64_t address, std::uint64_t bytes);
 std::uint64_t ReturnEmptyMemory(const std::function<void()>& finishGpuWork, std::uint64_t leastBytes = std::uint64_t{16} << 20u);
 UnusedMemoryCounts UnusedMemoryTotals();
 

@@ -326,11 +326,13 @@ void PipelineCache::save(bool final, bool waitForPipelines) try {
     }
     const auto onDisk = readHeader();
     if (liveBytes == settledBytes && onDisk == settledFile) return;
+    if (!waitForPipelines && holdsFile && onDisk == settledFile && !WorthSaving(settledBytes, liveBytes, std::chrono::steady_clock::now() - savedAt)) return;
     const bool fileUnchanged = holdsFile && settledFile.has_value() && onDisk == settledFile;
     if (!fileUnchanged) holdsFile = false;
     const auto started = std::chrono::steady_clock::now();
     const auto settle = [&](const std::optional<FileHeader>& file) {
         settledBytes = liveBytes;
+        savedAt = std::chrono::steady_clock::now();
         settledFile = file;
     };
     auto disk = fileUnchanged ? File{} : readFile();
@@ -517,6 +519,13 @@ void PipelineCache::SaveNow() {
 
 void PipelineCache::SaveUnlessBusy() {
     save(false, false);
+}
+
+bool PipelineCache::WorthSaving(std::size_t savedBytes, std::size_t bytes, std::chrono::steady_clock::duration since) {
+    constexpr std::size_t SmallBytes = std::size_t{32} << 20u;
+    constexpr std::size_t GrownShare = 32;
+    constexpr auto LongestWait = std::chrono::minutes(5);
+    return bytes < SmallBytes || bytes < savedBytes || bytes - savedBytes >= bytes / GrownShare || since >= LongestWait;
 }
 
 std::chrono::seconds PipelineCache::SaveInterval() {

@@ -63,6 +63,7 @@ private:
     void load(std::vector<std::byte>& initialData);
     void save(bool final, bool waitForPipelines);
     static std::chrono::seconds SaveInterval();
+    static bool WorthSaving(std::size_t savedBytes, std::size_t bytes, std::chrono::steady_clock::duration since);
     void run();
 
     Context context;
@@ -74,6 +75,7 @@ private:
     bool saving = true;
     std::size_t loadedBytes = 0;
     std::size_t settledBytes = 0;
+    std::chrono::steady_clock::time_point savedAt = std::chrono::steady_clock::now();
     std::optional<FileHeader> settledFile;
     std::uint64_t putOffInARow = 0;
     std::mutex mutex;
@@ -84,6 +86,9 @@ private:
 };
 
 struct PipelineCacheTestAccess {
+    static bool WorthSaving(std::size_t savedBytes, std::size_t bytes, std::chrono::steady_clock::duration since) {
+        return PipelineCache::WorthSaving(savedBytes, bytes, since);
+    }
     static std::chrono::seconds SaveInterval() {
         return PipelineCache::SaveInterval();
     }

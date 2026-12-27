@@ -55,6 +55,7 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds);
     if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
     returnEmpty(now);
+    setTexturesAside(now);
     imageBytes += images;
     bufferBytes += buffers;
     if (imageBytes + bufferBytes != 0 && now - reported >= ReportInterval) {
@@ -75,6 +76,17 @@ std::uint64_t ProcessMemoryTrim::returnEmpty(std::chrono::steady_clock::time_poi
     emptyInterval = returned >= WorthReturning || emptyInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(emptyInterval * 2, LongestEmptyInterval);
     emptyNext = std::chrono::steady_clock::now() + emptyInterval;
     return returned;
+}
+
+std::uint64_t ProcessMemoryTrim::setTexturesAside(std::chrono::steady_clock::time_point now) {
+    static const bool disabled = std::getenv("APS5_NO_TEXTURE_MEMORY_ASIDE") != nullptr;
+    if (disabled || now < asideNext || !UnusedMemoryActive()) return 0;
+    const auto kept = SetMemoryAside(SampledSurfaceSpans(), [] {
+        if (auto* recorder = Recorder::Active(); recorder != nullptr) recorder->Sync();
+    });
+    asideInterval = kept != 0 || asideInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(asideInterval * 2, LongestEmptyInterval);
+    asideNext = std::chrono::steady_clock::now() + asideInterval;
+    return kept;
 }
 
 std::uint64_t ProcessMemoryTrim::ReleaseHeap(std::chrono::steady_clock::time_point now) {
