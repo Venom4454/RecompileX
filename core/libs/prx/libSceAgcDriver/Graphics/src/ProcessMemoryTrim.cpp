@@ -31,11 +31,17 @@ constexpr auto HeapInterval = std::chrono::seconds(10);
 constexpr auto ReportInterval = std::chrono::seconds(10);
 constexpr auto EmptyInterval = std::chrono::seconds(10);
 constexpr auto LongestEmptyInterval = std::chrono::seconds(160);
+constexpr auto CriticalInterval = std::chrono::seconds(2);
 constexpr std::uint64_t WorthReturning = 64ull << 20u;
 
 bool memoryLow() {
     const auto left = ProcessMemoryLeft();
     return left && *left < LowProcessMemory;
+}
+
+bool memoryCritical() {
+    const auto left = ProcessMemoryLeft();
+    return left && *left < CriticalProcessMemory;
 }
 
 std::uint64_t idlePresents(std::uint64_t left) {
@@ -74,7 +80,7 @@ std::uint64_t ProcessMemoryTrim::returnEmpty(std::chrono::steady_clock::time_poi
         if (auto* recorder = Recorder::Active(); recorder != nullptr) recorder->Sync();
     });
     emptyInterval = returned >= WorthReturning || emptyInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(emptyInterval * 2, LongestEmptyInterval);
-    emptyNext = std::chrono::steady_clock::now() + emptyInterval;
+    emptyNext = std::chrono::steady_clock::now() + (returned >= WorthReturning && memoryCritical() ? CriticalInterval : emptyInterval);
     return returned;
 }
 
@@ -85,7 +91,7 @@ std::uint64_t ProcessMemoryTrim::setTexturesAside(std::chrono::steady_clock::tim
         if (auto* recorder = Recorder::Active(); recorder != nullptr) recorder->Sync();
     });
     asideInterval = kept != 0 || asideInterval == std::chrono::steady_clock::duration{} ? EmptyInterval : std::min<std::chrono::steady_clock::duration>(asideInterval * 2, LongestEmptyInterval);
-    asideNext = std::chrono::steady_clock::now() + asideInterval;
+    asideNext = std::chrono::steady_clock::now() + (kept >= WorthReturning && memoryCritical() ? CriticalInterval : asideInterval);
     return kept;
 }
 

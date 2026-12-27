@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 using namespace AgcDriver::Graphics;
@@ -22,6 +23,7 @@ struct Gpu {
     std::uint64_t unused = 0;
     std::uint64_t pending = 0;
     std::uint64_t limit = 8192 * MiB;
+    std::uint64_t deviceFree = std::numeric_limits<std::uint64_t>::max();
     bool known = true;
     int reads = 0;
     int releases = 0;
@@ -36,11 +38,13 @@ struct Gpu {
             [&]() -> std::optional<GpuWorkingSet> {
                 ++reads;
                 if (!known) return std::nullopt;
-                return GpuWorkingSet{Used(), limit};
+                return GpuWorkingSet{Used(), limit, deviceFree};
             },
             [&](std::uint64_t missing) {
                 ++releases;
-                unused -= std::min(unused, missing);
+                const auto released = std::min(unused, missing);
+                unused -= released;
+                if (deviceFree != std::numeric_limits<std::uint64_t>::max()) deviceFree += released;
                 Keep();
             },
             [&] {
@@ -59,6 +63,8 @@ void MissingTests() {
     Expect(WorkingSetRoom::Missing({8000 * MiB, 8192 * MiB}) == 64 * MiB, "the missing bytes are wrong");
     Expect(WorkingSetRoom::Missing({9000 * MiB, 8192 * MiB}) == 1064 * MiB, "the missing bytes above the limit are wrong");
     Expect(WorkingSetRoom::Missing({100 * MiB, 80 * MiB}) == 30 * MiB && WorkingSetRoom::Missing({0, 1}) == 0, "a small limit keeps too large a reserve");
+    Expect(WorkingSetRoom::Missing({7000 * MiB, 8192 * MiB, 512 * MiB}) == 0 && WorkingSetRoom::Missing({7000 * MiB, 8192 * MiB, 200 * MiB}) == 312 * MiB, "the memory left for the whole device is ignored");
+    Expect(WorkingSetRoom::Missing({8000 * MiB, 8192 * MiB, 500 * MiB}) == 64 * MiB && WorkingSetRoom::Missing({100 * MiB, 8192 * MiB, 0}) == 100 * MiB, "the larger shortage does not count, or more than the GPU holds is missing");
 }
 
 void KeepTests() {
@@ -81,6 +87,17 @@ void KeepTests() {
     unused.Keep();
     Expect(unused.releases == 1 && unused.waits == 0 && unused.Used() == 7936 * MiB - WorkingSetRoom::Extra, "unused memory was not released once and with some extra");
     Expect(unused.room.Totals().rounds == 1 && unused.room.Totals().without == 0 && unused.room.Totals().most == 8100 * MiB, "the counts of a round are wrong");
+
+    Gpu device;
+    device.held = 7200 * MiB;
+    device.unused = 380 * MiB;
+    device.deviceFree = 1400 * MiB;
+    device.Keep();
+    Expect(device.releases == 0 && device.room.Due(device.now + 1ms), "a device that is nearly short is not checked every millisecond");
+    device.deviceFree = 250 * MiB;
+    device.Later(1ms);
+    device.Keep();
+    Expect(device.releases == 1 && device.waits == 0 && device.deviceFree == 250 * MiB + 262 * MiB + WorkingSetRoom::Extra && device.room.Totals().deviceShort == 1, "a short device did not get unused memory back");
 
     Gpu pending;
     pending.held = 7500 * MiB;

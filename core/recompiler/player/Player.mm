@@ -84,10 +84,11 @@ NSString* DocumentsPath() {
 
 void RedirectOutput(NSString* path) {
     NSFileManager* files = [NSFileManager defaultManager];
-    NSString* previous = [[path stringByDeletingPathExtension] stringByAppendingString:@"-previous.log"];
     if ([files fileExistsAtPath:path]) {
-        [files removeItemAtPath:previous error:nil];
-        [files moveItemAtPath:path toPath:previous error:nil];
+        NSString* previous = [[path stringByDeletingPathExtension] stringByAppendingString:@"-previous"];
+        NSArray<NSString*>* kept = @[path, [previous stringByAppendingString:@".log"], [previous stringByAppendingString:@"-2.log"], [previous stringByAppendingString:@"-3.log"]];
+        [files removeItemAtPath:kept.lastObject error:nil];
+        for (NSUInteger index = kept.count - 1; index > 0; --index) [files moveItemAtPath:kept[index - 1] toPath:kept[index] error:nil];
     }
     if (std::freopen(path.fileSystemRepresentation, "w", stderr) == nullptr) return;
     std::setvbuf(stderr, nullptr, _IONBF, 0);

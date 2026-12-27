@@ -6,6 +6,7 @@
 #endif
 #include <vulkan/vulkan.h>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace AgcDriver::Graphics {
@@ -18,11 +19,13 @@ struct DeviceLocalBudgetCap {
 struct GpuWorkingSet {
     std::uint64_t used = 0;
     std::uint64_t limit = 0;
+    std::uint64_t deviceFree = std::numeric_limits<std::uint64_t>::max();
 };
 
 DeviceLocalBudgetCap ParseDeviceLocalBudgetCap(const char* text);
 std::uint64_t DeviceLocalBudgetCapBytes();
 void CapDeviceLocalBudget(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::uint64_t cap);
+std::optional<std::uint64_t> DeviceMemoryFree();
 std::optional<std::uint64_t> ProcessMemoryLeft();
 bool ProcessMemoryLimited();
 void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left);

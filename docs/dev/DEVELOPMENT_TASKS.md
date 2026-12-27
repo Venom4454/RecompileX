@@ -120,19 +120,20 @@ reset or discard unique commits or edits to recover repository access.
   of work that has not started. If the GPU still stops, read `fault record` and the `region` of the
   shared list (0x810 bytes: 512 items, then the counts of waiting items, busy groups, reads and writes).
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
-- **P0, first priority — PRAGMATA: frame rate.** `704a565aeb4` shows 12 to 13 frames a second on the title screen,
-  5 to 8 on the screens after it and 3 while the first level streams in. The GPU is the limit now (60 of 71 ms).
-  In this order:
-  - Smaller half-precision math on the phone: its own NaN bits, native minimum, maximum and reciprocal. The upscaler
-    (20 ms a frame) loses 39 % of its words from the NaN bits alone. Discards stored shaders, so ask first.
-  - No fault checks on constants in a program whose constants were all readable when it was prepared. They hold a
-    load, a branch and an atomic for each constant. Also discards stored shaders; do both at once.
-  - The copies between images that share memory: 134 MiB in and 138 MiB out a frame, 9 ms (`[storage-pairs]`).
-  - `[draw] pipelined`: 673 us per recorded draw or dispatch in the level against 145 us on the title screen,
-    with about 100 ms a frame in drains of the queue.
+- **P0 — PRAGMATA: GPU memory in the second loading screen.** The phone as a whole runs short at about 225 s. See in the
+  next log if the title screen comes up, and what `[working-set]` says about "the whole device". If it still stops:
+  hold fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
+- **P0, first priority — PRAGMATA: frame rate.** Compare the title screen with 2.7 frames a second (`af4117229d9`); no
+  newer build has reached it yet. In the log look at:
+  - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
+  - `[draw] pipelined`: the time per recorded draw (665 us before) and the drains of the queue.
+  - `[present]`: the GPU's share of a frame (20 to 50 of 370 ms before).
+  - `[refresh-waits]`: images that still wait for the GPU. There is no such line when none did.
 
-  Ray tracing: five programs of the kind that builds its trees took 81 of 841 ms in the level's sample. The title's
-  frame rate mode should come first; turning it off for the title needs the user's approval.
+  Where the GPU is the limit, as in the opening screens: smaller half-precision math on the phone (its own NaN bits,
+  native minimum, maximum and reciprocal) and no fault checks on constants that were all readable. Both discard stored
+  shaders, so ask first, and only if the title screen turns out to need them. The copies between images that share
+  memory take 9 ms of a frame there (`[storage-pairs]`).
 
   If something looks wrong or stops, repeat the run with "Draw on more cores" off. Next are the mesh draws
   whose arguments the CPU reads after waiting for the GPU (about 20 ms a frame), the lookups of draw targets (0.4 of

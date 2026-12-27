@@ -64,15 +64,24 @@ std::atomic<std::uint64_t> processMemoryLeftForTest{NoOverride};
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 std::uint64_t deviceMemoryLeft() {
     constexpr std::uint64_t SystemReserve = 512ull << 20u;
-    static const auto host = mach_host_self();
-    vm_statistics64_data_t pages{};
-    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-    if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&pages), &count) != KERN_SUCCESS) return NoOverride;
-    const auto free = (std::uint64_t{pages.free_count} + pages.external_page_count) * vm_kernel_page_size;
-    return free > SystemReserve ? free - SystemReserve : 1;
+    const auto free = DeviceMemoryFree();
+    if (!free) return NoOverride;
+    return *free > SystemReserve ? *free - SystemReserve : 1;
 }
 #endif
 
+}
+
+std::optional<std::uint64_t> DeviceMemoryFree() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    static const auto host = mach_host_self();
+    vm_statistics64_data_t pages{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&pages), &count) != KERN_SUCCESS) return std::nullopt;
+    return (std::uint64_t{pages.free_count} + pages.external_page_count) * vm_kernel_page_size;
+#else
+    return std::nullopt;
+#endif
 }
 
 void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left) {
@@ -151,7 +160,7 @@ std::optional<GpuWorkingSet> ReadGpuWorkingSet(PFN_vkGetPhysicalDeviceMemoryProp
     VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &reported};
     query(physical, &properties);
-    const GpuWorkingSet set{reported.heapUsage[*largest], forced.value_or(reported.heapBudget[*largest])};
+    const GpuWorkingSet set{reported.heapUsage[*largest], forced.value_or(reported.heapBudget[*largest]), DeviceMemoryFree().value_or(std::numeric_limits<std::uint64_t>::max())};
     if (set.limit == 0) return std::nullopt;
     return set;
 }
