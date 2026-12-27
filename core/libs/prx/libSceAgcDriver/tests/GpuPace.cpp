@@ -239,6 +239,21 @@ void EndedLoopIsDescribed() {
     Expect(text.find("inputs of 0x5 2x1x1 buffers 1000 40000 3 16204 constants 2001 1\n") != std::string::npos, "the inputs are missing: " + text);
     Expect(text.find("region 0x1000+0xc\n") != std::string::npos && text.find(" abcd1234abcd1234abcd1234\n") != std::string::npos, "the memory is missing: " + text);
     Expect(text.find("region 0x100002000+0x100 left out\n") != std::string::npos, "memory that cannot be read is not named: " + text);
+    const auto bound = [](std::uint32_t address) { return std::make_shared<const std::vector<std::uint32_t>>(std::vector<std::uint32_t>{GpuInput::Buffers, 4u, address, 0x00040000u, 3u, 0x16204u}); };
+    std::array<GpuWork, 3> works{ended, ended, ended};
+    works[0].inputs = bound(0x1000u);
+    works[1].inputs = bound(0x3000u);
+    works[2].inputs = bound(0x2000u);
+    asked.clear();
+    const auto cut = gpu.pace.Describe(works, read, 24u);
+    Expect(asked == std::vector<std::uint64_t>{0x2000u, 0x3000u, 0x1000u} && cut.find("region 0x1000+0xc\n") != std::string::npos, "the memory of the last dispatches does not come first");
+    asked.clear();
+    static_cast<void>(gpu.pace.Describe(works, [&](std::uint64_t address, std::span<std::uint32_t>) { asked.push_back(address); return true; }, 24u));
+    Expect(asked == std::vector<std::uint64_t>{0x2000u, 0x3000u}, "more memory was read than the limit allows");
+    works[0].waiting = Waiting::Chain;
+    asked.clear();
+    static_cast<void>(gpu.pace.Describe(works, read, 24u));
+    Expect(asked.size() == 3 && asked.front() == 0x1000u, "the memory of groups that wait for each other does not come first");
 }
 
 void WaitingProgramStartsInParts() {

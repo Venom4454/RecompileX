@@ -14,7 +14,6 @@ namespace AgcDriver::Graphics {
 
 namespace {
 
-constexpr std::uint64_t PieceBytes = std::uint64_t{1} << 20u;
 constexpr int Attempts = 3;
 
 struct State {
@@ -30,7 +29,7 @@ State& state() {
 }
 
 std::uint64_t lastPiece(std::uint64_t base, std::uint64_t bytes) {
-    return (base + bytes - 1) / PieceBytes;
+    return (base + bytes - 1) / FilePieceBytes;
 }
 
 bool movePiece(std::uintptr_t address, std::size_t bytes) {
@@ -46,13 +45,13 @@ bool movePiece(std::uintptr_t address, std::size_t bytes) {
 void PinPieces(std::uint64_t base, std::uint64_t bytes) {
     if (bytes == 0) return;
     std::lock_guard lock(state().mutex);
-    for (auto piece = base / PieceBytes; piece <= lastPiece(base, bytes); ++piece) ++state().pinned[piece];
+    for (auto piece = base / FilePieceBytes; piece <= lastPiece(base, bytes); ++piece) ++state().pinned[piece];
 }
 
 void UnpinPieces(std::uint64_t base, std::uint64_t bytes) noexcept {
     if (bytes == 0) return;
     std::lock_guard lock(state().mutex);
-    for (auto piece = base / PieceBytes; piece <= lastPiece(base, bytes); ++piece) {
+    for (auto piece = base / FilePieceBytes; piece <= lastPiece(base, bytes); ++piece) {
         const auto found = state().pinned.find(piece);
         if (found != state().pinned.end() && --found->second == 0) state().pinned.erase(found);
     }
@@ -61,7 +60,7 @@ void UnpinPieces(std::uint64_t base, std::uint64_t bytes) noexcept {
 bool PiecesPinned(std::uint64_t begin, std::uint64_t end) {
     if (begin >= end) return false;
     std::lock_guard lock(state().mutex);
-    for (auto piece = begin / PieceBytes; piece <= lastPiece(begin, end - begin); ++piece) {
+    for (auto piece = begin / FilePieceBytes; piece <= lastPiece(begin, end - begin); ++piece) {
         if (state().pinned.contains(piece)) return true;
     }
     return false;
@@ -72,8 +71,8 @@ void MoveMemoryToFile(std::uint64_t base, std::uint64_t bytes) {
     const auto start = std::chrono::steady_clock::now();
     FileMemoryCounts counts;
     std::array<std::pair<std::uintptr_t, std::size_t>, MostPieces> pieces{};
-    for (std::uint64_t at = base; at < base + bytes; at += MostPieces / 2 * PieceBytes) {
-        const auto end = std::min(base + bytes, at + MostPieces / 2 * PieceBytes);
+    for (std::uint64_t at = base; at < base + bytes; at += MostPieces / 2 * FilePieceBytes) {
+        const auto end = std::min(base + bytes, at + MostPieces / 2 * FilePieceBytes);
         const auto count = DirectMemoryPlainPieces_nid_no_patch(static_cast<std::uintptr_t>(at), static_cast<std::uintptr_t>(end), pieces.data(), pieces.size());
         for (std::size_t index = 0; index < count; ++index) {
             const auto [address, size] = pieces[index];

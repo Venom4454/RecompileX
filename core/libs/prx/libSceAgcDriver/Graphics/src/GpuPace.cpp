@@ -329,16 +329,19 @@ std::vector<GpuWork> GpuPace::lastWorks(std::uint64_t code) const {
     return {found.base() - static_cast<std::ptrdiff_t>(count), found.base()};
 }
 
-std::string GpuPace::Describe(std::span<const GpuWork> works, const ReadArguments& read) const {
+std::string GpuPace::Describe(std::span<const GpuWork> works, const ReadArguments& read, std::size_t mostBytes) const {
     constexpr std::size_t ConstantBytes = 256;
     constexpr std::size_t LineWords = 48;
     std::string text;
     std::map<std::uint64_t, std::size_t> regions;
+    std::vector<std::vector<std::uint64_t>> bound;
     const auto add = [&](std::uint64_t address, std::size_t bytes) {
         auto& known = regions[address];
         known = std::max(known, bytes);
+        bound.back().push_back(address);
     };
     for (const auto& work : works) {
+        bound.emplace_back();
         char line[160];
         std::snprintf(line, sizeof(line), "[slow-gpu] inputs of 0x%llx%s", static_cast<unsigned long long>(work.program), work.indirect ? " indirect" : "");
         text += line + (work.indirect ? argumentText(work.arguments, 3, read) : " " + std::to_string(work.x) + "x" + std::to_string(work.y) + "x" + std::to_string(work.z));
@@ -361,11 +364,20 @@ std::string GpuPace::Describe(std::span<const GpuWork> works, const ReadArgument
     }
     std::size_t total = 0;
     std::vector<std::uint32_t> words;
-    for (const auto& [address, bytes] : regions) {
+    std::vector<std::pair<std::uint64_t, std::size_t>> nearest;
+    for (const bool chains : {true, false}) {
+        for (auto index = works.size(); index-- != 0;) {
+            if (chains && works[index].waiting != Waiting::Chain) continue;
+            for (const auto address : bound[index]) {
+                if (const auto region = regions.extract(address); !region.empty()) nearest.emplace_back(address, region.mapped());
+            }
+        }
+    }
+    for (const auto& [address, bytes] : nearest) {
         char line[120];
         const auto size = bytes / sizeof(std::uint32_t);
         words.assign(size, 0u);
-        const bool kept = size != 0 && address % sizeof(std::uint32_t) == 0 && bytes <= MostRegionBytes && total + bytes <= MostDescribedBytes && read && read(address, words);
+        const bool kept = size != 0 && address % sizeof(std::uint32_t) == 0 && bytes <= MostRegionBytes && total + bytes <= mostBytes && read && read(address, words);
         std::snprintf(line, sizeof(line), "[slow-gpu] region 0x%llx+0x%zx%s\n", static_cast<unsigned long long>(address), bytes, kept ? "" : " left out");
         text += line;
         if (!kept) continue;
@@ -407,7 +419,7 @@ void GpuPace::LoopEnded(std::uint64_t code, const ReadArguments& read) {
         alone.store(programs.size() + tunings.size(), std::memory_order_release);
         const auto ended = std::find_if(batch->work.begin(), batch->work.end(), [&](const GpuWork& work) { return work.code == code; });
         const bool rare = endedLoops <= 16 || (endedLoops & (endedLoops - 1u)) == 0;
-        if (rare) text = "[slow-gpu] program " + describe(*ended) + " left a loop that did not end, time " + std::to_string(endedLoops) + "; batch " + std::to_string(batch->serial) + " with " + std::to_string(batch->work.size()) + " dispatches" + lastOf(batch->work, MostListed, read) + "\n";
+        if (rare) text = "[slow-gpu] program " + describe(*ended) + " left a loop that did not end, time " + std::to_string(endedLoops) + ", one of " + std::to_string(std::count_if(batch->work.begin(), batch->work.end(), [&](const GpuWork& work) { return work.code == code; })) + " dispatches of it; batch " + std::to_string(batch->serial) + " with " + std::to_string(batch->work.size()) + " dispatches" + lastOf(batch->work, MostListed, read) + "\n";
         if (described < MostDescribed) {
             ++described;
             works = lastWorks(code);
@@ -430,7 +442,7 @@ void GpuPace::ReportLost(Clock::time_point now, const ReadArguments& read, const
         std::lock_guard lock(mutex);
         works = lastWorks(0);
     }
-    std::fprintf(stderr, "%s", Describe(works, read).c_str());
+    std::fprintf(stderr, "%s", Describe(works, read, MostLostBytes).c_str());
     for (const auto& work : Suspects()) reportCode(work);
     std::fflush(stderr);
 }

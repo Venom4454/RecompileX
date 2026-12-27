@@ -7420,7 +7420,7 @@ VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::Recompi
     if (ordered && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu shared memory counters of program 0x%llx count in lane order\n", ordered->atomics, static_cast<unsigned long long>(programAddress));
     const auto orderedWords = ordered ? std::span<const std::uint32_t>(ordered->words) : words;
     const auto limited = Graphics::LimitLoops(orderedWords, Graphics::LoopLimit(), shader.spirv.ContentHash().low);
-    if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx, %zu SPIR-V words, that follow memory end after %u rounds\n", limited->loops, static_cast<unsigned long long>(programAddress), words.size(), Graphics::LoopLimit());
+    if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx, %zu SPIR-V words, that follow memory end after %u rounds, and %zu that share memory with other groups after %u times as many\n", limited->loops - limited->sharedLoops, static_cast<unsigned long long>(programAddress), words.size(), Graphics::LoopLimit(), limited->sharedLoops, Graphics::SharedLoopRounds);
     const auto moduleWords = limited ? std::span<const std::uint32_t>(limited->words) : orderedWords;
     return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
 }

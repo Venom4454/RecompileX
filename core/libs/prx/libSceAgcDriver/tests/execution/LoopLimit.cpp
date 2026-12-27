@@ -44,6 +44,7 @@ constexpr std::uint32_t CycleBegin = 40;
 constexpr std::uint32_t CycleEnd = 50;
 constexpr std::uint32_t Links = 4096;
 constexpr std::uint32_t ChainBegin = 3u * Limit;
+constexpr std::uint32_t AfterWait = 256;
 
 alignas(256) constexpr std::array<std::uint32_t, 17> WalkCode{
     0x7e020300u, 0x7e060280u, 0xdc308000u, 0x02000003u, 0xbf8c3f70u, 0xbe8c047eu, 0x7daa0280u, 0xbf880005u,
@@ -93,7 +94,7 @@ ShaderRecompiler::RecompileResult Translate(const AgcDriver::VulkanDevice& devic
 void RequireModules(const AgcDriver::VulkanDevice& device, const Block& block) {
     const auto walk = Translate(device, block, WalkCode);
     const auto limited = LimitLoops(walk.spirv.Words(), Limit, 1);
-    Require(limited.has_value() && limited->loops == 1u, "loop limit: the loop that follows links was not found");
+    Require(limited.has_value() && limited->loops == 1u && limited->sharedLoops == 0u, "loop limit: the loop that follows links was not found");
     Require(!LimitLoops(walk.spirv.Words(), 0, 1).has_value(), "loop limit: a limit of zero changed a module");
     const SpirvLoops loops(limited->words);
     Require(loops.Valid() && loops.EntryLoops().size() == SpirvLoops(walk.spirv.Words()).EntryLoops().size(), "loop limit: the module lost its loops");
@@ -102,8 +103,11 @@ void RequireModules(const AgcDriver::VulkanDevice& device, const Block& block) {
     Require(FindWaiting(wait.spirv.Words()) == Waiting::Chain, "loop limit: a wait for a value behind an address was not found");
     const auto spanned = Translate(device, block, WaitCode, true);
     Require(FindWaiting(spanned.spirv.Words()) == Waiting::Chain, "loop limit: a wait that two subgroups decide together was not found");
-    Require(!LimitLoops(spanned.spirv.Words(), Limit, 1).has_value(), "loop limit: a wait that two subgroups decide together was limited");
-    Require(!LimitLoops(wait.spirv.Words(), Limit, 1).has_value(), "loop limit: a loop that waits for another group was limited");
+    for (const auto* waiting : {&wait, &spanned}) {
+        const auto patient = LimitLoops(waiting->spirv.Words(), Limit, 1);
+        Require(patient.has_value() && patient->loops == 1u && patient->sharedLoops == 1u, "loop limit: a loop that waits for another group has no limit");
+        Require(FindWaiting(patient->words) == Waiting::Chain, "loop limit: a wait with a limit is no wait");
+    }
     const auto words = walk.spirv.Words();
     Require(!LimitLoops(words.first(6u), Limit, 1).has_value(), "loop limit: a module that is cut off was changed");
 }
@@ -170,8 +174,11 @@ int main() {
             const auto device = OpenVulkanTestDevice();
             Require(device != nullptr, "loop limit: the test device did not open again");
             WalkInParts(*device, *block);
+            device->Dispatch(Translate(*device, *block, WaitCode), 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(WaitCode.data()));
+            device->WaitIdle();
         }
         RequireCounts(*block, true);
+        for (std::uint32_t thread = 0; thread < Threads; ++thread) Require(block->links[AfterWait + thread] == 1u, "loop limit: thread " + std::to_string(thread) + " still waits for a value that never comes");
         std::puts("loop limit tests passed");
         return 0;
     } catch (const std::exception& error) {

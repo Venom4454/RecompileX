@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/FileMemory.hpp"
 #include "prx/libc/include/GuardedWriteRing.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
@@ -255,7 +256,7 @@ void addCells(const Monitor& monitor, std::uint64_t begin, std::uint64_t end, Sp
     auto to = std::min(cellOf(end - 1) + cellBytes, monitor.end);
     if (from >= monitor.end) from = std::max(cellOf(monitor.end - 1), monitor.begin);
     if (to <= monitor.begin) to = std::min(cellOf(monitor.begin) + cellBytes, monitor.end);
-    if (!spans.empty() && from <= spans.back().second) {
+    if (!spans.empty() && from <= spans.back().second && to >= spans.back().first) {
         spans.back().first = std::min(spans.back().first, from);
         spans.back().second = std::max(spans.back().second, to);
     } else spans.emplace_back(from, to);
@@ -269,6 +270,7 @@ void visitMonitors(const State& state, std::uint64_t begin, std::uint64_t end, V
 
 bool stillZeros(State& state, std::uint64_t begin, std::uint64_t end, std::uint64_t low, std::uint64_t high) {
 #ifdef __APPLE__
+    if (PiecesPinned(begin - std::min(begin, FilePieceBytes), end + FilePieceBytes)) low = high = 0;
     std::uint64_t renewed = 0;
     const auto outcome = static_cast<ZeroPages>(DirectMemoryZeros_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::uintptr_t>(end), static_cast<std::uintptr_t>(low), static_cast<std::uintptr_t>(high), &renewed));
     state.counts.releasedBytes += renewed;
@@ -707,6 +709,7 @@ std::uint64_t ReturnEmptyMemory(const std::function<void()>& finishGpuWork, std:
     listEntries(state);
     const auto returned = returnSpans(state, spans);
     if (returned != 0) {
+        GuestMemory::BreakProofs();
         const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
         std::fprintf(stderr, "[unused-memory] gave back %.1f MiB of the title's memory that holds only zeros, in %.0f ms\n", static_cast<double>(returned) / 1048576.0, ms);
     }

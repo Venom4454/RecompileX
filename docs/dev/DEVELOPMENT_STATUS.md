@@ -191,6 +191,31 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**A large tree over damaged keys (December 26, 2026, 16:20, user log of player `907a5dd7`).** The
+run took about 380 seconds. The limit stayed at 8 GB and iOS sent two memory warnings. The second loading
+screen ran to its end again. Then a compute program ran for 34 seconds and iOS stopped the GPU.
+
+- *Finding.* The ray tracing job built a tree over 201,642 triangles. Its sorted key list was damaged, so
+  5,946 inner nodes had no parent. Twelve loops over that tree were ended by the loop limit. The program
+  that then used the tree has loops that share memory with other groups. These had no limit.
+- *Finding.* A tree over 125,000 triangles in the same run was right. The title mapped the memory of the
+  large one about 13 seconds before its first use.
+- *Checked and not the cause.* On the Mac (M4, macOS 27.0.1, `tools/ios/zero-pages/check.mm`) GPU writes to
+  file memory survive syncs, holes in the file and idle time, and one fence covers all passes that update
+  it. The driver uses one queue. The first sort program reads only described buffers, and these never see
+  unused memory as zeros. In the simulator it sorts all 201,642 rows in 99 groups without a mistake. No empty memory was given back in the last 75 seconds before the failure.
+- *Not known.* What damaged the keys. The numbers fit about 940 rows of the last sort group that got lost
+  in the first pass, and also about 460 rows that the digit counts missed. They can't tell these apart.
+- *Change.* Loops that share memory with other groups now end after 128 times as many rounds as the loops
+  that follow links, about a million. A damaged tree can still cost a part of the picture.
+- *Change.* On macOS and iOS each dispatch of a compute ring has its own barriers again. The tree jobs
+  shared them for the first time in this player, because their buffers were no longer copied. They saved
+  a few dozen barriers per second. `APS5_DISPATCH_OVERLAP=1` brings them back.
+- *Change.* The report after an ended loop covers 120 dispatches instead of 40, takes the memory of
+  the sorts and then the memory nearest to the failing program first, and accepts regions up to 4 MiB.
+- *Change.* Zero memory next to or under an import is no longer swapped for fresh pages, and dispatches
+  that were recorded before are checked again after memory was given back. Neither explains this run.
+
 **The level is reached, the phone is out of memory (December 26, 2026, 14:54, user log of player
 `c04a46ec`).** The run took 423 seconds instead of 188. The second loading screen ended and the title
 drew the first frames of the level, a black picture, at one frame in ten seconds. Then iOS ended it.

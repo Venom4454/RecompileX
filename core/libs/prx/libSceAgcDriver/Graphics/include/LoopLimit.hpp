@@ -9,9 +9,12 @@
 
 namespace AgcDriver::Graphics {
 
+inline constexpr std::uint32_t SharedLoopRounds = 128;
+
 struct LimitedModule {
     std::vector<std::uint32_t> words;
     std::size_t loops = 0;
+    std::size_t sharedLoops = 0;
 };
 
 std::uint32_t LoopLimit();

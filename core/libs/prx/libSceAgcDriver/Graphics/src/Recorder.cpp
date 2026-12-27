@@ -2185,7 +2185,11 @@ std::atomic<std::uint64_t> overlapDeferred{0}, overlapJoined{0}, overlapFlushed{
 }
 
 bool Recorder::DispatchOverlapEnabled() {
+#ifdef __APPLE__
+    static const bool enabled = std::getenv("APS5_DISPATCH_OVERLAP") != nullptr;
+#else
     static const bool enabled = std::getenv("APS5_NO_DISPATCH_OVERLAP") == nullptr;
+#endif
     return enabled;
 }
 

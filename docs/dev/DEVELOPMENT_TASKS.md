@@ -110,13 +110,13 @@ reset or discard unique commits or edits to recover repository access.
 - **PRAGMATA: storage images in the level.** One frame reads about 620 MB of images from title memory
   and writes 350 MB back, because the cache is held at its smallest size of 512 MB while memory is
   short. See whether it grows once memory is free.
-- **PRAGMATA: the small ray tracing tree.** Two of 756 sorted rows were there twice and two were
-  missing in the 10:56 log. If the log has `left a loop that did not end`, take the `region` lines after
-  it and check the sorted keys first. Then look at the program that writes the keys (16 groups), at
-  staged copies (`APS5_NO_ATOMIC_STAGING=1`, `APS5_NO_WRITTEN_SHADOW=1`) and at the unused memory
-  (`APS5_UNUSED_MEMORY_FROM_MIB=0`). `APS5_LOOP_LIMIT=0` turns the limit off,
-  `APS5_ORDERED_SHARED_ATOMICS=0` the lane order, `APS5_NO_SLOW_DISPATCH_PARTS=1` the parts,
-  `APS5_SLOW_BATCH_MS=0` the separation too and `APS5_DIRECT_MEMORY_FOLDER=` (empty) the file.
+- **P0 — PRAGMATA: damaged keys of the ray tracing trees.** 201,642 keys in the 16:20 log, two of 756
+  rows in the 10:56 log. If the log has `left a loop that did not end`, take the `region` lines after
+  it: the rows the key programs wrote, the digit counts, the output of each pass and the sorted list.
+  The first of them that is wrong names the step. Then test that step with `APS5_NO_ATOMIC_STAGING=1`,
+  `APS5_NO_WRITTEN_SHADOW=1`, `APS5_UNUSED_MEMORY_FROM_MIB=0` and `APS5_DIRECT_MEMORY_FOLDER=` (empty).
+  `APS5_LOOP_LIMIT=0` turns the limits off, `APS5_ORDERED_SHARED_ATOMICS=0` the lane order,
+  `APS5_NO_SLOW_DISPATCH_PARTS=1` the parts and `APS5_SLOW_BATCH_MS=0` the separation too.
 - **Coherent loads as atomic loads on Apple devices.** `APS5_COHERENT_ATOMIC_LOADS` is part of the
   shader cache key, so turning it on discards the stored shaders. Do it together with the next change
   of the recompiler that discards them anyway.

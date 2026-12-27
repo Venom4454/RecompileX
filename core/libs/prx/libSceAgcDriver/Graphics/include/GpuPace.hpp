@@ -76,10 +76,11 @@ public:
     static constexpr std::size_t KeptGroups = 4;
     static constexpr std::size_t KeptTrail = 256;
     static constexpr std::size_t ListedTrail = 96;
-    static constexpr std::size_t DescribedTrail = 40;
-    static constexpr std::size_t MostDescribed = 2;
-    static constexpr std::size_t MostRegionBytes = std::size_t{1} << 20u;
-    static constexpr std::size_t MostDescribedBytes = std::size_t{4} << 20u;
+    static constexpr std::size_t DescribedTrail = 120;
+    static constexpr std::size_t MostDescribed = 1;
+    static constexpr std::size_t MostRegionBytes = std::size_t{4} << 20u;
+    static constexpr std::size_t MostDescribedBytes = std::size_t{8} << 20u;
+    static constexpr std::size_t MostLostBytes = std::size_t{2} << 20u;
     static constexpr std::size_t KeptRecent = 40;
     static constexpr std::size_t MostSuspects = 48;
     static constexpr std::array<std::uint32_t, 5> PartCounts{1, 8, 32, 16, 4};
@@ -102,7 +103,7 @@ public:
     std::string Trail() const;
     std::vector<GpuWork> Suspects() const;
     void LoopEnded(std::uint64_t code, const ReadArguments& read = {});
-    std::string Describe(std::span<const GpuWork> works, const ReadArguments& read) const;
+    std::string Describe(std::span<const GpuWork> works, const ReadArguments& read, std::size_t mostBytes = MostDescribedBytes) const;
     void ReportLost(Clock::time_point now, const ReadArguments& read = {}, const std::function<void(const GpuWork&)>& reportCode = {});
 
 private:

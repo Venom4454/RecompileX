@@ -4,6 +4,8 @@
 
 namespace AgcDriver::Graphics {
 
+inline constexpr std::uint64_t FilePieceBytes = std::uint64_t{1} << 20u;
+
 struct FileMemoryCounts {
     std::uint64_t movedBytes = 0;
     std::uint64_t movedPieces = 0;
