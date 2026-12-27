@@ -191,6 +191,22 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Waits for the GPU that nobody needed (December 26, 2026, from the same two logs).** The frame rate is now
+the first priority.
+
+- *Finding.* In ten seconds on the title screen all threads together waited 4.1 seconds for the GPU before they read
+  or wrote title memory. In all 225 reads the bytes were the same after the wait. 3.5 of these seconds
+  belong to one dispatch that runs twice a frame. The new-game log shows the same.
+- *Finding.* That program only updates a 64-bit image with a maximum. Metal has no such operation, so the
+  recompiler takes a lock for each texel in a table of the driver, which it reaches through an address. The driver
+  saw stores through an address and assumed that the program may write anywhere in title memory. So label
+  waits, captures, and reads and writes of the title's own threads all waited for it.
+- *Change.* The scan for stores through addresses recognises the address of the lock table: both words from its
+  specialization constants, and an index that cannot leave the table. Every other store still counts.
+- *Tested.* Of 155 stored title programs translated as on the phone, some of them twice, the answer changes only for this one. The scan's new tests, the
+  64-bit image tests with locks and the 62 driver tests in three modes give the expected results. The gain on
+  the phone is not measured.
+
 **Settings, and the first start of a new game (December 26, 2026, 21:45 and 22:05, user logs of player
 `74f4fb16132`).** Both runs passed the place of the GPU hang and reached the title screen. None of the new
 messages about missing memory appeared, so the logs do not show whether the fix was needed this time. The title

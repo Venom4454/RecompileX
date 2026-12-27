@@ -1,5 +1,7 @@
 #include "BdaShader.hpp"
 #include "BindlessImageAbi.hpp"
+#include "PipelineSpecialization.hpp"
+#include "RuntimeAbi.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "ControlFlow/RequestSerializer.hpp"
 #include "SpirvBackend/SpirvBda.hpp"
@@ -159,6 +161,52 @@ void HeapHeaderStore(ScanWords& m, std::uint32_t binding, bool headerHigh) {
     m.Op(spv::OpStore, {IdBody + 11u, IdOne});
 }
 
+struct LockScan {
+    std::uint32_t lowId = ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase;
+    std::uint32_t highId = ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase + 1u;
+    std::uint32_t lastLock = ShaderRecompiler::RuntimeAbi::AtomicLockCount - 1u;
+    std::uint32_t highShift = 32u;
+    std::uint32_t lockShift = 2u;
+};
+
+void LockTableStore(ScanWords& m, const LockScan& scan) {
+    const auto at = [](std::uint32_t index) { return IdBody + 20u + index; };
+    m.Op(spv::OpDecorate, {at(0), spv::DecorationSpecId, scan.lowId});
+    m.Op(spv::OpDecorate, {at(1), spv::DecorationSpecId, scan.highId});
+    m.Op(spv::OpSpecConstant, {IdUint, at(0), 0u});
+    m.Op(spv::OpSpecConstant, {IdUint, at(1), 0u});
+    m.Op(spv::OpConstant, {IdUint, at(2), scan.highShift});
+    m.Op(spv::OpConstant, {IdUint, at(3), scan.lastLock});
+    m.Op(spv::OpConstant, {IdUint, at(4), scan.lockShift});
+    m.Op(spv::OpUConvert, {IdUlong, at(5), at(0)});
+    m.Op(spv::OpUConvert, {IdUlong, at(6), at(1)});
+    m.Op(spv::OpShiftLeftLogical, {IdUlong, at(7), at(6), at(2)});
+    m.Op(spv::OpBitwiseOr, {IdUlong, at(8), at(5), at(7)});
+    m.Op(spv::OpLoad, {IdUint, at(9), IdPointer});
+    m.Op(spv::OpBitwiseAnd, {IdUint, at(10), at(9), at(3)});
+    m.Op(spv::OpUConvert, {IdUlong, at(11), at(10)});
+    m.Op(spv::OpShiftLeftLogical, {IdUlong, at(12), at(11), at(4)});
+    m.Op(spv::OpIAdd, {IdUlong, at(13), at(8), at(12)});
+    m.Op(spv::OpConvertUToPtr, {IdUintPointer, at(14), at(13)});
+    m.Op(spv::OpAtomicCompareExchange, {IdUint, at(15), at(14), IdDeviceScope, IdNoSemantics, IdNoSemantics, IdOne, IdOne});
+    m.Op(spv::OpAtomicExchange, {IdUint, at(16), at(14), IdDeviceScope, IdNoSemantics, IdNoSemantics});
+}
+
+void RunLockTableScanTests() {
+    using AgcDriver::Graphics::Require;
+    namespace Specialization = ShaderRecompiler::PipelineSpecialization;
+    const auto stores = [](LockScan scan) { return ScanStores([scan](ScanWords& m) { LockTableStore(m, scan); }); };
+    Require(!stores({}), "store scan: a lock taken in the driver's atomic lock table was taken for a guest store");
+    Require(stores({.lowId = Specialization::AtomicLockTableBase + Specialization::AtomicLockTableWords}), "store scan: another specialization constant was taken for the lock table's low address word");
+    Require(stores({.highId = Specialization::AtomicLockTableBase}), "store scan: the lock table's low address word was taken for its high one");
+    Require(stores({.lastLock = ShaderRecompiler::RuntimeAbi::AtomicLockCount * 2u - 1u}), "store scan: a store that can leave the lock table was taken for a lock");
+    Require(stores({.highShift = 16u}) && stores({.lockShift = 3u}), "store scan: an address put together differently was taken for a lock");
+    Require(ScanStores([](ScanWords& m) {
+        LockTableStore(m, {});
+        m.Op(spv::OpStore, {IdPointer, IdOne});
+    }), "store scan: a guest store next to a lock was missed");
+}
+
 void RunAddressStoreScanTests() {
     using AgcDriver::Graphics::Require;
     Require(!ScanStores([](ScanWords& m) { HeapHeaderStore(m, ShaderRecompiler::BindlessImageAbi::HeaderBinding, true); }), "store scan: a store into the heap's miss ring, through the address in its header, was taken for a guest store");
@@ -289,6 +337,7 @@ void RunBdaContractTests() {
     using namespace ShaderRecompiler;
     using AgcDriver::Graphics::SpirvStoresThroughAddresses;
     RunAddressStoreScanTests();
+    RunLockTableScanTests();
     RunFaultReportScanTests();
     AgcDriver::Graphics::Require(!SpirvStoresThroughAddresses(MakeBdaTestShader(0x1000, 32)), "a BDA read was taken for a store through an address");
     AgcDriver::Graphics::Require(!SpirvStoresThroughAddresses(MakeBdaDwordReadTestShader(0x1000, 4, false, false)), "BDA dword reads were taken for a store through an address");

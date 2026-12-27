@@ -1,6 +1,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
 #include "BindlessImageAbi.hpp"
+#include "PipelineSpecialization.hpp"
+#include "RuntimeAbi.hpp"
 #include "Optimization/include/Optimization/ShaderStageInputInfo.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
@@ -159,6 +161,60 @@ std::unordered_set<std::uint32_t> heapHeaderPointers(std::span<const std::uint32
     return result;
 }
 
+std::unordered_set<std::uint32_t> lockTablePointers(std::span<const std::uint32_t> words) {
+    namespace Specialization = ShaderRecompiler::PipelineSpecialization;
+    constexpr std::uint32_t LastLock = ShaderRecompiler::RuntimeAbi::AtomicLockCount - 1u;
+    constexpr std::uint32_t LockShift = 2u;
+    constexpr std::uint32_t HighShift = 32u;
+    std::unordered_map<std::uint32_t, std::uint32_t> specialized;
+    std::unordered_map<std::uint32_t, std::uint32_t> constants;
+    std::unordered_map<std::uint32_t, std::span<const std::uint32_t>> definitions;
+    forEachInstruction(words, [&](std::uint32_t opcode, std::span<const std::uint32_t> instruction) {
+        if (opcode == spv::OpDecorate && instruction.size() == 4 && instruction[2] == spv::DecorationSpecId && Specialization::IsAtomicLockTable(instruction[3])) specialized[instruction[1]] = instruction[3] - Specialization::AtomicLockTableBase;
+        if (opcode == spv::OpConstant && instruction.size() == 4) constants[instruction[2]] = instruction[3];
+        const bool defined = opcode == spv::OpUConvert || opcode == spv::OpShiftLeftLogical || opcode == spv::OpBitwiseOr || opcode == spv::OpBitwiseAnd || opcode == spv::OpIAdd || opcode == spv::OpConvertUToPtr;
+        if (defined && instruction.size() > 3) definitions[instruction[2]] = instruction;
+    });
+    std::unordered_set<std::uint32_t> result;
+    if (specialized.empty()) return result;
+    const auto definition = [&](std::uint32_t id, spv::Op opcode) -> std::span<const std::uint32_t> {
+        const auto found = definitions.find(id);
+        return found == definitions.end() || (found->second[0] & 0xffffu) != static_cast<std::uint32_t>(opcode) ? std::span<const std::uint32_t>{} : found->second.subspan(3u);
+    };
+    const auto constant = [&](std::uint32_t id, std::uint32_t value) {
+        const auto found = constants.find(id);
+        return found != constants.end() && found->second == value;
+    };
+    const auto tableWord = [&](std::uint32_t id, std::uint32_t word) {
+        const auto wide = definition(id, spv::OpUConvert);
+        if (wide.size() != 1u) return false;
+        const auto found = specialized.find(wide[0]);
+        return found != specialized.end() && found->second == word;
+    };
+    const auto tableAddress = [&](std::uint32_t id) {
+        const auto joined = definition(id, spv::OpBitwiseOr);
+        if (joined.size() != 2u) return false;
+        for (std::size_t low = 0; low < 2u; ++low) {
+            const auto high = definition(joined[1u - low], spv::OpShiftLeftLogical);
+            if (tableWord(joined[low], 0u) && high.size() == 2u && tableWord(high[0], 1u) && constant(high[1], HighShift)) return true;
+        }
+        return false;
+    };
+    const auto lockOffset = [&](std::uint32_t id) {
+        const auto scaled = definition(id, spv::OpShiftLeftLogical);
+        if (scaled.size() != 2u || !constant(scaled[1], LockShift)) return false;
+        const auto wide = definition(scaled[0], spv::OpUConvert);
+        const auto index = wide.size() == 1u ? definition(wide[0], spv::OpBitwiseAnd) : std::span<const std::uint32_t>{};
+        return index.size() == 2u && (constant(index[0], LastLock) || constant(index[1], LastLock));
+    };
+    for (const auto& [id, instruction] : definitions) {
+        if ((instruction[0] & 0xffffu) != spv::OpConvertUToPtr || instruction.size() != 4u) continue;
+        const auto sum = definition(instruction[3], spv::OpIAdd);
+        if (sum.size() == 2u && ((tableAddress(sum[0]) && lockOffset(sum[1])) || (tableAddress(sum[1]) && lockOffset(sum[0])))) result.insert(id);
+    }
+    return result;
+}
+
 bool storesThroughAddressesCached(const ShaderRecompiler::SharedSpirv& spirv) {
     static std::mutex mutex;
     static std::map<std::pair<std::uint64_t, std::uint64_t>, bool> known;
@@ -207,12 +263,13 @@ bool SpirvStoresThroughAddresses(std::span<const std::uint32_t> words) {
     forEachInstruction(words, [&](std::uint32_t opcode, std::span<const std::uint32_t> instruction) {
         if (instruction.size() > 2 && !definesNoPointerValue(opcode) && pointerTypes.contains(instruction[1])) pointers.insert(instruction[2]);
     });
-    const auto heapHeader = heapHeaderPointers(words);
+    auto ownPointers = heapHeaderPointers(words);
+    ownPointers.merge(lockTablePointers(words));
     bool stores = false;
     forEachInstruction(words, [&](std::uint32_t opcode, std::span<const std::uint32_t> instruction) {
         const auto pointer = pointerOperandStored(opcode, instruction);
         const bool extendedWithPointer = opcode == spv::OpExtInst && std::any_of(instruction.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(5u, instruction.size())), instruction.end(), [&](std::uint32_t operand) { return pointers.contains(operand); });
-        stores = stores || extendedWithPointer || (pointer != 0 && pointers.contains(pointer) && !heapHeader.contains(pointer));
+        stores = stores || extendedWithPointer || (pointer != 0 && pointers.contains(pointer) && !ownPointers.contains(pointer));
     });
     return stores;
 }

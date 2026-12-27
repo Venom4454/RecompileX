@@ -122,8 +122,9 @@ reset or discard unique commits or edits to recover repository access.
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: frame rate.** Compare with 2.4 frames a second on the title screen (`74f4fb16132`). In the log look at
   `vkQueueSubmit mean` (1,285 us before), `queue 0x0 waited` with its `indirect` part (2,559 ms), `packet drains`
-  (620, 2,254 ms), `[kept-bytes]`, `[finisher]` and `[dispatch-item]`. If something looks wrong or stops, repeat the run with
-  "Draw on more cores" off. Next are the lookups of draw targets (0.4 of ten seconds) and the images that are
+  (620, 2,254 ms), `[kept-bytes]`, `[finisher]` and `[dispatch-item]`. `[reach-writers]` should no longer name a
+  program with many waits (191 and 3,544 ms before); if it does, look at what that program really stores. If something looks wrong or stops, repeat the run with
+  "Draw on more cores" off. Next are the mesh draws whose arguments the CPU reads after waiting for the GPU (about 20 ms a frame), the lookups of draw targets (0.4 of ten seconds) and the images that are
   copied to and from title memory in every frame.
 - **PRAGMATA: storage images in the level.** One frame reads about 620 MB of images from title memory
   and writes 350 MB back, because the cache is held at its smallest size of 512 MB while memory is
