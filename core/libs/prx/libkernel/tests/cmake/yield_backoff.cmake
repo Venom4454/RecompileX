@@ -1,0 +1,5 @@
+add_test_executable(yield_backoff_tests ${LIBS_INCLUDE_DIR}/tests/YieldBackoff.cpp)
+target_include_directories(yield_backoff_tests PRIVATE ${LIBS_INCLUDE_DIR})
+target_link_libraries(yield_backoff_tests PRIVATE libc)
+add_test(NAME yield_backoff COMMAND yield_backoff_tests)
+set_tests_properties(yield_backoff PROPERTIES TIMEOUT 20)

@@ -159,7 +159,7 @@ static void noteImportRoute(std::atomic<std::uint64_t>& route) {
     AgcDriver::ProfilePrint_nid_no_patch("[import-writeback] (10 s): %llu retiled into the import, %llu eligible but copied (host-memory import), %llu other\n", static_cast<unsigned long long>(importRouteDirect.exchange(0)), static_cast<unsigned long long>(importRouteHostBlocked.exchange(0)), static_cast<unsigned long long>(importRouteOther.exchange(0)));
 }
 std::atomic<std::uint64_t> guestNewerWriteBacks{0}, guestNewerExactBytes{0}, guestNewerPageBytes{0};
-std::atomic<std::uint64_t> partialUploads{0}, partialUploadBytes{0}, partialWriteBacks{0}, partialWriteBackBytes{0}, emptyWriteBacks{0}, coalescedWriteBacks{0}, unitsDropped{0}, unitsSuperseded{0}, clearHandOvers{0}, creationHandOvers{0}, handedOverSuperseded{0};
+std::atomic<std::uint64_t> partialUploads{0}, partialUploadBytes{0}, partialWriteBacks{0}, partialWriteBackBytes{0}, emptyWriteBacks{0}, coalescedWriteBacks{0}, unitsDropped{0}, unitsSuperseded{0}, clearHandOvers{0}, creationHandOvers{0}, handedOverSuperseded{0}, orderedRefreshesReported{0}, ownOrderedFallbacks{0};
 // FlushPending listings skipped because no pending unit of the image lay inside the range, images
 // whose selected pending units were dropped because their memory is no longer registered (see
 // writeBackLayers), and pending units a DCC clear -> uncompressed key flip kept as the texels
@@ -186,6 +186,7 @@ struct StorageTraffic {
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> drawnStores;
     std::map<std::string, std::uint64_t> evictions;
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> imagePairs;
+    std::map<std::string, std::pair<std::uint64_t, double>> refreshWaits;
     std::uint64_t directWriteBacks = 0;
     std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
 };
@@ -246,6 +247,20 @@ void reportStorageTraffic(StorageTraffic& traffic) {
     if (pairs.size() > 24) pairs.resize(24);
     for (const auto& [name, totals] : pairs) AgcDriver::ProfilePrint_nid_no_patch("[storage-pairs] (10 s) %llu write-backs, %.1f MiB: %s\n", static_cast<unsigned long long>(totals.first), totals.second / 1048576.0, name.c_str());
     traffic.imagePairs.clear();
+    if (!traffic.refreshWaits.empty()) {
+        std::vector<std::pair<std::string, std::pair<std::uint64_t, double>>> waits(traffic.refreshWaits.begin(), traffic.refreshWaits.end());
+        std::ranges::sort(waits, [](const auto& left, const auto& right) { return left.second.second > right.second.second; });
+        std::uint64_t count = 0;
+        double waited = 0.0;
+        for (const auto& [name, totals] : waits) {
+            count += totals.first;
+            waited += totals.second;
+        }
+        AgcDriver::ProfilePrint_nid_no_patch("[refresh-waits] (10 s) %llu image refreshes waited %.0f ms for the GPU, %llu kept its order, %llu of those waited after all\n", static_cast<unsigned long long>(count), waited, take(orderedRefreshesReported), take(ownOrderedFallbacks));
+        if (waits.size() > 12) waits.resize(12);
+        for (const auto& [name, totals] : waits) AgcDriver::ProfilePrint_nid_no_patch("[refresh-waits] (10 s) %llu waits, %.1f ms: %s\n", static_cast<unsigned long long>(totals.first), totals.second, name.c_str());
+        traffic.refreshWaits.clear();
+    }
     traffic.writeBacks.clear();
     traffic.uploadReasons.clear();
     traffic.drawnStores.clear();
@@ -313,6 +328,17 @@ void countImagePair(const GuestTextureResource& stored, const GuestTextureResour
     auto& totals = traffic.imagePairs[name];
     ++totals.first;
     totals.second += bytes;
+}
+
+void countRefreshWait(const GuestTextureResource& wanted, const char* cause, double ms) {
+    if (!LookupOutcomes::Profiled()) return;
+    const auto* use = StorageTexture::NamedUse();
+    const auto name = std::string(cause) + "; " + describeSurface(wanted) + (wanted.dccAddress != 0 ? " DCC" : "") + (use != nullptr ? std::string("; ") + use : std::string());
+    auto& traffic = Traffic();
+    std::lock_guard lock(traffic.mutex);
+    auto& totals = traffic.refreshWaits[name];
+    ++totals.first;
+    totals.second += ms;
 }
 
 void countStorageEviction(const char* reason) {
@@ -3141,6 +3167,17 @@ bool& GpuOrderedFlush();
 bool& GpuOrderedSkipped();
 std::atomic<std::uint64_t> orderedFlushSkips{0};
 std::atomic<std::uint64_t> orderedRefreshSkips{0};
+
+double& FlushWaitMs() {
+    thread_local double waited = 0.0;
+    return waited;
+}
+
+struct FlushWait {
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~FlushWait() { FlushWaitMs() += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); }
+};
+
 std::atomic<bool> flushFailureForTest{false};
 std::atomic<int> flushFailureFiredForTest{0};
 std::atomic<bool> storeFailureForTest{false};
@@ -3217,12 +3254,12 @@ bool StorageTexture::refresh(std::uint32_t firstLayer, std::uint32_t lastLayer) 
         static_cast<void>(DiscardPendingCovered(claim->bytes, this));
     }
     static const bool refreshOrdered = std::getenv("APS5_NO_REFRESH_GPU_ORDERED") == nullptr;
-    const bool orderedEligible = refreshOrdered && !scoped && alias == nullptr && !handOverKeys.has_value() && !layerPending.Any() && HostImportFor(context, descriptor.baseAddress, static_cast<std::size_t>(guestBytes)) != nullptr && keysKeepOrder();
+    const bool ownPending = layerPending.Any();
+    const char* waitCause = !refreshOrdered ? "disabled" : scoped ? "scoped" : alias != nullptr ? "alias" : handOverKeys.has_value() ? "clear hand-over" : !importedInPlace() ? "no host import" : ownPending && !ownResultsKeepOrder() ? "own layers pending" : keysKeepOrder() ? nullptr : "dcc keys";
+    const bool orderedEligible = waitCause == nullptr;
     static const bool traceEligible = std::getenv("APS5_TRACE_FLUSH") != nullptr;
-    if (traceEligible && !orderedEligible) {
-        const char* why = !refreshOrdered ? "disabled" : scoped ? "scoped" : alias != nullptr ? "alias" : handOverKeys.has_value() ? "clear hand-over" : layerPending.Any() ? "own layers pending" : descriptor.dccAddress != 0 ? "dcc or no host import" : "no host import";
-        std::fprintf(stderr, "[refresh-eligible] %s\n", why);
-    }
+    if (traceEligible && !orderedEligible) std::fprintf(stderr, "[refresh-eligible] %s\n", waitCause);
+    const auto waitedBefore = FlushWaitMs();
     bool orderedSkipped = false;
     bool flushed = false;
     {
@@ -3242,7 +3279,11 @@ bool StorageTexture::refresh(std::uint32_t firstLayer, std::uint32_t lastLayer) 
         flushed = !handOverKeys.has_value() && FlushPending(scopeBegin, scopeBytes, alias.get(), "storage refresh", PublishScope::None);
         orderedSkipped = orderedEligible && GpuOrderedSkipped();
     }
-    if (orderedSkipped) orderedRefreshSkips.fetch_add(1, std::memory_order_relaxed);
+    if (orderedSkipped) {
+        orderedRefreshSkips.fetch_add(1, std::memory_order_relaxed);
+        orderedRefreshesReported.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (const auto waited = FlushWaitMs() - waitedBefore; profile && waited > 0.0) countRefreshWait(descriptor, waitCause != nullptr ? waitCause : "another image", waited);
     pruneAdoptedSources();
     if (profile && flushed) start = LookupOutcomes::Add(LookupOutcomes::PendingFlush, start);
     // `original` holds the guest bytes the image was last uploaded from or written back as; while the
@@ -3437,16 +3478,26 @@ bool StorageTexture::refresh(std::uint32_t firstLayer, std::uint32_t lastLayer) 
                 borrowedUnits.clear();
             }
         }
-    }
-    if (orderedSkipped) {
-        const auto* recorder = Recorder::Active();
-        const bool stampsTell = descriptor.dccAddress != 0 && blockUnits && !keysChanged && tracked && !compared && unitTracked.empty() && recorder != nullptr && std::none_of(rewatchCompared.begin(), rewatchCompared.end(), [](bool compare) { return compare; }) && std::ranges::none_of(layerGeneration, [](std::uint64_t held) { return held == 0; }) && recorder->PendingWritesStamped(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
-        if (!stampsTell) {
-            changed.assign(trackedLayers, true);
-            unchanged = false;
+        if (orderedSkipped) {
+            const auto* recorder = Recorder::Active();
+            const bool stampsHold = blockUnits && tracked && !compared && unitTracked.empty() && recorder != nullptr && std::none_of(rewatchCompared.begin(), rewatchCompared.end(), [](bool compare) { return compare; }) && std::ranges::none_of(layerGeneration, [](std::uint64_t held) { return held == 0; }) && recorder->PendingWritesStamped(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
+            if (ownPending && !stampsHold) {
+                ownOrderedFallbacks.fetch_add(1, std::memory_order_relaxed);
+                if (auto* active = Recorder::Active()) active->SyncThrough(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
+                GuestMemory::CollectWritesUncached(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
+                scanBlocks();
+                changed.assign(trackedLayers, keysChanged);
+                for (std::uint32_t unit = 0; unit < trackedLayers; ++unit) {
+                    if (stampedBlocks[unit] != GuestMemory::BlockUnchanged) changed[unit] = true;
+                }
+                unchanged = std::ranges::none_of(changed, [](bool value) { return value; });
+            } else if (!stampsHold || (descriptor.dccAddress == 0 && !ownPending)) {
+                changed.assign(trackedLayers, true);
+                unchanged = false;
+            }
+            anyBorrowed = false;
+            borrowed.clear();
         }
-        anyBorrowed = false;
-        borrowed.clear();
     }
     const bool outsideChanged = std::any_of(outside.begin(), outside.end(), [](bool value) { return value; });
     if (scoped) noteLayersBehind(firstLayer, lastLayer, outside);
@@ -3610,6 +3661,20 @@ bool StorageTexture::otherPendingInside(std::uint64_t address, std::size_t bytes
     const auto other = [&](const StorageTexture* texture) { return texture != this && texture->overlaps(address, bytes); };
     const auto owed = [&](const StorageTexture* texture) { return other(texture) && texture->pendingUnitInside(address, bytes); };
     return std::any_of(pending.textures.begin(), pending.textures.end(), owed) || std::any_of(pending.flushing.begin(), pending.flushing.end(), other);
+}
+
+bool StorageTexture::importedInPlace() const {
+    if (HostImportFor(context, descriptor.baseAddress, static_cast<std::size_t>(guestBytes)) != nullptr) return true;
+    static const bool segments = std::getenv("APS5_NO_SEGMENT_REFRESH_GPU_ORDERED") == nullptr;
+    return segments && blockUnits && !importSegments().empty();
+}
+
+bool StorageTexture::ownResultsKeepOrder() const {
+    static const bool enabled = std::getenv("APS5_NO_OWN_REFRESH_GPU_ORDERED") == nullptr;
+    if (!enabled || !blockUnits || std::ranges::any_of(layerGeneration, [](std::uint64_t held) { return held == 0; })) return false;
+    const auto* recorder = Recorder::Active();
+    const auto bytes = static_cast<std::size_t>(guestBytes);
+    return recorder != nullptr && GuestMemory::CollectWrites(descriptor.baseAddress, bytes) != 0 && recorder->PendingWritesStamped(descriptor.baseAddress, bytes);
 }
 
 bool StorageTexture::keysKeepOrder() const {
@@ -6287,7 +6352,7 @@ bool StorageTexture::FlushPending(std::uint64_t address, std::size_t bytes, cons
         const auto last = end > top - block ? end : (end + block - 1) / block * block;
         return active.PendingLeaseSerial(first, static_cast<std::size_t>(last - first)) == 0;
     };
-    const bool orderedSkip = GpuOrderedFlush() && orderedRecorder != nullptr && !Recorder::InCompletion() && !flush.empty() && std::all_of(flush.begin(), flush.end(), [orderedRecorder](const std::shared_ptr<StorageTexture>& texture) { return texture->context.device == orderedRecorder->Device() && HostImportFor(texture->context, texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes)) != nullptr; }) && publishesNothing(*orderedRecorder);
+    const bool orderedSkip = GpuOrderedFlush() && orderedRecorder != nullptr && !Recorder::InCompletion() && !flush.empty() && std::all_of(flush.begin(), flush.end(), [orderedRecorder](const std::shared_ptr<StorageTexture>& texture) { return texture->context.device == orderedRecorder->Device() && texture->importedInPlace(); }) && publishesNothing(*orderedRecorder);
     if (trace) {
         const char* why = orderedSkip ? "skipped" : !GpuOrderedFlush() ? "ordered flush off" : orderedRecorder == nullptr ? "no recorder" : Recorder::InCompletion() ? "in completion" : flush.empty() ? "nothing to flush" : !std::all_of(flush.begin(), flush.end(), [orderedRecorder](const std::shared_ptr<StorageTexture>& texture) { return texture->context.device == orderedRecorder->Device(); }) ? "other device" : !std::all_of(flush.begin(), flush.end(), [](const std::shared_ptr<StorageTexture>& texture) { return HostImportFor(texture->context, texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes)) != nullptr; }) ? "no host import" : scope != PublishScope::None && !LiveShadowedRanges(address, bytes, scope).empty() ? "live shadowed ranges" : "pending lease writer";
         std::fprintf(stderr, "[flush-skip] %s: %s\n", reason, why);
@@ -6340,12 +6405,13 @@ bool StorageTexture::FlushPending(std::uint64_t address, std::size_t bytes, cons
                 recorder->Reap();
                 waitRanges();
                 const auto writer = pendingWriter(*recorder);
+                if (writer == 0) break;
+                const FlushWait timed;
                 if (writer == recorder->OpenSerial()) {
                     Recorder::CountSync(openWrites(*recorder) ? 1 : 3);
                     recorder->Sync();
                     break;
                 }
-                if (writer == 0) break;
                 recorder->FinishUpTo(writer);
             }
         } catch (...) {
@@ -6405,6 +6471,14 @@ bool StorageTexture::FlushPending(std::uint64_t address, std::size_t bytes, cons
         }
     }
     return true;
+}
+
+bool StorageTexture::FlushPendingInOrder(std::uint64_t address, std::size_t bytes, const char* reason) {
+    struct OrderedScope {
+        bool previous = std::exchange(GpuOrderedFlush(), true);
+        ~OrderedScope() { GpuOrderedFlush() = previous; }
+    } ordered;
+    return FlushPending(address, bytes, nullptr, reason);
 }
 
 bool StorageTexture::WaitForFlushing(std::uint64_t address, std::size_t bytes, const StorageTexture* except) {

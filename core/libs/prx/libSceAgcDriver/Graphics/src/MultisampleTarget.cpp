@@ -2286,7 +2286,7 @@ void PublishMultisampleTargetColor_nid_no_patch(const Context& context, const Co
 void SynchronizeMultisampleTargetRead_nid_no_patch(std::uint64_t address, std::size_t bytes) {
     if (bytes == 0u) return;
     Require(bytes <= std::numeric_limits<std::uint64_t>::max() - address, "native multisample read range overflows");
-    RequireNoResidentDepthRead_nid_no_patch(address, bytes);
+    RequireNoResidentDepthRead_nid_no_patch(address, bytes, std::nullopt, true, DepthReadCause::Processor);
     if (!anyGuarded().load(std::memory_order_acquire)) return;
     std::vector<std::shared_ptr<std::atomic<bool>>> overlapping;
     {

@@ -1,0 +1,20 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform texture2DMSArray depthSamples;
+layout(set = 0, binding = 1, std430) readonly buffer Places { uint places[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Memory { uint words[]; };
+layout(push_constant) uniform Range {
+    uint count;
+    uint rowThreads;
+} range;
+
+void main() {
+    uint index = gl_GlobalInvocationID.y * range.rowThreads + gl_GlobalInvocationID.x;
+    if (index >= range.count) return;
+    uint place = places[index];
+    if (place == 0xffffffffu) return;
+    ivec3 position = ivec3(place & 0x3fffu, (place >> 14u) & 0x3fffu, 0);
+    words[index] = floatBitsToUint(texelFetch(depthSamples, position, int(place >> 28u)).r);
+}

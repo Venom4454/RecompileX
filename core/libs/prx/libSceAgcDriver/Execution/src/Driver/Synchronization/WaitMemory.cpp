@@ -471,8 +471,11 @@ void Driver::waitMemory(std::span<const std::uint32_t> packet, std::uint32_t que
     static const bool pauseSpin = std::getenv("APS5_NO_PAUSE_SPIN") == nullptr;
     static const bool storeHeldResults = std::getenv("APS5_NO_QUEUED_DRAW_READ_ORDER") == nullptr;
     const auto spinLimit = queue == 0 ? std::chrono::microseconds(1500) : std::chrono::microseconds(100);
+    constexpr auto LongWait = std::chrono::milliseconds(20);
+    constexpr auto LongWaitPoll = std::chrono::milliseconds(1);
     const auto spinStart = std::chrono::steady_clock::now();
     bool spinning = pauseSpin;
+    bool longWait = false;
     std::uint32_t polls = 0;
     StallWatch stall(queue);
     std::uint64_t producerToken = 0;
@@ -490,15 +493,17 @@ void Driver::waitMemory(std::span<const std::uint32_t> packet, std::uint32_t que
             if ((polls & 63u) != 0) continue;
             if (std::chrono::steady_clock::now() - spinStart > spinLimit) spinning = false;
         } else if (pauseSpin || polls >= 4000) {
-            PollSleep();
+            longWait = longWait || std::chrono::steady_clock::now() - spinStart > LongWait;
+            if (longWait) std::this_thread::sleep_for(LongWaitPoll);
+            else PollSleep();
         } else {
             std::this_thread::yield();
         }
         CheckFailure();
         if (pollService(!spinning)) return;
-        if (storeHeldResults && !spinning && (polls & 31u) == 0) GuestMemory::FlushGpuWrites(awaited, awaitedBytes);
+        if (storeHeldResults && !spinning && (polls & (longWait ? 7u : 31u)) == 0) GuestMemory::FlushGpuWrites(awaited, awaitedBytes);
         noteAwaitingTitle(queue, awaited);
-        if (requireMemory && (polls & 15u) == 0) {
+        if (requireMemory && (polls & (longWait ? 3u : 15u)) == 0) {
             std::unique_lock settleLock(GuestMemory::GpuMutex(), std::try_to_lock);
             if (settleLock.owns_lock()) {
                 if (const auto localDevice = device.Load(); localDevice != nullptr && localDevice->RecordedWritesSettled(awaited, awaitedBytes)) {

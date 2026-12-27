@@ -321,7 +321,7 @@ inline std::atomic<std::uint64_t>& UnreservedMask() {
 }
 
 inline void PinHelperThread(const char* role) {
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
     static_cast<void>(ThreadName::SetCurrent(role));
 #endif
 #ifdef __linux__

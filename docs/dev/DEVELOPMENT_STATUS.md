@@ -191,6 +191,36 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA's frame rate: the processor, not the GPU (December 26, 2026, from the 23:11 log).** The title screen
+still ran at 2 to 4 frames a second.
+
+- *Finding.* The GPU works for 20 to 50 ms of a frame of about 370 ms. Fewer or simpler GPU effects, such as no
+  ray tracing, would not change the frame rate now. None of the stored programs has a ray tracing instruction;
+  the earlier hits lay in data behind the end of three programs. Only part of the title's programs is stored.
+- *Finding.* One thread records nearly all draws (13,023 in ten seconds, 665 us each) and is busy for 8.7 of ten
+  seconds. 27 % of that is waiting for the GPU: about five draw targets a frame are read again from title memory
+  after a wait, and a small multisampled depth target is created and stored back once a frame.
+- *Finding.* The processor's clock falls from about 4.5 GHz to 1.5 GHz in the first minute, while two cores' worth
+  of threads run. It stays near 3 GHz when all threads together use about one core. So work on any thread costs
+  frames, also that of threads that only poll. A third of the processor time was in the system.
+- *Change.* Title memory is copied by plain instructions with a fault handler on Apple systems. Each checked copy was a
+  Mach message before.
+- *Change.* A draw target whose title memory only the GPU wrote is refreshed in the GPU's order, also when it has
+  results of its own to store or spans several imports. The CPU waits only if a write in flight is unmarked.
+  Fills, copies, key stores and shader writes now mark theirs. `[refresh-waits]` names each target that still waits.
+- *Change.* A multisampled depth target with HTILE takes over its memory and stores its samples back in the
+  GPU's order. A new test renders six frames this way without a wait, and compares every sample and every byte
+  around them. `[depth-memory]` counts both.
+- *Change.* Snapshots of shader tables inside the last found memory region are skipped at once, a thread that only
+  yields rests for 50 us after 512 yields, and a label wait polls every millisecond after 20 ms.
+- *Change.* The log has a `player: processor ms` line every ten seconds with the time of each thread. Threads of the
+  title and of the driver have names in it.
+- *Finding.* The new game did not stop. The phone was still building very large programs when the user quit: 1,339,897
+  words took 86 s, 1,272,956 words 56 s and 736,913 words 31 s. The pipeline cache was saved in between, so
+  the finished ones do not have to be built again.
+- The Apple parts were checked for syntax, and the copy routine by interpreting its machine code for 0 to 299
+  bytes. They have not run on a phone.
+
 **Waits for the GPU that nobody needed (December 26, 2026, from the same two logs).** The frame rate is now
 the first priority.
 

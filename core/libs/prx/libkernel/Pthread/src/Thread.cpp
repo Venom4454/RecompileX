@@ -17,6 +17,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/general/AsmMacros.hpp"
 #include "prx/libkernel/KernelErrors.hpp"
+#include "prx/libkernel/Pthread/include/YieldBackoff.hpp"
 #include "prx/libc/include/CpuTopology.hpp"
 #include "prx/libc/include/general/ThreadName.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
@@ -1428,6 +1429,8 @@ static void* StartNativeThread(void* opaque) {
 #if defined(__linux__)
         self->hostTid = static_cast<int>(gettid());
         RegisterGuestStackMapping(self);
+#endif
+#if defined(__linux__) || defined(__APPLE__)
         if (!self->name.empty()) static_cast<void>(ThreadName::SetCurrent(self->name.c_str()));
 #endif
         ApplyGuestAffinity(*self);
@@ -1774,6 +1777,12 @@ void APS5_VABI scePthreadYield() {
     spins = 0;
     Sleep(1);
     lastTsc = __rdtsc();
+#elif defined(__APPLE__)
+    constexpr std::uint64_t RestNanos = 50000;
+    thread_local YieldBackoff backoff;
+    if (backoff.Rests(TimedWait::NowNanos())) TimedWait::SleepNanos(RestNanos);
+    else std::this_thread::yield();
+    backoff.Ended(TimedWait::NowNanos());
 #else
     std::this_thread::yield();
 #endif
@@ -1888,6 +1897,8 @@ int APS5_VABI scePthreadRename(Pthread thread, const char* name) {
 #elif defined(__linux__)
     if (thread == CurrentGuestState().current) static_cast<void>(ThreadName::SetCurrent(thread->name.c_str()));
     else static_cast<void>(ThreadName::SetTask(thread->hostTid, thread->name.c_str()));
+#elif defined(__APPLE__)
+    if (thread == CurrentGuestState().current) static_cast<void>(ThreadName::SetCurrent(thread->name.c_str()));
 #endif
     return SCE_OK;
 }

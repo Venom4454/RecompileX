@@ -470,7 +470,8 @@ public:
     // RecordCopyBacks copies it back again. Nothing to do without staged regions.
     void RecordStagingCopies(Recorder& recorder);
     bool StagingDecisionsCurrent() const;
-    void AddSnapshot(const GuestMemorySnapshot& snapshot);
+    std::pair<std::uint64_t, std::uint64_t> AddSnapshot(const GuestMemorySnapshot& snapshot);
+    void AddSnapshots(std::span<const GuestMemorySnapshot> snapshots);
     // Upload is the two stages below back to back. UploadPrepare needs no device lock: it merges the
     // regions, binds the image mirrors and host imports that already serve them (an import pointer is
     // re-checked against the registry epoch later) and copies read-only regions. UploadFinish runs
@@ -509,6 +510,7 @@ public:
     // Reports writes into host-imported memory (made by the GPU in place, or copied back into it by
     // RecordCopyBacks) to the write tracking now.
     void MarkDirectWrites() const;
+    bool MarksEveryWrite() const;
     // Records, into the recorder's open batch, the copy of every written sub-range of a region the
     // GPU copied out of a host import (see Region::gpuCopy) back into the import: what the shader
     // wrote lands in guest memory by the GPU, ordered after the recorded work, so the region needs

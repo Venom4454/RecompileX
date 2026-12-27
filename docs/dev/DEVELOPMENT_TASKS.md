@@ -102,12 +102,12 @@ reset or discard unique commits or edits to recover repository access.
 
 - **P0 — Player build with less wired memory on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: the very large program at the start of a new game.** The pipeline of a compute program of
-  1,339,897 SPIR-V words has to be built once, which should take about two minutes. If Metal builds it, `created a pipeline` says
-  how long it took. If Metal refuses it, or to shorten the wait, take its code from the `[slow-gpu] code of
-  program` lines and make it smaller: see why it falls back to two lanes per invocation (`[spanned-wave]`), and
-  accept the phone's own NaN bits in half-precision math, which shrinks one of the title's programs by 40 %. Both
-  discard stored shaders.
+- **P0 — PRAGMATA: the very large programs at the start of a new game.** Metal builds them: 1,339,897 SPIR-V words
+  in 86 s, 1,272,956 in 56 s, 736,913 in 31 s and 276,086 in 5 s. Leave the phone in a new game for several
+  minutes, then see in the log if the level loads and if a second start is short. To shorten the first one, take the
+  code from the `[slow-gpu] code of program` lines and make it smaller: see why it falls back to two lanes per invocation
+  (`[spanned-wave]`), and accept the phone's own NaN bits in half-precision math, which shrinks one of the
+  title's programs by 40 %. Both discard stored shaders.
 - **P0 — PRAGMATA: the surface of the Moon.** The target with the normals is noise there, while the triangle numbers
   and the depth are right. Take a picture report on the title screen and look at
   `code of program` for the pixel shaders of the draws with four colour targets: how they compute texture
@@ -120,12 +120,17 @@ reset or discard unique commits or edits to recover repository access.
   of work that has not started. If the GPU still stops, read `fault record` and the `region` of the
   shared list (0x810 bytes: 512 items, then the counts of waiting items, busy groups, reads and writes).
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
-- **P0, first priority — PRAGMATA: frame rate.** Compare with 2.4 frames a second on the title screen
-  (`74f4fb16132`). In the log look at:
-  - `[reach-writers]`: no program should cause many waits any more (191 and 3,544 ms before). If one does, look at
-    what it really stores.
-  - `vkQueueSubmit mean` (1,285 us before) and `queue 0x0 waited` with its `indirect` part (2,559 ms).
-  - `packet drains` (620, 2,254 ms), `[kept-bytes]`, `[finisher]` and `[dispatch-item]`.
+- **P0, first priority — PRAGMATA: frame rate.** Compare with 2.7 frames a second on the title screen
+  (`af4117229d9`). In the log look at:
+  - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
+  - `[refresh-waits]`: the images that still wait for the GPU, with the cause. `[depth-memory]`: stores that were
+    waited for should not grow each frame.
+  - `[draw] pipelined`: the time per recorded draw (665 us before) and the share of waiting in it (27 %).
+  - The clock after the first minute (1.5 GHz before), and `vkQueueSubmit mean`.
+
+  Next are `ReadDrawCount` on queue 0 (27 ms a frame), the number of submits (1,273 in ten seconds), the time to build
+  the bindings of a draw, and the title's sound thread (30 % of a core). Turning off ray tracing helps only once
+  the GPU is the limit. The title's own frame rate mode is reported to do that for reflections.
 
   If something looks wrong or stops, repeat the run with "Draw on more cores" off. Next are the mesh draws
   whose arguments the CPU reads after waiting for the GPU (about 20 ms a frame), the lookups of draw targets (0.4 of

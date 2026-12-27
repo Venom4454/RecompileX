@@ -4874,10 +4874,14 @@ void Recorder::notePendingRanges(std::span<const std::pair<std::uint64_t, std::u
 }
 
 void Recorder::NoteStampedWrites(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges) {
-    const auto first = writeNoteCount + 1;
+    const auto noted = writeNoteCount;
     NotePendingWrites(ranges);
+    StampWritesSince(noted);
+}
+
+void Recorder::StampWritesSince(std::uint64_t note) {
     if (open == nullptr) return;
-    for (auto note = first; note <= writeNoteCount; ++note) open->stampedNotes.push_back(note);
+    for (auto stamped = note + 1; stamped <= writeNoteCount; ++stamped) open->stampedNotes.push_back(stamped);
 }
 
 void Recorder::publishPendingWrites(std::span<const std::pair<std::uint64_t, std::uint64_t>> additions) const {

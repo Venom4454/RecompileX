@@ -42,10 +42,6 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#ifdef __APPLE__
-#include <mach/mach.h>
-#include <mach/mach_vm.h>
-#endif
 
 static_assert(sizeof(KernelIovec) == sizeof(GuestSockets::Iovec));
 static_assert(sizeof(KernelIovec) == sizeof(AppArchiveBuffer) && offsetof(KernelIovec, length) == offsetof(AppArchiveBuffer, Length));
@@ -2056,9 +2052,7 @@ static int CopyIovecs(const KernelIovec* iov, int iovcnt, std::vector<KernelIove
     errno = saved;
     if (copied < 0 || static_cast<std::size_t>(copied) != bytes) return SceErrorFromErrno(GUEST_EFAULT);
 #elif defined(__APPLE__)
-    mach_vm_size_t copied = 0;
-    if (::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(iov), bytes,
-            reinterpret_cast<mach_vm_address_t>(vectors.data()), &copied) != KERN_SUCCESS || copied != bytes) return SceErrorFromErrno(GUEST_EFAULT);
+    if (!GuestCopyInUnsynced_nid_no_patch(vectors.data(), iov, bytes)) return SceErrorFromErrno(GUEST_EFAULT);
 #else
     throw std::runtime_error("iovec: checked guest copies are not implemented on this host");
 #endif

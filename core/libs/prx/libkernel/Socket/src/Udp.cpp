@@ -3357,9 +3357,7 @@ static bool ReadGuest(void* destination, const void* source, std::size_t bytes) 
     const int saved = errno;
     return Transferred(::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0), bytes, "process_vm_readv", saved);
 #elif defined(__APPLE__)
-    mach_vm_size_t copied = 0;
-    return ::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(source), bytes,
-        reinterpret_cast<mach_vm_address_t>(destination), &copied) == KERN_SUCCESS && copied == bytes;
+    return GuestCopyInUnsynced_nid_no_patch(destination, source, bytes);
 #else
     std::memcpy(destination, source, bytes);
     return true;

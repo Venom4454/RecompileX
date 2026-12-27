@@ -8952,7 +8952,8 @@ void ShaderResources::MarkGpuWrites(Recorder& recorder, const DrawBindings* draw
     if (bda) bda->RecordStorePageGather(recorder);
     // Only the written elements' ranges (AddWritable): a read-only element is neither noted here
     // nor marked as a direct write, so CPU reads of its memory never wait for this work.
-    recorder.NotePendingWrites(guestMemory.Writes());
+    if (guestMemory.MarksEveryWrite()) recorder.NoteStampedWrites(guestMemory.Writes());
+    else recorder.NotePendingWrites(guestMemory.Writes());
     std::vector<std::pair<std::uint64_t, std::uint64_t>> reachable;
     if (usesBda && !bdaReadOnly) {
         guestMemory.AddressStores(reachable);

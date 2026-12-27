@@ -46,6 +46,7 @@
 #include <sys/mman.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+#include "prx/libc/include/specifics/macos/GuestFaultCopy.hpp"
 #endif
 
 #if (defined(__linux__) && defined(PAGEMAP_SCAN) && defined(UFFD_FEATURE_WP_ASYNC)) || defined(__APPLE__)
@@ -1628,8 +1629,14 @@ private:
     static void fault(int signal, siginfo_t* info, void* context) {
         auto& watch = Get();
         const bool write = isWriteFault(info, context);
+#if defined(__aarch64__)
+        if (!write && GuestFaultCopy::Resume(info, context)) return;
+#endif
         if (info->si_code > 0 && info->si_code < SI_USER && watch.resolveTrap(reinterpret_cast<std::uintptr_t>(info->si_addr), write)) return;
         if (write && watch.record(reinterpret_cast<std::uintptr_t>(info->si_addr))) return;
+#if defined(__aarch64__)
+        if (GuestFaultCopy::Resume(info, context)) return;
+#endif
         const auto& previous = signal == SIGBUS ? watch._previousBus : watch._previousSegv;
         if ((previous.sa_flags & SA_SIGINFO) != 0 && previous.sa_sigaction != nullptr) {
             previous.sa_sigaction(signal, info, context);

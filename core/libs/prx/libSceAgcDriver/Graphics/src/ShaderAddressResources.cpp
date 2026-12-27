@@ -367,7 +367,7 @@ void ShaderResources::prepareAddressBindings(std::span<const CompiledShader> sha
         guestMemory.AcquireRegistered();
         if (!bdaReadOnly) guestMemory.AllowAddressStores();
         const auto snapshotsStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        for (const auto& snapshot : snapshots) guestMemory.AddSnapshot(snapshot);
+        guestMemory.AddSnapshots(snapshots);
         if (profile) GuestBufferMemory::CountAddressBuild(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - snapshotsStart).count());
     }
 }

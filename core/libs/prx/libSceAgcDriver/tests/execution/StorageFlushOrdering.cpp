@@ -399,6 +399,32 @@ void RunStoredAgain(AgcDriver::VulkanDevice& device, const GuestBlock& guest, st
     }
 }
 
+void RunOwnResultsUnderOtherImage(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset, bool filled) {
+    const std::string what = std::string("storage flush ordering, image with results pending refreshed over results of another image") + (filled ? " and a fill" : "") + " in the open batch: ";
+    constexpr std::uint32_t Pattern = 0x44444444u;
+    constexpr auto unitWords = ShadowUnitBytes / 4u;
+    const auto* words = guest.Words() + offset / 4u;
+    const auto image = StoreImage(device, guest, offset, Standard256B);
+    const auto restore = Compile(RestoreImageCode, ImageUserData(image, Standard256B), device.Target());
+    if (filled) {
+        const std::array<std::uint32_t, 4> pattern{Pattern, Pattern, Pattern, Pattern};
+        Require(device.FillBuffer(image + ShadowUnitBytes, ShadowUnitBytes, pattern), what + "the fill was not recorded on the GPU");
+    }
+    static_cast<void>(StoreImage(device, guest, offset + ShadowUnitBytes, Standard256B));
+    const auto open = OpenSerial();
+    device.Dispatch(restore, 1u, 1u, 1u, {}, reinterpret_cast<std::uintptr_t>(RestoreImageCode.data()));
+    Require(OpenSerial() == open, what + "the refresh waited for the GPU");
+    static_cast<void>(AgcDriver::Graphics::StorageTexture::FlushPendingInOrder(image, ImageBytes + ShadowUnitBytes, "test"));
+    device.WaitIdle();
+    const auto counted = [&](std::size_t unit, std::uint32_t value) { return std::count(words + unit * unitWords, words + (unit + 1u) * unitWords, value); };
+    const std::array<std::ptrdiff_t, 3> restored{counted(0, Restored), counted(1, Restored), counted(2, Restored)};
+    const std::array<std::ptrdiff_t, 3> stored{counted(0, Stored), counted(1, Stored), counted(2, Stored)};
+    const std::array<std::ptrdiff_t, 3> kept{counted(0, Initial), counted(1, Initial), counted(2, Initial)};
+    Require(restored == std::array<std::ptrdiff_t, 3>{1, 1, 0}, what + "the image's newer texels did not land");
+    Require(stored == std::array<std::ptrdiff_t, 3>{0, 1, 1}, what + "the other image's texels did not land");
+    Require(kept[0] + 1 == unitWords && (filled ? counted(1, Pattern) : kept[1]) + 2 == unitWords && kept[2] + 1 == unitWords, what + "bytes that nobody stored changed");
+}
+
 void RunStoredAloneAfterJoint(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset) {
     const auto first = guest.Address() + offset;
     const auto target = device.Target();
@@ -426,6 +452,25 @@ int main(int argc, char** argv) {
         if (!device) return VulkanTestSkipped;
         const bool watched = AgcDriver::GuestMemory::WriteWatched();
         GuestBlock guest(watched);
+        if (argc > 1 && std::string(argv[1]) == "--own-results") {
+            const auto& context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
+#ifdef _WIN32
+            if (AgcDriver::Graphics::PrepareImportWatch(context) == AgcDriver::Graphics::ImportWatch::Unwatch) {
+                std::puts("skipped, host imports are compared here, not write-watched");
+                return VulkanTestSkipped;
+            }
+#else
+            AgcDriver::Graphics::SetImportWatch(context, AgcDriver::Graphics::ImportWatch::Watch);
+#endif
+            if (!watched) {
+                std::puts("skipped, guest memory has no write watch");
+                return VulkanTestSkipped;
+            }
+            RunOwnResultsUnderOtherImage(*device, guest, 0, false);
+            RunOwnResultsUnderOtherImage(*device, guest, BlockBytes / 2u, true);
+            std::puts("storage flush ordering own-results tests passed");
+            return 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "--stored-again") {
             RunStoredAgain(*device, guest, BlockBytes / 4u, 1, false);
             RunStoredAgain(*device, guest, BlockBytes / 8u * 5u, 2, false);

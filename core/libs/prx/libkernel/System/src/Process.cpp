@@ -155,9 +155,7 @@ bool ReadGuest(void* destination, const void* source, std::size_t bytes) {
     errno = saved;
     return copied >= 0 && static_cast<std::size_t>(copied) == bytes;
 #elif defined(__APPLE__)
-    mach_vm_size_t copied = 0;
-    return ::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(source), bytes,
-        reinterpret_cast<mach_vm_address_t>(destination), &copied) == KERN_SUCCESS && copied == bytes;
+    return GuestCopyInUnsynced_nid_no_patch(destination, source, bytes);
 #else
     throw std::runtime_error("credentials: checked guest reads are not implemented on this host");
 #endif

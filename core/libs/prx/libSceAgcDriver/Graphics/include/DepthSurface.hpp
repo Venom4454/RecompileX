@@ -57,7 +57,7 @@ std::uint64_t DirectDepthCopyCount();
 void SetDepthTransferPasses(bool enabled);
 std::uint64_t DepthTransferPassCount();
 std::uint64_t MultisampledDepthBytes_nid_no_patch(VkExtent2D extent, std::uint32_t bytesPerTexel, std::uint32_t samples);
-enum class DepthReadCause { Access, Reuse, Attachment, Write };
+enum class DepthReadCause { Access, Processor, Reuse, Attachment, Write };
 void RequireNoResidentDepthRead_nid_no_patch(std::uint64_t address, std::size_t bytes, std::optional<std::pair<std::uint64_t, std::size_t>> htileClear = std::nullopt, bool allowPublication = true, DepthReadCause cause = DepthReadCause::Access);
 void AppendHostWrittenDepthRanges(std::uint64_t address, std::size_t bytes, std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges);
 void AppendStaleDepthPlanes(std::uint64_t address, std::size_t bytes, std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges);
@@ -163,6 +163,12 @@ std::shared_ptr<Texture> DepthSurfaceTexture(const Context& context, std::span<c
 std::optional<VkExtent2D> ActiveDepthExtent(VkDevice device, std::uint64_t address);
 std::shared_ptr<Texture> DepthSurfaceFirstSample(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& resource, VkComponentMapping components);
 std::size_t DepthPlaneCopyCount();
+struct DepthSampleOrder {
+    std::uint64_t imports = 0;
+    std::uint64_t stores = 0;
+    std::uint64_t waitedStores = 0;
+};
+DepthSampleOrder DepthSampleOrderCounts();
 VkDeviceSize DepthPlaneCopyBytes();
 VkFormat HostDepthFormat(const Context& context, VkFormat format);
 float HostDepthBiasConstant(const Context& context, VkFormat format, float constant);

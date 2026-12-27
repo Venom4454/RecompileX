@@ -77,6 +77,18 @@ inline int SetTask(int tid, const char* name) {
 }
 
 }
+#elif defined(__APPLE__)
+#include <cerrno>
+#include <pthread.h>
+
+namespace ThreadName {
+
+inline int SetCurrent(const char* name) {
+    if (name == nullptr) return EINVAL;
+    return pthread_setname_np(name);
+}
+
+}
 #endif
 
 #endif

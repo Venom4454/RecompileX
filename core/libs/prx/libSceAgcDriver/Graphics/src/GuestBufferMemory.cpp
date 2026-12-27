@@ -7291,7 +7291,23 @@ static bool snapshotCheck() {
     return text != nullptr && *text != '\0' ? *text != '0' : Default;
 }
 
-void GuestBufferMemory::AddSnapshot(const GuestMemorySnapshot& snapshot) {
+void GuestBufferMemory::AddSnapshots(std::span<const GuestMemorySnapshot> snapshots) {
+    static const bool checkLive = snapshotCheck();
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    std::pair<std::uint64_t, std::uint64_t> served{0, 0};
+    std::uint64_t skipped = 0;
+    for (const auto& snapshot : snapshots) {
+        const std::uint64_t bytes = snapshot.bytes.size();
+        if (!checkLive && bytes != 0 && served.first <= snapshot.address && snapshot.address < served.second && bytes <= served.second - snapshot.address) {
+            ++skipped;
+            continue;
+        }
+        served = AddSnapshot(snapshot);
+    }
+    if (profile && skipped != 0) Snapshots().skipped.fetch_add(skipped, std::memory_order_relaxed);
+}
+
+std::pair<std::uint64_t, std::uint64_t> GuestBufferMemory::AddSnapshot(const GuestMemorySnapshot& snapshot) {
     validate(snapshot.address, snapshot.bytes.size());
     const auto end = snapshot.address + snapshot.bytes.size();
     // A snapshot inside a region needs no copy: the region's bytes serve it (they are checked to
@@ -7328,11 +7344,12 @@ void GuestBufferMemory::AddSnapshot(const GuestMemorySnapshot& snapshot) {
         static const bool checkLive = snapshotCheck();
         static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
         const bool live = owner->writable || owner->hostBacked || owner->mirror != nullptr;
+        const std::pair<std::uint64_t, std::uint64_t> served = live ? std::pair{owner->begin, owner->end} : std::pair{std::uint64_t{0}, std::uint64_t{0}};
         // A live region over a unit shadow's fresh results reads the import's stale bytes here
         // (the publish happens when the region is bound, under the device lock): not compared.
         if (live && (!checkLive || snapshot.compared || AnyShadowedOverlaps(snapshot.address, snapshot.bytes.size()))) {
             if (profile) Snapshots().skipped.fetch_add(1, std::memory_order_relaxed);
-            return;
+            return served;
         }
         const auto offset = static_cast<std::size_t>(snapshot.address - owner->begin);
         const auto* source = live ? reinterpret_cast<const std::byte*>(snapshot.address) : owner->snapshot.data() + offset;
@@ -7352,13 +7369,14 @@ void GuestBufferMemory::AddSnapshot(const GuestMemorySnapshot& snapshot) {
                 lastReport = now;
                 std::fprintf(stderr, "[gpu] %s; the live region serves the GPU (%llu mismatches so far; APS5_SNAPSHOT_CHECK_FATAL=1 fails the dispatch instead)\n", text, static_cast<unsigned long long>(mismatches));
             }
-            return;
+            return served;
         }
         if (profile) Snapshots().checked.fetch_add(1, std::memory_order_relaxed);
-        return;
+        return served;
     }
     regions.push_back({snapshot.address, end, false, {snapshot.bytes.begin(), snapshot.bytes.end()}, nullptr});
     regionsSorted = false;
+    return {0, 0};
 }
 
 void GuestBufferMemory::Upload(bool addressable) {
@@ -9637,6 +9655,14 @@ void GuestBufferMemory::MarkStagedWrites() const {
         const auto* found = owner(begin, end);
         if (found != nullptr && found->gpuCopy && found->direct == nullptr) GuestMemory::MarkWritten(begin, static_cast<std::size_t>(end - begin));
     }
+}
+
+bool GuestBufferMemory::MarksEveryWrite() const {
+    if (unusedStores != nullptr) return false;
+    return std::ranges::all_of(writes, [&](const auto& range) {
+        const auto* found = owner(range.first, range.second);
+        return found != nullptr && (found->direct != nullptr || (found->gpuCopy && found->copiedBack));
+    });
 }
 
 void GuestBufferMemory::MarkDirectWrites() const {

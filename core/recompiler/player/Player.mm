@@ -5,6 +5,7 @@
 #include "DisplayMode.hpp"
 #include "LiveContainerTweaks.hpp"
 #include "TaskMemoryMetrics.hpp"
+#include "ThreadUse.hpp"
 
 #include <crt_externs.h>
 #include <dlfcn.h>
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <vector>
 
@@ -181,6 +183,56 @@ void ReportAppState(NSString* event) {
     const double available = static_cast<double>(os_proc_available_memory()) / (1024.0 * 1024.0);
     NSProcessInfo* process = NSProcessInfo.processInfo;
     std::fprintf(stderr, "player: app state %s, %.0f MB free, heat %ld, low power %d\n", event.UTF8String, available, static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0);
+}
+
+std::vector<rx::player::ThreadTimes> CurrentThreadTimes() {
+    std::vector<rx::player::ThreadTimes> times;
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return times;
+    times.reserve(count);
+    constexpr std::uint64_t Second = 1000000000;
+    constexpr std::uint64_t Microsecond = 1000;
+    for (mach_msg_type_number_t index = 0; index < count; ++index) {
+        thread_identifier_info_data_t identity{};
+        thread_basic_info_data_t basic{};
+        thread_extended_info_data_t extended{};
+        mach_msg_type_number_t identityCount = THREAD_IDENTIFIER_INFO_COUNT;
+        mach_msg_type_number_t basicCount = THREAD_BASIC_INFO_COUNT;
+        mach_msg_type_number_t extendedCount = THREAD_EXTENDED_INFO_COUNT;
+        if (thread_info(threads[index], THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&identity), &identityCount) == KERN_SUCCESS &&
+            thread_info(threads[index], THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&basic), &basicCount) == KERN_SUCCESS) {
+            rx::player::ThreadTimes entry;
+            entry.id = identity.thread_id;
+            entry.user = static_cast<std::uint64_t>(basic.user_time.seconds) * Second + static_cast<std::uint64_t>(basic.user_time.microseconds) * Microsecond;
+            entry.system = static_cast<std::uint64_t>(basic.system_time.seconds) * Second + static_cast<std::uint64_t>(basic.system_time.microseconds) * Microsecond;
+            if (thread_info(threads[index], THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&extended), &extendedCount) == KERN_SUCCESS)
+                entry.name.assign(extended.pth_name, strnlen(extended.pth_name, sizeof(extended.pth_name)));
+            times.push_back(std::move(entry));
+        }
+        mach_port_deallocate(mach_task_self(), threads[index]);
+    }
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+    return times;
+}
+
+dispatch_source_t StartThreadReports() {
+    constexpr std::uint64_t Interval = 10 * NSEC_PER_SEC;
+    constexpr std::size_t Shown = 28;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (timer == nil) return nil;
+    __block rx::player::ThreadUse use;
+    __block std::uint64_t before = 0;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, Interval), Interval, NSEC_PER_SEC);
+    dispatch_source_set_event_handler(timer, ^{
+        const std::uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        const std::string report = use.Report(CurrentThreadTimes(), before == 0 ? 0 : now - before, Shown);
+        before = now;
+        NSProcessInfo* process = NSProcessInfo.processInfo;
+        if (!report.empty()) std::fprintf(stderr, "player: %s; heat %ld, low power %d\n", report.c_str(), static_cast<long>(process.thermalState), process.lowPowerModeEnabled ? 1 : 0);
+    });
+    dispatch_resume(timer);
+    return timer;
 }
 
 void ReportGeometry(NSString* moment, NSArray<UIWindow*>* windows) {
@@ -860,6 +912,7 @@ BOOL AttachWindow(UIWindow* window) {
 @property(nonatomic, copy) NSString* displayReport;
 @property(nonatomic, assign) NSInteger displayAttempts;
 @property(nonatomic, strong) dispatch_source_t memoryPressure;
+@property(nonatomic, strong) dispatch_source_t threadReports;
 @end
 
 @implementation RxPlayerDelegate
@@ -1269,6 +1322,7 @@ BOOL AttachWindow(UIWindow* window) {
     [self watchWindows];
     if ([RxDiagnostics enabled]) [self.diagnostics showInScene:self.window.windowScene];
     [self.buildNotice watchInScene:self.window.windowScene];
+    self.threadReports = StartThreadReports();
     std::fprintf(stderr, "player: starting the game at %#llx\n", static_cast<unsigned long long>(*base + *entry));
     start(RunGuest, guestArguments.data());
 }
