@@ -120,14 +120,16 @@ reset or discard unique commits or edits to recover repository access.
   of work that has not started. If the GPU still stops, read `fault record` and the `region` of the
   shared list (0x810 bytes: 512 items, then the counts of waiting items, busy groups, reads and writes).
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
-- **P0 — PRAGMATA: GPU memory in the second loading screen.** The phone as a whole runs short at about 225 s. See in the
-  next log if the title screen comes up, and what `[working-set]` says about "the whole device". If it still stops:
-  hold fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
-- **P0, first priority — PRAGMATA: frame rate.** Compare the title screen with 2.7 frames a second (`af4117229d9`); no
-  newer build has reached it yet. In the log look at:
+- **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
+  fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
+- **P0 — PRAGMATA: leave the options and start a new game.** The compute program that MoltenVK refused is built again
+  before the next start. If a program is still refused, the log has its code after the first refusal: convert it on
+  Linux with the changed SPIRV-Cross.
+- **P0, first priority — PRAGMATA: frame rate.** The title screen still runs at 2.3 to 2.9 frames a second
+  (`5899c1984cc`, 2.7 with `af4117229d9`). In the log look at:
   - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
   - `[draw] pipelined`: the time per recorded draw (665 us before) and the drains of the queue.
-  - `[present]`: the GPU's share of a frame (20 to 50 of 370 ms before).
+  - `[present]`: the GPU's share of a frame (118 to 160 of 380 ms now, 20 to 50 before).
   - `[refresh-waits]`: images that still wait for the GPU. There is no such line when none did.
 
   Where the GPU is the limit, as in the opening screens: smaller half-precision math on the phone (its own NaN bits,

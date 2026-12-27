@@ -7610,7 +7610,12 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::computePipeline(const Grap
         const auto record = [&] {
             if (Graphics::PipelineJournalEnabled() && !state->probingFloatControls) Graphics::RecordComputePipeline(shader, pushStages != 0);
         };
-        objects = Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead && !state->probingFloatControls, [&] { return createComputePipeline(context, shader, setLayout, layoutKey, pushStages, programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse); }, record);
+        const auto refused = [&] {
+            static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+            record();
+            if (profile && programAddress != 0) Graphics::Recorder::ReportProgramCode(programAddress);
+        };
+        objects = Graphics::BuildRefusablePipeline(context, shader.spirv.size(), !buildingAhead && !state->probingFloatControls, [&] { return createComputePipeline(context, shader, setLayout, layoutKey, pushStages, programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse); }, refused);
         record();
     } catch (...) {
         return finish(nullptr, std::current_exception());

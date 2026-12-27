@@ -191,6 +191,27 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA reaches the title screen again and stops over one compute program (December 27, 2026, from the 13:15 log).**
+The run used `5899c1984cc` with "Draw on more cores" on. It passed the second loading screen without a memory error.
+
+- *Finding.* The title screen ran from 280 to 370 s at 2.3 to 2.9 frames a second, no faster than on December 26. The
+  GPU works for 118 to 160 ms of a frame now (20 to 50 before) and is idle for 190 to 280 ms.
+- *Finding.* The run ended when the title left the options and used a new compute program of 169,743 SPIR-V words.
+  MoltenVK refused it seven times. On December 26 the same module was refused with "SPIR-V to MSL conversion error:
+  Cannot resolve expression type", so SPIRV-Cross stops, not Metal, and trying again cannot help.
+- *Cause.* SPIRV-Cross writes the last blocks of a short loop into the `for (...)` line, ahead of the loop's body. When
+  they use a value of the body, it moves that value ahead of the loop, but only if the loop ends in a single block.
+  RecompileX folds checks whose result is known, so one block with a memory access becomes a chain of two or more.
+  Then SPIRV-Cross either stops with this error or drops the update of the loop's variables. Its newest version
+  (`41c2648`) does the same. The failing program's code is in no log, but stored programs of the title, changed so that a
+  loop ends in a memory access, give the same error.
+- *Change.* `tools/ios/keep_loop_values.py` changes SPIRV-Cross for the player's MoltenVK: such loops are written as
+  `for (;;)` with their last blocks in place, blocks that can never run no longer write a loop's end early, and up to 32
+  passes are allowed instead of 3, because one valid program needed 4.
+- *Evidence.* Of about 4,900 random valid modules, 31 failed before; none of about 25,000 fails now. All 554 modules
+  of the stored programs give the same Metal source as before. The Mac has not built this MoltenVK yet.
+- *Change.* When a compute program is refused, the log also gets its code.
+
 **PRAGMATA stops in the second loading screen, for lack of GPU memory (December 27, 2026, from the 12:02 log).** The
 run used `78ac1d5bd7c` with "Draw on more cores" off. A run with it on closed as well, but its log was
 overwritten by the runs after it.
