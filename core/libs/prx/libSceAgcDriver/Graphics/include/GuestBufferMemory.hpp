@@ -708,7 +708,9 @@ private:
     struct UnusedSpace;
     struct UnusedStores;
     static std::shared_ptr<const UnusedSpace> collectUnused(const Context& context, const GuestAllocations::Lease& lease);
-    static std::vector<ShaderRecompiler::BdaAbi::Range> withUnused(std::vector<ShaderRecompiler::BdaAbi::Range> ranges, const UnusedSpace* unused);
+    using ZeroRanges = std::vector<ShaderRecompiler::BdaAbi::Range>;
+    static std::shared_ptr<const ZeroRanges> collectUnbacked(const Context& context, const GuestAllocations::Lease& lease);
+    static std::vector<ShaderRecompiler::BdaAbi::Range> withUnused(std::vector<ShaderRecompiler::BdaAbi::Range> ranges, const UnusedSpace* unused, const ZeroRanges* unbacked);
     void takeUnusedForDescriptor(std::uint64_t begin, std::uint64_t end);
     void storeUnusedPages();
     void takeHeapReferences();
@@ -728,6 +730,7 @@ private:
     std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> storedPages;
     std::vector<StorePage> storePageEntries;
     std::shared_ptr<const UnusedSpace> unusedSpace;
+    std::shared_ptr<const ZeroRanges> unbackedRanges;
     std::shared_ptr<const UnusedStores> unusedStores;
     bool tookUnused = false;
     GuestAllocations::Lease lease;

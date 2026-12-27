@@ -17,6 +17,7 @@ struct LimitedModule {
     std::vector<std::uint32_t> words;
     std::size_t loops = 0;
     std::size_t sharedLoops = 0;
+    std::size_t keptWrites = 0;
 };
 
 std::uint32_t LoopLimit();

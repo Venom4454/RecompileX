@@ -19,6 +19,7 @@ namespace Abi = ShaderRecompiler::BdaAbi;
 constexpr std::size_t HeaderWords = 5;
 constexpr std::size_t BoundWord = 3;
 constexpr std::uint32_t MostRounds = 0x7fffffffu;
+constexpr std::uint32_t RoundsAfterEnd = 64;
 
 void emit(std::vector<std::uint32_t>& words, spv::Op opcode, std::initializer_list<std::uint32_t> operands) {
     words.push_back(static_cast<std::uint32_t>((operands.size() + 1u) << 16u) | static_cast<std::uint32_t>(opcode));
@@ -63,6 +64,30 @@ Types typesOf(const std::vector<SpirvInstruction>& instructions, std::uint32_t f
         if (opcode == spv::OpFunction) break;
     }
     return types;
+}
+
+std::unordered_set<std::uint32_t> faultMasks(const std::vector<SpirvInstruction>& instructions, std::uint32_t boolean) {
+    std::unordered_set<std::uint32_t> named;
+    std::unordered_set<std::uint32_t> pointers;
+    std::unordered_set<std::uint32_t> masks;
+    std::unordered_map<std::uint32_t, std::uint32_t> keeps;
+    for (const auto& [at, opcode, words] : instructions) {
+        if (opcode == spv::OpName && words.size() > 1u) named.insert(words[1]);
+        else if (opcode == spv::OpTypePointer && words.size() == 4u && words[2] == spv::StorageClassPrivate && words[3] == boolean) pointers.insert(words[1]);
+        else if (opcode == spv::OpVariable && words.size() == 5u && pointers.contains(words[1]) && !named.contains(words[2])) masks.insert(words[2]);
+        else if (opcode == spv::OpLoad && words.size() > 3u && masks.contains(words[3])) keeps.insert({words[2], words[3]});
+        else if (opcode == spv::OpLogicalOr && words.size() == 5u) {
+            for (const auto operand : {words[3], words[4]}) {
+                if (const auto kept = keeps.find(operand); kept != keeps.end()) keeps.insert({words[2], kept->second});
+            }
+        }
+    }
+    for (const auto& [at, opcode, words] : instructions) {
+        if (opcode != spv::OpStore || words.size() < 3u) continue;
+        const auto kept = keeps.find(words[2]);
+        if (kept == keeps.end() || kept->second != words[1]) masks.erase(words[1]);
+    }
+    return masks;
 }
 
 }
@@ -129,12 +154,25 @@ std::optional<LimitedModule> LimitLoops(std::span<const std::uint32_t> spirv, st
     std::unordered_map<std::uint32_t, std::uint32_t> renamed;
     std::unordered_map<std::size_t, std::uint32_t> conditions;
     const auto start = firstBlock(instructions);
+    const auto masks = shared.empty() ? std::unordered_set<std::uint32_t>() : faultMasks(instructions, types.boolean);
     std::uint32_t total = 0;
     if (!shared.empty() && start < instructions.size()) {
         const auto pointer = next();
         total = next();
         emit(declarations, spv::OpTypePointer, {pointer, static_cast<std::uint32_t>(spv::StorageClassFunction), types.word});
         emit(inserted[start + 1u], spv::OpVariable, {pointer, total, static_cast<std::uint32_t>(spv::StorageClassFunction), zero});
+        if (reports) {
+            auto afterVariables = start + 1u;
+            while (afterVariables < instructions.size() && instructions[afterVariables].opcode == spv::OpVariable) ++afterVariables;
+            const auto rounds = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t{limit} * SharedLoopRounds(spirv.size()), MostRounds));
+            const auto endedPointer = next(), endedBefore = next(), ended = next(), first = next();
+            auto& starting = inserted[afterVariables];
+            emit(starting, spv::OpAccessChain, {types.pointer, endedPointer, analysis.FaultVariable(), zero, constant(offsetof(Abi::Fault, reserved) / 4u)});
+            emit(starting, spv::OpLoad, {types.word, endedBefore, endedPointer});
+            emit(starting, spv::OpINotEqual, {types.boolean, ended, endedBefore, zero});
+            emit(starting, spv::OpSelect, {types.word, first, ended, constant(rounds - rounds / RoundsAfterEnd), zero});
+            emit(starting, spv::OpStore, {total, first});
+        }
     }
     for (std::size_t ordinal = 0; ordinal < limited.size(); ++ordinal) {
         const auto& loop = *limited[ordinal];
@@ -205,6 +243,10 @@ std::optional<LimitedModule> LimitLoops(std::span<const std::uint32_t> spirv, st
         store(offsetof(Abi::Fault, bytes), rounds);
         store(offsetof(Abi::Fault, instruction), ordinal);
         store(offsetof(Abi::Fault, state), constant(static_cast<std::uint32_t>(Abi::FaultState::Ready)));
+        const auto endedIndex = next(), endedPointer = next();
+        emit(function, spv::OpSelect, {types.word, endedIndex, followed, constant(offsetof(Abi::Fault, discard) / 4u), constant(offsetof(Abi::Fault, reserved) / 4u)});
+        emit(function, spv::OpAccessChain, {types.pointer, endedPointer, analysis.FaultVariable(), zero, endedIndex});
+        emit(function, spv::OpStore, {endedPointer, one});
         emit(function, spv::OpReturn, {});
         emit(function, spv::OpFunctionEnd, {});
     }
@@ -233,6 +275,10 @@ std::optional<LimitedModule> LimitLoops(std::span<const std::uint32_t> spirv, st
             declared = true;
         }
         if (const auto extra = inserted.find(index); extra != inserted.end()) append(extra->second);
+        if (opcode == spv::OpStore && original.size() > 1u && masks.contains(original[1])) {
+            ++result.keptWrites;
+            continue;
+        }
         const auto start = words.size();
         append(original);
         if (const auto condition = conditions.find(index); condition != conditions.end()) words[start + 1u] = condition->second;

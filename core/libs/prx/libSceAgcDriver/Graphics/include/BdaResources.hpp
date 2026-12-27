@@ -14,6 +14,7 @@
 namespace AgcDriver::Graphics {
 
 bool LoopGuardTripped();
+std::uint64_t UnbackedAccesses();
 
 struct BdaFaultChunk;
 class TextureService;
@@ -41,6 +42,7 @@ public:
     bool TakeFaultSlot(const Context& context);
     bool HoldsFaultSlot() const { return faultChunk != nullptr; }
     static void NoteFinished(VkDevice device, std::uint64_t serial);
+    static void ReportUnread();
     struct FaultSlotCounts {
         std::uint64_t chunks = 0;
         std::uint64_t slots = 0;

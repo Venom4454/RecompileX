@@ -110,9 +110,11 @@ reset or discard unique commits or edits to recover repository access.
 - **P0 — PRAGMATA: GPU memory below 8,192 MiB.** Look for `[working-set]` lines. If they say `without enough
   room`, the scene needs more than fits: next are the images that wait for the GPU after an eviction (about
   340 MiB), and title memory that no shader reads. `unattributed_usage` should have fallen to about 190 MiB.
-- **P0 — PRAGMATA: ray tracing loops that do not end.** If the log has `loop guard` lines for a program of
-  more than 100,000 words, its tree is damaged: see the item about damaged keys. If the picture lacks reflections or
-  shadows without such damage, the limit in `SharedLoopRounds` is too low.
+- **P0 — PRAGMATA: reads of memory that is not mapped.** Look for `PRT aperture` (what the title declares) and for
+  `a shader used` with an address: "is mapped now but was missing" confirms the cause of the hang at 21:02. If those lines are frequent, objects are missing for a frame; then take new mappings into the table
+  of work that has not started. If the GPU still stops, read `fault record` and the `region` of the
+  shared list (0x810 bytes: 512 items, then the counts of waiting items, busy groups, reads and writes).
+  `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: frame rate of the title screen.** Look for `set aside` in the `[unused-memory]` lines,
   `wired MB` (9.1 to 9.8 GB before) and `in the system percent`. `shader read` lines name texture memory
   that a shader reads through an address. Next are the waits of dispatches for the draw thread (3.6 of

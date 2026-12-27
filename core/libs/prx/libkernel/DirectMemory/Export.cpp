@@ -101,7 +101,7 @@ bool RefusedFlexibleFlag(int flags) {
     }
 }
 
-constexpr int PRT_APERTURE_COUNT = 3;
+constexpr int PRT_APERTURE_COUNT = static_cast<int>(GuestAllocations::ApertureCount);
 
 struct PrtAperture {
     void* address;
@@ -796,6 +796,10 @@ int APS5_VABI sceKernelSetPrtAperture(int index, void* addr, size_t len) {
  if (index < 0 || index >= PRT_APERTURE_COUNT) return SCE_KERNEL_ERROR_EINVAL;
  std::lock_guard lock(g_prtLock);
  g_prtApertures[index] = {addr, len};
+ const auto begin = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(addr));
+ const auto end = len > std::numeric_limits<std::uint64_t>::max() - begin ? std::numeric_limits<std::uint64_t>::max() : begin + len;
+ GuestAllocations::GuestAllocationsSetAperture_nid_no_patch(static_cast<std::size_t>(index), {begin, end});
+ std::fprintf(stderr, "[memory] PRT aperture %d: 0x%llx+0x%zx\n", index, static_cast<unsigned long long>(begin), len);
  return 0;
 }
 

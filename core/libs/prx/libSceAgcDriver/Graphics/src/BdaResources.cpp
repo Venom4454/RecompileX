@@ -6,6 +6,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
 #include "ImageTableAbi.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libc/include/GuestAllocations.hpp"
+#include "prx/libc/include/GuestArena.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -563,6 +565,60 @@ VkDescriptorBufferInfo BdaResources::Fault() const {
 
 namespace {
 std::atomic<bool> loopGuardTripped{false};
+std::atomic<std::uint64_t> unbackedAccesses{0};
+
+bool unmappedReadsZero() {
+    static const bool enabled = [] {
+#ifdef __APPLE__
+        constexpr bool Default = true;
+#else
+        constexpr bool Default = false;
+#endif
+        const char* text = std::getenv("APS5_UNMAPPED_READS_ZERO");
+        return text != nullptr && *text != '\0' ? *text != '0' : Default;
+    }();
+    return enabled;
+}
+
+const char* unbackedPlace(const ShaderRecompiler::BdaAbi::Fault& report) {
+    namespace Abi = ShaderRecompiler::BdaAbi;
+    if (report.reason != Abi::FaultReason::Unmapped && report.reason != Abi::FaultReason::Permission) return nullptr;
+    if (const auto range = GuestAllocations::GuestAllocationsLookup_nid_postfix(static_cast<std::uintptr_t>(report.address), false); range != nullptr) return report.reason == Abi::FaultReason::Unmapped && range->gpu ? "which is mapped now but was missing in the address table of the work" : nullptr;
+    GuestAllocations::Apertures apertures{};
+    GuestAllocations::GuestAllocationsApertures_nid_no_patch(apertures);
+    if (GuestAllocations::InAperture(apertures, report.address)) return "where the title has nothing mapped, inside a PRT aperture";
+    return unmappedReadsZero() && GuestArena::GuestArenaContains_nid_postfix(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(report.address)), 1) ? "where the title has nothing mapped, outside every PRT aperture" : nullptr;
+}
+
+bool seldom(std::uint64_t count) {
+    return count <= 16 || (count & (count - 1)) == 0;
+}
+}
+
+std::uint64_t UnbackedAccesses() {
+    return unbackedAccesses.load(std::memory_order_relaxed);
+}
+
+void BdaResources::ReportUnread() {
+    constexpr std::size_t MostReported = 8;
+    std::vector<ShaderRecompiler::BdaAbi::Fault> unread;
+    {
+        auto& arenas = faultArenas();
+        std::lock_guard lock(arenas.mutex);
+        for (const auto& [device, arena] : arenas.devices) {
+            for (const auto* holder : arena.holders) {
+                if (holder->faultChunk == nullptr) continue;
+                ShaderRecompiler::BdaAbi::Fault report{};
+                std::memcpy(&report, holder->faultBytes().data(), sizeof(report));
+                if (report.state != ShaderRecompiler::BdaAbi::FaultState::Empty || report.claim != 0) unread.push_back(report);
+            }
+        }
+    }
+    std::fprintf(stderr, "[gpu] %zu fault records were not read before the GPU stopped\n", unread.size());
+    for (const auto& report : std::span(unread).first(std::min(unread.size(), MostReported))) {
+        const char* place = unbackedPlace(report);
+        std::fprintf(stderr, "[gpu] fault record: state %u reason %u address 0x%llx+%u stage %u instruction 0x%x claim %u, ended by a loop guard: %s%s%s\n", static_cast<std::uint32_t>(report.state), static_cast<std::uint32_t>(report.reason), static_cast<unsigned long long>(report.address), report.bytes, report.stage, report.instruction, report.claim, report.reserved != 0 ? "yes" : "no", place != nullptr ? "; an address " : "", place != nullptr ? place : "");
+    }
 }
 
 bool LoopGuardTripped() {
@@ -603,7 +659,7 @@ void BdaResources::checkFault(const BdaResources& record) const {
         // APS5_LOOP_GUARD: the shader left a loop that ran past the guard; the dispatch result is kept.
         loopGuardTripped.store(true, std::memory_order_relaxed);
         static std::atomic<std::uint64_t> ended{0};
-        if (const auto count = ended.fetch_add(1, std::memory_order_relaxed) + 1; count <= 16 || (count & (count - 1)) == 0) std::fprintf(stderr, "[gpu] loop guard: the loop exit at pc 0x%x of shader 0x%llx ran past %u evaluations\n", report.instruction, static_cast<unsigned long long>(report.address), report.bytes);
+        if (seldom(ended.fetch_add(1, std::memory_order_relaxed) + 1)) std::fprintf(stderr, "[gpu] loop guard: the loop exit at pc 0x%x of shader 0x%llx ran past %u evaluations\n", report.instruction, static_cast<unsigned long long>(report.address), report.bytes);
         Recorder::NoteEndedLoop(report.address);
         std::memset(record.faultBytes().data(), 0, record.faultBytes().size());
         record.attachStorePages();
@@ -668,7 +724,14 @@ void BdaResources::checkFault(const BdaResources& record) const {
     }
     if ((report.reason == ShaderRecompiler::BdaAbi::FaultReason::Permission || report.reason == ShaderRecompiler::BdaAbi::FaultReason::Unmapped) && TakeReadMemoryIntoUse(report.address, report.bytes)) {
         static std::atomic<std::uint64_t> reads{0};
-        if (const auto count = reads.fetch_add(1, std::memory_order_relaxed) + 1; count <= 16 || (count & (count - 1)) == 0) std::fprintf(stderr, "[unused-memory] a shader read 0x%llx through an address while its texture memory was set aside, time %llu; what read it ended early\n", static_cast<unsigned long long>(report.address), static_cast<unsigned long long>(count));
+        if (const auto count = reads.fetch_add(1, std::memory_order_relaxed) + 1; seldom(count)) std::fprintf(stderr, "[unused-memory] a shader read 0x%llx through an address while its texture memory was set aside, time %llu; what read it ended early\n", static_cast<unsigned long long>(report.address), static_cast<unsigned long long>(count));
+        std::memset(record.faultBytes().data(), 0, record.faultBytes().size());
+        record.attachStorePages();
+        return;
+    }
+    if (const char* place = unbackedPlace(report); place != nullptr) {
+        const auto count = unbackedAccesses.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (seldom(count)) std::fprintf(stderr, "[gpu] a shader used 0x%llx+%u, %s (stage %u, instruction 0x%x); it got zeros or ended there, and its stores there were dropped, time %llu\n", static_cast<unsigned long long>(report.address), report.bytes, place, report.stage, report.instruction, static_cast<unsigned long long>(count));
         std::memset(record.faultBytes().data(), 0, record.faultBytes().size());
         record.attachStorePages();
         return;

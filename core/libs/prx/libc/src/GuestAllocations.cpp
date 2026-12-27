@@ -112,6 +112,16 @@ std::atomic<std::uint64_t> generation{1};
 std::atomic<std::uint64_t> mapGeneration{1};
 std::atomic<std::size_t> retiringRanges{0};
 
+struct ApertureList {
+    std::mutex mutex;
+    Apertures apertures{};
+};
+
+ApertureList& apertureList() {
+    static auto* value = new ApertureList;
+    return *value;
+}
+
 struct ChangeEntry {
     std::uint64_t generation;
     std::uint64_t begin;
@@ -341,6 +351,22 @@ std::uint64_t GuestAllocationsGeneration_nid_postfix() {
 
 std::uint64_t GuestAllocationsMapGeneration_nid_postfix() {
     return mapGeneration.load(std::memory_order_acquire);
+}
+
+void GuestAllocationsSetAperture_nid_no_patch(std::size_t index, const Aperture& aperture) {
+    require(index < ApertureCount && aperture.begin <= aperture.end, "invalid partially resident aperture");
+    auto& list = apertureList();
+    {
+        std::lock_guard lock(list.mutex);
+        list.apertures[index] = aperture;
+    }
+    logChanges({}, true);
+}
+
+void GuestAllocationsApertures_nid_no_patch(Apertures& apertures) {
+    auto& list = apertureList();
+    std::lock_guard lock(list.mutex);
+    apertures = list.apertures;
 }
 
 void GuestAllocationsSetInvalidator_nid_postfix(void (*callback)(std::uintptr_t, std::size_t)) {

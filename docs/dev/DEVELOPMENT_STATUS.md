@@ -191,6 +191,34 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**The GPU hang before the title screen (December 26, 2026, 21:02, user log of player `f99848623c0`).** The
+memory changes worked: the GPU held 7,355 MiB at most, and 6,856 MiB at the end. After 245 seconds iOS
+ended the same batch as in the 19:52 run. It had run for 1.5 seconds.
+
+- *Finding.* The two large programs of that batch do not trace rays. They decide which objects and which parts of them
+  are visible. They were first taken for ray tracing programs.
+- *Finding.* The second one hands out work through a shared list, and its groups leave when a counter of busy
+  groups is zero. The log holds that counter: 216 busy groups, three parts of 72, and none had signed off.
+  They had taken 286 of 288 items and asked the list for more only 288 times, so they were not idle either.
+- *Finding.* A thread whose read through an address fails keeps running, but the recompiler skips all its later
+  stores and atomics. Its group then never signs off, starts the first item again and again, and all
+  other groups wait for it. A small test program shows the same.
+- *Finding.* The title maps its models in pieces of 64 KiB. At the end 178 of 518 model buffers were only
+  partly mapped. The title marks new pieces as ready while the GPU works, and the GPU sees that mark at once, but
+  the driver's address table is older than the new pieces. The log has no failed read before that batch,
+  which fits a race: the 17:59 run took the same path without one.
+- *Not known.* Which address failed. The record of the failure was not printed when the device was lost. Whether the
+  title declares its model memory as partially resident (`sceKernelSetPrtAperture`) is not in the log either.
+- *Change.* Pages without memory inside a PRT aperture read as zeros through addresses. The address table covers
+  them completely up to 8 GiB, and beyond that 64 MiB on each side of mapped memory.
+- *Change.* A failed read inside an aperture, or of memory the title mapped after the work was recorded, no longer
+  counts as an error. On iOS the same holds for all unmapped memory of the title
+  (`APS5_UNMAPPED_READS_ZERO`). The log names the address.
+- *Change.* In compute programs whose loops share memory with other groups, a thread goes on working after a
+  failed read. It gets zeros. Once a loop of such a program reached its limit, the groups that start
+  later leave after 1/64 of the rounds, so one bad dispatch cannot run for seconds.
+- *Change.* When the device is lost, the log prints the failure records that nothing had read.
+
 **Two runs that stopped (December 26, 2026, 19:39 and 19:52, user logs of players `87353ff7662` and
 `c39fa2fb7aa`).** Neither reached the title screen. They stopped for different reasons, and the older player
 is the one that had reached it at 17:59.
@@ -207,8 +235,8 @@ is the one that had reached it at 17:59.
 - *Finding.* Sampled textures that no frame used any more were kept, because only storage images and buffers
   were released when idle.
 - *Finding, older player.* After 206 seconds iOS ended a batch that had run for 2.8 seconds
-  (`kIOGPUCommandBufferCallbackErrorHang`). It held two large ray tracing programs (106,085 and 170,675 SPIR-V
-  words) whose groups share a work list. Their loops could take a million rounds each, and nested loops
+  (`kIOGPUCommandBufferCallbackErrorHang`). It held two large programs (106,085 and 170,675 SPIR-V
+  words) whose groups share a work list. The entry above explains them. Their loops could take a million rounds each, and nested loops
   multiplied that.
 - *Not known.* Why those loops did not end. The memory of the tree is not in the log. A damaged tree, as in
   the 16:20 run, would explain it.

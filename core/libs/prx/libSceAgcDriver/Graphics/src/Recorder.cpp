@@ -1497,6 +1497,8 @@ bool readArguments(std::uint64_t address, std::span<std::uint32_t> words) {
 
 void reportLostDevice(GpuPace& pace) {
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    static std::once_flag unread;
+    std::call_once(unread, BdaResources::ReportUnread);
     if (profile) pace.ReportLost(GpuPace::Clock::now(), readArguments, reportGuestCode);
     else pace.ReportLost(GpuPace::Clock::now(), readArguments);
 }

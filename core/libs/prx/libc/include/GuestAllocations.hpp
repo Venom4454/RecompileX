@@ -1,6 +1,7 @@
 #ifndef CORE_LIBS_PRX_LIBC_INCLUDE_GUESTALLOCATIONS_HPP
 #define CORE_LIBS_PRX_LIBC_INCLUDE_GUESTALLOCATIONS_HPP
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -81,6 +82,22 @@ struct UseSpan {
     bool returned = false;
 };
 
+inline constexpr std::size_t ApertureCount = 3;
+
+struct Aperture {
+    std::uint64_t begin = 0;
+    std::uint64_t end = 0;
+};
+
+using Apertures = std::array<Aperture, ApertureCount>;
+
+inline bool InAperture(const Apertures& apertures, std::uint64_t address) noexcept {
+    for (const auto& aperture : apertures) {
+        if (address >= aperture.begin && address < aperture.end) return true;
+    }
+    return false;
+}
+
 extern "C" {
 void* GuestAllocationsBegin_nid_postfix();
 void GuestAllocationsRegisterMainImage_nid_postfix(void* mutation);
@@ -131,6 +148,8 @@ void GuestAllocationsNoteGpuMapping_nid_postfix(void* mutation, const void* poin
 void GuestAllocationsUseEntries_nid_no_patch(std::vector<UseEntry>& entries, std::uint64_t& generation, std::uint64_t& mapped);
 void GuestAllocationsUseEntriesIn_nid_no_patch(const std::vector<std::pair<std::uint64_t, std::uint64_t>>& spans, std::vector<UseEntry>& entries, std::uint64_t& generation);
 bool GuestAllocationsSetUse_nid_no_patch(const std::vector<UseSpan>& spans);
+void GuestAllocationsSetAperture_nid_no_patch(std::size_t index, const Aperture& aperture);
+void GuestAllocationsApertures_nid_no_patch(Apertures& apertures);
 }
 
 class Mutation {
