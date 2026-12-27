@@ -1,0 +1,126 @@
+#include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <string>
+
+using namespace AgcDriver::Graphics;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr std::uint64_t MiB = std::uint64_t{1} << 20u;
+int failures = 0;
+
+void Expect(bool condition, const std::string& what) {
+    if (condition) return;
+    std::fprintf(stderr, "FAIL: %s\n", what.c_str());
+    ++failures;
+}
+
+struct Gpu {
+    std::uint64_t held = 0;
+    std::uint64_t unused = 0;
+    std::uint64_t pending = 0;
+    std::uint64_t limit = 8192 * MiB;
+    bool known = true;
+    int reads = 0;
+    int releases = 0;
+    int waits = 0;
+    WorkingSetRoom room;
+    WorkingSetRoom::Clock::time_point now = WorkingSetRoom::Clock::now();
+
+    std::uint64_t Used() const { return held + unused + pending; }
+
+    void Keep() {
+        room.Keep(now, {
+            [&]() -> std::optional<GpuWorkingSet> {
+                ++reads;
+                if (!known) return std::nullopt;
+                return GpuWorkingSet{Used(), limit};
+            },
+            [&](std::uint64_t missing) {
+                ++releases;
+                unused -= std::min(unused, missing);
+                Keep();
+            },
+            [&] {
+                ++waits;
+                unused += pending;
+                pending = 0;
+            },
+        });
+    }
+
+    void Later(std::chrono::milliseconds time) { now = std::max(now, WorkingSetRoom::Clock::now()) + time; }
+};
+
+void MissingTests() {
+    Expect(WorkingSetRoom::Missing({7936 * MiB, 8192 * MiB}) == 0, "room was missing below the reserve");
+    Expect(WorkingSetRoom::Missing({8000 * MiB, 8192 * MiB}) == 64 * MiB, "the missing bytes are wrong");
+    Expect(WorkingSetRoom::Missing({9000 * MiB, 8192 * MiB}) == 1064 * MiB, "the missing bytes above the limit are wrong");
+    Expect(WorkingSetRoom::Missing({100 * MiB, 80 * MiB}) == 30 * MiB && WorkingSetRoom::Missing({0, 1}) == 0, "a small limit keeps too large a reserve");
+}
+
+void KeepTests() {
+    Gpu far;
+    far.held = 4000 * MiB;
+    far.Keep();
+    Expect(far.reads == 1 && far.releases == 0 && far.waits == 0, "a small working set released something");
+    Expect(!far.room.Due(far.now + 19ms) && far.room.Due(far.now + 20ms), "a small working set is checked too often or too rarely");
+    far.Keep();
+    Expect(far.reads == 1, "the working set was read before it was due");
+
+    Gpu close;
+    close.held = 7900 * MiB;
+    close.Keep();
+    Expect(close.releases == 0 && close.room.Due(close.now + 1ms) && !close.room.Due(close.now + 999us), "a working set close to the limit is not checked every millisecond");
+
+    Gpu unused;
+    unused.held = 7500 * MiB;
+    unused.unused = 600 * MiB;
+    unused.Keep();
+    Expect(unused.releases == 1 && unused.waits == 0 && unused.Used() == 7936 * MiB - WorkingSetRoom::Extra, "unused memory was not released once and with some extra");
+    Expect(unused.room.Totals().rounds == 1 && unused.room.Totals().without == 0 && unused.room.Totals().most == 8100 * MiB, "the counts of a round are wrong");
+
+    Gpu pending;
+    pending.held = 7500 * MiB;
+    pending.pending = 700 * MiB;
+    pending.Keep();
+    Expect(pending.releases == 2 && pending.waits == 1 && pending.Used() <= 7936 * MiB, "memory of finished GPU work was not released");
+
+    Gpu full;
+    full.held = 8150 * MiB;
+    auto gap = 0ms;
+    for (int round = 0; round < 8; ++round) {
+        const auto waits = full.waits;
+        full.Keep();
+        Expect(full.waits == waits + 1, "a full working set did not wait once");
+        const auto from = full.now;
+        gap = 0ms;
+        while (!full.room.Due(from + gap)) gap += 1ms;
+        full.Later(gap);
+    }
+    Expect(full.room.Totals().without == 8 && gap >= WorkingSetRoom::LongestPause - 10ms && gap <= WorkingSetRoom::LongestPause + 200ms, "a full working set is retried too often: " + std::to_string(gap.count()) + " ms");
+    full.held = 7000 * MiB;
+    full.Keep();
+    full.held = 8150 * MiB;
+    full.Later(20ms);
+    full.Keep();
+    Expect(!full.room.Due(full.now + 90ms) && full.room.Due(full.now + 400ms), "the pause did not start again after there was room");
+
+    Gpu unknown;
+    unknown.known = false;
+    unknown.Keep();
+    unknown.Later(std::chrono::hours(10));
+    unknown.Keep();
+    Expect(unknown.reads == 1 && unknown.releases == 0, "a device without a limit was read again");
+}
+
+}
+
+int main() {
+    MissingTests();
+    KeepTests();
+    if (failures == 0) std::puts("working set room tests passed");
+    return failures == 0 ? 0 : 1;
+}

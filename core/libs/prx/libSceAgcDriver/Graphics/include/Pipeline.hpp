@@ -178,6 +178,7 @@ bool SplitsSets(const Context& context, std::span<const CompiledShader> shaders)
 // it tells device instances apart when the loader reuses a VkDevice handle) and forgotten unused.
 void ClearCachedPipelines(VkDevice device);
 bool HasStencil(VkFormat format);
+bool HasDepthOrStencil(VkFormat format);
 // Device limit checks of the viewport, which is dynamic state and so no longer checked by Pipeline.
 void ValidateViewport(const Context& context, const VkViewport& viewport);
 void ValidateDepthBounds(const Context& context, const State& state);

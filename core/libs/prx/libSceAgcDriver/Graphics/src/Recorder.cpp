@@ -19,6 +19,7 @@
 #include "prx/libkernel/Time/include/SleepWake.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ParallelCompare.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
@@ -4294,6 +4295,7 @@ void Recorder::BoundKeptBytes() {
     if (!GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (validationFailure != nullptr) DrainValidationFailure();
     if (open != nullptr && open->endsAlone) Submit();
+    keepWorkingSetRoom();
     const auto openBytes = open != nullptr ? open->keptBytes : 0;
     if (openBytes < KeptBytesFloor && inFlightKeptBytes + DeferredBytes() <= 2 * KeptBytesFloor) return;
     const auto limit = KeptBytesLimit();
@@ -4301,7 +4303,12 @@ void Recorder::BoundKeptBytes() {
     if (full) Submit();
     if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > 2 * limit) DestroyDeferred(TakeDeferred(), false);
     std::uint64_t waited = 0;
-    while (!inFlight.empty() && inFlightKeptBytes > 2 * limit) {
+    finishInFlight([&] { return inFlightKeptBytes > 2 * limit; }, waited);
+    reportKeptBytes(limit, full, waited);
+}
+
+void Recorder::finishInFlight(const std::function<bool()>& more, std::uint64_t& waited) {
+    while (!inFlight.empty() && more()) {
         auto batch = std::move(inFlight.front());
         inFlight.pop_front();
         ++waited;
@@ -4312,7 +4319,30 @@ void Recorder::BoundKeptBytes() {
             DrainValidationFailure();
         }
     }
-    reportKeptBytes(limit, full, waited);
+}
+
+void Recorder::keepWorkingSetRoom() {
+    const auto now = WorkingSetRoom::Clock::now();
+    if (!room.Due(now)) return;
+    room.Keep(now, {
+        [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
+        [&](std::uint64_t missing) {
+            static_cast<void>(ReleaseTextureCaches(missing));
+            if (context.bufferPool != nullptr) static_cast<void>(context.bufferPool->ReleaseRetained());
+            DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
+        },
+        [&] {
+            std::uint64_t waited = 0;
+            Submit();
+            finishInFlight([] { return true; }, waited);
+            if (DeferredBytes() != 0) DestroyDeferred(TakeDeferred(), false);
+        },
+    });
+}
+
+void Recorder::reportLost() {
+    if (pace != nullptr) reportLostDevice(*pace);
+    room.ReportLost(ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory));
 }
 
 namespace {
@@ -6090,7 +6120,7 @@ bool Recorder::syncThroughUnlocked(std::uint64_t address, std::uint64_t end, int
         Check(result, "vkWaitSemaphoresKHR recorder");
         return true;
     }
-    if (result == VK_ERROR_DEVICE_LOST && pace != nullptr) reportLostDevice(*pace);
+    if (result == VK_ERROR_DEVICE_LOST) reportLost();
     Check(result, "vkWaitSemaphoresKHR recorder");
     if (validationFailure != nullptr) DrainValidationFailure();
     // The completions up to the target, under the mutex again; the fences are signaled, so the
@@ -6265,7 +6295,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             Check(idle, "vkDeviceWaitIdle after recorder fence failure");
         }
         if (result != VK_SUCCESS) {
-            if (pace != nullptr) reportLostDevice(*pace);
+            reportLost();
             release(*batch);
             Check(result, failedWait);
         }

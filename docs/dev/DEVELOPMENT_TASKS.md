@@ -107,6 +107,12 @@ reset or discard unique commits or edits to recover repository access.
   the normals with the depth surface: if the depth is smooth and the normals are not, look at the
   corner values that mesh draws pass to emulate barycentrics. If both are right, look at the shadows and
   the trees behind them.
+- **P0 — PRAGMATA: GPU memory below 8,192 MiB.** Look for `[working-set]` lines. If they say `without enough
+  room`, the scene needs more than fits: next are the images that wait for the GPU after an eviction (about
+  340 MiB), and title memory that no shader reads. `unattributed_usage` should have fallen to about 190 MiB.
+- **P0 — PRAGMATA: ray tracing loops that do not end.** If the log has `loop guard` lines for a program of
+  more than 100,000 words, its tree is damaged: see the item about damaged keys. If the picture lacks reflections or
+  shadows without such damage, the limit in `SharedLoopRounds` is too low.
 - **P0 — PRAGMATA: frame rate of the title screen.** Look for `set aside` in the `[unused-memory]` lines,
   `wired MB` (9.1 to 9.8 GB before) and `in the system percent`. `shader read` lines name texture memory
   that a shader reads through an address. Next are the waits of dispatches for the draw thread (3.6 of
@@ -128,7 +134,8 @@ reset or discard unique commits or edits to recover repository access.
   1920x1080 takes 14 to 17 ms per frame. Its code (2,356 words, no loops) is in the 02:48 log.
 - **Other titles after this change.** Open Dreaming Sarah and Mortal Kombat once. Whether they map
   768 MiB, where the file and the empty memory start to matter, is not known.
-- **PRAGMATA: about 0.4 GB of Metal memory without an owner.** It is not leftover shader text: at the
+- **PRAGMATA: about 0.2 GB of Metal memory without an owner.** Another 0.4 GB were second copies of depth
+  images and are gone. It is not leftover shader text: at the
   end of the 13:15 run the heap samples show 45 MB for the Metal source that MoltenVK's pipeline
   cache keeps and 42 MB inside Metal itself. `MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM` would shrink
   the first part, but only for shaders converted from then on. Measure the pipelines next.

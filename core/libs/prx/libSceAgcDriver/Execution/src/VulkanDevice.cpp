@@ -703,6 +703,7 @@ struct VulkanDevice::State {
     std::atomic<bool> hookRetired{false};
     std::atomic<unsigned> hookActive{0};
     bool deferDestruction = false;
+    bool dedicatedDepthImages = std::getenv("APS5_DEDICATED_DEPTH_IMAGES") != nullptr;
     PFN_vkGetDeviceProcAddr contextDeviceProc = nullptr;
     VkTimeDomainKHR hostTimeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
     VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
@@ -1904,6 +1905,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->InstanceFunction<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2")(selected, &driverProperties);
         driverId = driver.driverID;
         state->deferDestruction = driver.driverID == VK_DRIVER_ID_MOLTENVK && std::getenv("APS5_NO_DEFERRED_DESTRUCTION") == nullptr;
+        state->dedicatedDepthImages = state->dedicatedDepthImages || driver.driverID == VK_DRIVER_ID_MOLTENVK;
         state->driverInfo = std::string(driver.driverName) + " " + driver.driverInfo;
         state->driverId = driver.driverID;
         state->depthUploadImage = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && std::getenv("APS5_NO_DEPTH_UPLOAD_IMAGE") == nullptr;
@@ -5884,6 +5886,7 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.maintenance8 = state->maintenance8;
     context.pushDescriptors = state->pushDescriptors;
     context.depthUploadImage = state->depthUploadImage;
+    context.dedicatedDepthImages = state->dedicatedDepthImages;
     context.srgbDecodeFormats = state->srgbDecodeFormats;
     context.srgbCopyFormats = state->srgbCopyFormats;
     context.scaledSampledFormats = state->scaledSampledFormats;
@@ -7432,7 +7435,7 @@ VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::Recompi
     if (ordered && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu shared memory counters of program 0x%llx count in lane order\n", ordered->atomics, static_cast<unsigned long long>(programAddress));
     const auto orderedWords = ordered ? std::span<const std::uint32_t>(ordered->words) : words;
     const auto limited = Graphics::LimitLoops(orderedWords, Graphics::LoopLimit(), shader.spirv.ContentHash().low);
-    if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx, %zu SPIR-V words, that follow memory end after %u rounds, and %zu that share memory with other groups after %u times as many\n", limited->loops - limited->sharedLoops, static_cast<unsigned long long>(programAddress), words.size(), Graphics::LoopLimit(), limited->sharedLoops, Graphics::SharedLoopRounds);
+    if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx, %zu SPIR-V words, that follow memory end after %u rounds, and %zu that share memory with other groups together after %u times as many\n", limited->loops - limited->sharedLoops, static_cast<unsigned long long>(programAddress), words.size(), Graphics::LoopLimit(), limited->sharedLoops, Graphics::SharedLoopRounds(orderedWords.size()));
     const auto moduleWords = limited ? std::span<const std::uint32_t>(limited->words) : orderedWords;
     return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
 }

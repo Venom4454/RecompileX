@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include <unordered_map>
@@ -257,6 +258,7 @@ public:
     static constexpr std::size_t KeptBytesFloor = std::size_t{32} << 20u;
     static std::size_t KeptBytesLimit();
     void BoundKeptBytes();
+    const WorkingSetRoom::Counts& WorkingSetCounts() const { return room.Totals(); }
     void NoteDispatch(const GpuWork& work);
     void SeparateSlowDispatch(const GpuWork& work);
     std::uint32_t DispatchParts(const GpuWork& work) const;
@@ -1240,6 +1242,10 @@ private:
     mutable std::shared_ptr<const WriteRanges> published;
     std::uint64_t submissions = 0;
     std::size_t inFlightKeptBytes = 0;
+    WorkingSetRoom room;
+    void keepWorkingSetRoom();
+    void finishInFlight(const std::function<bool()>& more, std::uint64_t& waited);
+    void reportLost();
     std::uint64_t writeNoteCount = 0;
     std::shared_ptr<Buffer> drawUpload;
     VkDeviceSize drawUploadUsed = 0;

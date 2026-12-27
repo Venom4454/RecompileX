@@ -191,6 +191,37 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Two runs that stopped (December 26, 2026, 19:39 and 19:52, user logs of players `87353ff7662` and
+`c39fa2fb7aa`).** Neither reached the title screen. They stopped for different reasons, and the older player
+is the one that had reached it at 17:59.
+
+- *Finding, newer player.* After 200 seconds Metal refused a command buffer with "Insufficient Memory". The
+  last sample shows 8,092 MiB of GPU memory, and the driver was just creating images for a table of 1,633
+  textures. Metal recommends at most 8,192 MiB on this phone. No log so far shows more than that. The only
+  other run with this error (December 25, 21:02) had grown by 1.8 GB in its last seconds. So the limit is
+  most likely the total of the GPU's memory, not free memory of the phone.
+- *Finding.* Every depth surface and every copy of a depth plane took its memory twice. MoltenVK
+  creates depth textures outside the heap of their memory object, and the heap stays allocated. The memory
+  without a known owner follows their size in all samples: 577 MiB of it were 387 MiB of depth images and
+  190 MiB of other things.
+- *Finding.* Sampled textures that no frame used any more were kept, because only storage images and buffers
+  were released when idle.
+- *Finding, older player.* After 206 seconds iOS ended a batch that had run for 2.8 seconds
+  (`kIOGPUCommandBufferCallbackErrorHang`). It held two large ray tracing programs (106,085 and 170,675 SPIR-V
+  words) whose groups share a work list. Their loops could take a million rounds each, and nested loops
+  multiplied that.
+- *Not known.* Why those loops did not end. The memory of the tree is not in the log. A damaged tree, as in
+  the 16:20 run, would explain it.
+- *Change.* On MoltenVK depth images get a dedicated allocation, which has no heap.
+  `APS5_DEDICATED_DEPTH_IMAGES=1` does the same on other drivers.
+- *Change.* The driver keeps 256 MiB below Metal's limit. It first releases unused textures and buffers, and
+  then waits for the GPU and releases what that work held. `[working-set]` lines show it.
+  `APS5_GPU_WORKING_SET_MIB` sets another limit, 0 turns this off.
+- *Change.* While memory is short, sampled textures that were unused for some frames are released too.
+- *Change.* All loops of a program that share memory with other groups now count together. The limit falls
+  with the size of the program: about a million rounds up to 16,384 words, 98,304 at 170,675 words.
+  These programs have to be compiled by Metal once more.
+
 **The title screen loads (December 26, 2026, 17:59, user log and screenshot of player `c39fa2fb7aa`).** For
 the first time the Moon, the Earth, the logo and "PRESS ANY BUTTON" are on screen. The run took about 600
 seconds and the user ended it. No loop was ended and the log has no GPU error.

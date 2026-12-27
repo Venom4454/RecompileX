@@ -2497,6 +2497,25 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> SampledSurfaceSpans() {
     return spans;
 }
 
+std::uint64_t ReleaseIdleSampledTextures(std::uint64_t idlePresents) {
+    const auto present = Recorder::Presents();
+    if (present <= idlePresents || sampledCacheHeld != 0) return 0;
+    const auto releasedBefore = ImageMemoryReleasedBytes();
+    auto& cache = Textures();
+    std::lock_guard lock(cache.mutex);
+    const CacheHold held(sampledCacheHeld);
+    for (auto it = cache.entries.end(); it != cache.entries.begin();) {
+        --it;
+        if (it->present + idlePresents >= present) break;
+        if (it->texture.use_count() != 1 || (it->source != nullptr && it->source->Dirty())) continue;
+        const auto next = std::next(it);
+        eraseTexture(cache, it);
+        ++cache.counts.evicted;
+        it = next;
+    }
+    return ImageMemoryReleasedBytes() - releasedBefore;
+}
+
 std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents) {
     Require(GuestMemory::GpuMutex().HeldByThisThread(), "idle storage images are released under the GPU mutex");
     const auto present = Recorder::Presents();

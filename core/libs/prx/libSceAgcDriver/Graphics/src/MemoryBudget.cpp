@@ -133,4 +133,27 @@ VkPhysicalDeviceMemoryBudgetPropertiesEXT ReadMemoryBudget(PFN_vkGetPhysicalDevi
     return reported;
 }
 
+std::optional<GpuWorkingSet> ReadGpuWorkingSet(PFN_vkGetPhysicalDeviceMemoryProperties2 query, VkPhysicalDevice physical, const VkPhysicalDeviceMemoryProperties& memory) {
+    static const std::optional<std::uint64_t> forced = []() -> std::optional<std::uint64_t> {
+        const char* text = std::getenv("APS5_GPU_WORKING_SET_MIB");
+        if (text == nullptr || *text == '\0') return std::nullopt;
+        const auto limit = ParseDeviceLocalBudgetCap(text);
+        if (!limit.invalid) return limit.bytes;
+        std::fprintf(stderr, "[gpu] APS5_GPU_WORKING_SET_MIB=%s is not a whole number of MiB; the reported limit is used\n", text);
+        return std::nullopt;
+    }();
+    if (query == nullptr || physical == VK_NULL_HANDLE || (forced ? *forced == 0 : !ProcessMemoryLimited())) return std::nullopt;
+    std::optional<std::uint32_t> largest;
+    for (std::uint32_t heap = 0; heap < std::min<std::uint32_t>(memory.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++heap) {
+        if ((memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 && (!largest || memory.memoryHeaps[heap].size > memory.memoryHeaps[*largest].size)) largest = heap;
+    }
+    if (!largest) return std::nullopt;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &reported};
+    query(physical, &properties);
+    const GpuWorkingSet set{reported.heapUsage[*largest], forced.value_or(reported.heapBudget[*largest])};
+    if (set.limit == 0) return std::nullopt;
+    return set;
+}
+
 }

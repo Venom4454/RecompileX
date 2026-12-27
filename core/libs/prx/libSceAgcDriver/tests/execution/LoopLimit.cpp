@@ -108,6 +108,8 @@ void RequireModules(const AgcDriver::VulkanDevice& device, const Block& block) {
         Require(patient.has_value() && patient->loops == 1u && patient->sharedLoops == 1u, "loop limit: a loop that waits for another group has no limit");
         Require(FindWaiting(patient->words) == Waiting::Chain, "loop limit: a wait with a limit is no wait");
     }
+    using namespace AgcDriver::Graphics;
+    Require(SharedLoopRounds(0) == MostSharedLoopRounds && SharedLoopRounds(SharedLoopWords) == MostSharedLoopRounds && SharedLoopRounds(2u * SharedLoopWords) == MostSharedLoopRounds / 2u && SharedLoopRounds(std::size_t{1} << 30u) == LeastSharedLoopRounds, "loop limit: large programs may wait as long as small ones");
     const auto words = walk.spirv.Words();
     Require(!LimitLoops(words.first(6u), Limit, 1).has_value(), "loop limit: a module that is cut off was changed");
 }

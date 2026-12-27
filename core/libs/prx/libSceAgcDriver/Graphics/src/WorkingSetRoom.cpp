@@ -1,0 +1,76 @@
+#include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
+#include <algorithm>
+#include <cstdio>
+
+namespace AgcDriver::Graphics {
+
+namespace {
+
+unsigned long long mebibytes(std::uint64_t bytes) {
+    return static_cast<unsigned long long>(bytes >> 20u);
+}
+
+}
+
+std::uint64_t WorkingSetRoom::Missing(const GpuWorkingSet& set) noexcept {
+    const auto reserve = std::min(Reserve, set.limit / 8u);
+    const auto allowed = set.limit - reserve;
+    return set.used > allowed ? set.used - allowed : 0u;
+}
+
+void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps) {
+    if (working || !Due(now)) return;
+    working = true;
+    const struct Done {
+        bool& flag;
+        ~Done() { flag = false; }
+    } done{working};
+    const auto before = steps.read();
+    if (!before) {
+        next = Clock::time_point::max();
+        return;
+    }
+    totals.most = std::max(totals.most, before->used);
+    auto missing = Missing(*before);
+    if (missing == 0) {
+        next = now + (before->used + Reserve + Close > before->limit ? CloseInterval : FarInterval);
+        pause = ShortestPause;
+        return;
+    }
+    ++totals.rounds;
+    steps.releaseUnused(missing + Extra);
+    auto after = steps.read().value_or(*before);
+    if (missing = Missing(after); missing != 0) {
+        ++totals.finished;
+        steps.finishGpuWork();
+        steps.releaseUnused(missing + Extra);
+        after = steps.read().value_or(after);
+        missing = Missing(after);
+    }
+    totals.freed += before->used > after.used ? before->used - after.used : 0u;
+    const auto ended = std::max(now, Clock::now());
+    if (missing == 0) {
+        next = ended + CloseInterval;
+        pause = ShortestPause;
+    } else {
+        ++totals.without;
+        next = ended + pause;
+        pause = std::min<Clock::duration>(pause * 2, LongestPause);
+    }
+    report(ended, after);
+}
+
+void WorkingSetRoom::report(Clock::time_point now, const GpuWorkingSet& set) {
+    if (reported && now - *reported < ReportInterval) return;
+    reported = now;
+    std::fprintf(stderr, "[working-set] made room %llu times, freed %llu MiB, %llu times after waiting for the GPU, %llu times without enough room; the GPU now holds %llu of %llu MiB, %llu MiB at most\n", static_cast<unsigned long long>(totals.rounds - told.rounds),
+        mebibytes(totals.freed - told.freed), static_cast<unsigned long long>(totals.finished - told.finished), static_cast<unsigned long long>(totals.without - told.without), mebibytes(set.used), mebibytes(set.limit), mebibytes(totals.most));
+    told = totals;
+}
+
+void WorkingSetRoom::ReportLost(const std::optional<GpuWorkingSet>& set) const {
+    if (!set) return;
+    std::fprintf(stderr, "[working-set] at the GPU error the GPU holds %llu of %llu MiB, %llu MiB at most; made room %llu times, %llu times without enough room\n", mebibytes(set->used), mebibytes(set->limit), mebibytes(std::max(totals.most, set->used)), static_cast<unsigned long long>(totals.rounds), static_cast<unsigned long long>(totals.without));
+}
+
+}

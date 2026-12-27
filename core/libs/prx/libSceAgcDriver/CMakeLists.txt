@@ -577,6 +577,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/FileMemory.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/GpuPace.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PictureReport.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/WorkingSetRoom.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/SharedAtomicOrder.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/SpirvLoops.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/LoopLimit.cpp

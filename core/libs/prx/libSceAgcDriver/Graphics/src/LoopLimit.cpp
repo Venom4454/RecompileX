@@ -33,6 +33,18 @@ struct Types {
     std::uint32_t report = 0;
 };
 
+std::size_t firstBlock(const std::vector<SpirvInstruction>& instructions) {
+    std::uint32_t entry = 0;
+    bool inside = false;
+    for (std::size_t index = 0; index < instructions.size(); ++index) {
+        const auto& [at, opcode, words] = instructions[index];
+        if (opcode == spv::OpEntryPoint && entry == 0u && words.size() > 2u) entry = words[2];
+        else if (opcode == spv::OpFunction && words.size() > 2u) inside = words[2] == entry;
+        else if (opcode == spv::OpLabel && inside) return index;
+    }
+    return instructions.size();
+}
+
 Types typesOf(const std::vector<SpirvInstruction>& instructions, std::uint32_t faultVariable) {
     Types types;
     std::uint32_t storage = 0;
@@ -66,6 +78,10 @@ std::uint32_t LoopLimit() {
         return static_cast<std::uint32_t>(std::min(text != nullptr && *text != '\0' ? std::strtoul(text, nullptr, 10) : Default, 0x7fffffffUL));
     }();
     return limit;
+}
+
+std::uint32_t SharedLoopRounds(std::size_t words) {
+    return static_cast<std::uint32_t>(std::clamp<std::size_t>(MostSharedLoopRounds * SharedLoopWords / std::max<std::size_t>(words, 1u), LeastSharedLoopRounds, MostSharedLoopRounds));
 }
 
 std::optional<LimitedModule> LimitLoops(std::span<const std::uint32_t> spirv, std::uint32_t limit, std::uint64_t name) {
@@ -102,7 +118,7 @@ std::optional<LimitedModule> LimitLoops(std::span<const std::uint32_t> spirv, st
     const auto zero = constant(0u);
     const auto one = constant(1u);
     const auto most = constant(limit);
-    const auto mostShared = constant(static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t{limit} * SharedLoopRounds, MostRounds)));
+    const auto mostShared = constant(static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t{limit} * SharedLoopRounds(shared.empty() ? 0u : spirv.size()), MostRounds)));
     if (reports && types.report == 0u) {
         types.report = next();
         emit(declarations, spv::OpTypeFunction, {types.report, types.nothing, types.word});
@@ -112,21 +128,34 @@ std::optional<LimitedModule> LimitLoops(std::span<const std::uint32_t> spirv, st
     std::map<std::size_t, std::vector<std::uint32_t>> inserted;
     std::unordered_map<std::uint32_t, std::uint32_t> renamed;
     std::unordered_map<std::size_t, std::uint32_t> conditions;
+    const auto start = firstBlock(instructions);
+    std::uint32_t total = 0;
+    if (!shared.empty() && start < instructions.size()) {
+        const auto pointer = next();
+        total = next();
+        emit(declarations, spv::OpTypePointer, {pointer, static_cast<std::uint32_t>(spv::StorageClassFunction), types.word});
+        emit(inserted[start + 1u], spv::OpVariable, {pointer, total, static_cast<std::uint32_t>(spv::StorageClassFunction), zero});
+    }
     for (std::size_t ordinal = 0; ordinal < limited.size(); ++ordinal) {
         const auto& loop = *limited[ordinal];
         const auto rounds = next(), round = next(), over = next(), within = next();
-        std::vector<std::uint32_t> counter{0u, types.word, rounds};
-        for (const auto before : analysis.Before(loop.header)) {
-            counter.push_back(before == loop.repeats ? round : zero);
-            counter.push_back(before);
+        const bool summed = ordinal >= alone && total != 0u;
+        if (!summed) {
+            std::vector<std::uint32_t> counter{0u, types.word, rounds};
+            for (const auto before : analysis.Before(loop.header)) {
+                counter.push_back(before == loop.repeats ? round : zero);
+                counter.push_back(before);
+            }
+            counter[0] = static_cast<std::uint32_t>(counter.size() << 16u) | static_cast<std::uint32_t>(spv::OpPhi);
+            auto& phi = inserted[loop.headerLabel + 1u];
+            phi.insert(phi.begin(), counter.begin(), counter.end());
         }
-        counter[0] = static_cast<std::uint32_t>(counter.size() << 16u) | static_cast<std::uint32_t>(spv::OpPhi);
-        auto& phi = inserted[loop.headerLabel + 1u];
-        phi.insert(phi.begin(), counter.begin(), counter.end());
         auto afterPhis = loop.headerLabel + 1u;
         while (instructions[afterPhis].opcode == spv::OpPhi) ++afterPhis;
         auto& counting = inserted[afterPhis];
+        if (summed) emit(counting, spv::OpLoad, {types.word, rounds, total});
         emit(counting, spv::OpIAdd, {types.word, round, rounds, one});
+        if (summed) emit(counting, spv::OpStore, {total, round});
         emit(counting, spv::OpUGreaterThanEqual, {types.boolean, over, round, ordinal < alone ? most : mostShared});
         emit(counting, spv::OpLogicalNot, {types.boolean, within, over});
         for (const auto exit : loop.exits) {

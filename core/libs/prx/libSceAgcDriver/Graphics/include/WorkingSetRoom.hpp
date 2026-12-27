@@ -1,0 +1,57 @@
+#ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_WORKINGSETROOM_HPP
+#define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_WORKINGSETROOM_HPP
+
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <optional>
+
+namespace AgcDriver::Graphics {
+
+struct WorkingSetSteps {
+    std::function<std::optional<GpuWorkingSet>()> read;
+    std::function<void(std::uint64_t)> releaseUnused;
+    std::function<void()> finishGpuWork;
+};
+
+class WorkingSetRoom {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr std::uint64_t Reserve = std::uint64_t{256} << 20u;
+    static constexpr std::uint64_t Extra = std::uint64_t{64} << 20u;
+    static constexpr std::uint64_t Close = std::uint64_t{1} << 30u;
+    static constexpr auto CloseInterval = std::chrono::milliseconds(1);
+    static constexpr auto FarInterval = std::chrono::milliseconds(20);
+    static constexpr auto ShortestPause = std::chrono::milliseconds(100);
+    static constexpr auto LongestPause = std::chrono::milliseconds(1600);
+    static constexpr auto ReportInterval = std::chrono::seconds(10);
+
+    struct Counts {
+        std::uint64_t rounds = 0;
+        std::uint64_t finished = 0;
+        std::uint64_t without = 0;
+        std::uint64_t freed = 0;
+        std::uint64_t most = 0;
+    };
+
+    static std::uint64_t Missing(const GpuWorkingSet& set) noexcept;
+    bool Due(Clock::time_point now) const noexcept { return now >= next; }
+    void Keep(Clock::time_point now, const WorkingSetSteps& steps);
+    void ReportLost(const std::optional<GpuWorkingSet>& set) const;
+    const Counts& Totals() const noexcept { return totals; }
+
+private:
+    void report(Clock::time_point now, const GpuWorkingSet& set);
+
+    Clock::time_point next{};
+    Clock::duration pause = ShortestPause;
+    std::optional<Clock::time_point> reported;
+    Counts totals;
+    Counts told;
+    bool working = false;
+};
+
+}
+
+#endif

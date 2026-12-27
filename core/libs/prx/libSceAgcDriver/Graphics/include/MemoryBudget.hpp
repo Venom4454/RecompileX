@@ -15,6 +15,11 @@ struct DeviceLocalBudgetCap {
     bool invalid = false;
 };
 
+struct GpuWorkingSet {
+    std::uint64_t used = 0;
+    std::uint64_t limit = 0;
+};
+
 DeviceLocalBudgetCap ParseDeviceLocalBudgetCap(const char* text);
 std::uint64_t DeviceLocalBudgetCapBytes();
 void CapDeviceLocalBudget(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::uint64_t cap);
@@ -24,6 +29,7 @@ void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left);
 void LimitBudgetToProcess(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::optional<std::uint64_t> left);
 VkPhysicalDeviceMemoryProperties CappedDeviceLocalHeaps(const VkPhysicalDeviceMemoryProperties& memory, std::uint64_t cap = DeviceLocalBudgetCapBytes());
 VkPhysicalDeviceMemoryBudgetPropertiesEXT ReadMemoryBudget(PFN_vkGetPhysicalDeviceMemoryProperties2 query, VkPhysicalDevice physical, const VkPhysicalDeviceMemoryProperties& memory, std::uint64_t cap = DeviceLocalBudgetCapBytes());
+std::optional<GpuWorkingSet> ReadGpuWorkingSet(PFN_vkGetPhysicalDeviceMemoryProperties2 query, VkPhysicalDevice physical, const VkPhysicalDeviceMemoryProperties& memory);
 
 }
 

@@ -242,6 +242,7 @@ struct Context {
     std::size_t drawInputsInPlaceBelow = 0;
     bool discreteGpu = false;
     bool integratedGpu = false;
+    bool dedicatedDepthImages = false;
     bool hostPointerImport = true;
     bool dmaBufImport = false;
     bool readTrapsOverHostPointerImports = false;

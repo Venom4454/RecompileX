@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTrace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -191,7 +192,7 @@ bool BufferPool::heapOverBudget(std::uint32_t memoryType) {
 
 VkDeviceMemory BufferPool::TakeImageMemory(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType, bool newImage) {
     const auto type = allocation.memoryTypeIndex;
-    if (imagePooled(allocation.allocationSize, type)) {
+    if (allocation.pNext == nullptr && imagePooled(allocation.allocationSize, type)) {
         std::lock_guard lock(mutex);
         ++clock;
         const auto found = deviceTier.free.find({static_cast<std::size_t>(allocation.allocationSize), 0, memoryProperties.memoryTypes[type].propertyFlags, type});
@@ -211,7 +212,7 @@ VkDeviceMemory BufferPool::TakeImageMemory(const VkMemoryAllocateInfo& allocatio
             return memory;
         }
         ++imageMisses;
-    } else if (hostImagePooled(allocation.allocationSize, type)) {
+    } else if (allocation.pNext == nullptr && hostImagePooled(allocation.allocationSize, type)) {
         std::lock_guard lock(mutex);
         const auto found = hostImageTier.free.find({static_cast<std::size_t>(allocation.allocationSize), 0, memoryProperties.memoryTypes[type].propertyFlags, type});
         if (found != hostImageTier.free.end() && !found->second.empty()) {
@@ -929,7 +930,7 @@ ImageAllocation BufferPool::AllocateImage(const Context& context, VkImage image,
     Require(needed.size != 0 && std::has_single_bit(needed.alignment), "invalid image memory requirements");
     auto pool = GetBufferPool(context);
     Require(pool.get() == this, "an image allocation must use its context's buffer pool");
-    const bool separate = dedicated.requiresDedicatedAllocation != VK_FALSE || dedicated.prefersDedicatedAllocation != VK_FALSE;
+    const bool separate = dedicated.requiresDedicatedAllocation != VK_FALSE || dedicated.prefersDedicatedAllocation != VK_FALSE || (context.dedicatedDepthImages && HasDepthOrStencil(imageInfo.format));
     static const bool disabled = [] {
         const char* requested = std::getenv("APS5_IMAGE_SLABS");
         return requested == nullptr || *requested == '\0' || std::strcmp(requested, "0") == 0 || std::getenv("APS5_NO_IMAGE_SLABS") != nullptr;
