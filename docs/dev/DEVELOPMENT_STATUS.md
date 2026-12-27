@@ -191,6 +191,25 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA reaches a level, with a title screen almost five times as fast, then stops (December 27, 2026, from the
+10:59 log).** The run used `704a565aeb4`.
+
+- *Finding.* The title screen shows 12 to 13 frames a second (2.7 before) and the screens after it 5 to 8. A recorded
+  draw or dispatch takes 145 us on the title screen (665 us before). All threads together use 1.0 to 1.6 cores, no
+  image refresh waited for the GPU, and the phone reported no heat.
+- *Finding.* The GPU is the limit now: 60 ms of a 71 ms frame on the title screen. One program takes 20 ms of it,
+  an upscaler with 2,356 words that writes 3840x2160 pixels. It becomes 110,219 SPIR-V words here. Exact NaN bits in
+  its half-precision math are 39 % of that, and every constant it reads through a pointer is checked for a fault first.
+- *Finding.* At 255 s the level's data streams in and its first frames are drawn. Then the driver stopped with "guest
+  writes over native multisample depth". A dispatch marks the memory it wrote once when it is recorded, and again when
+  the GPU is done with it. A depth target that took over that memory in between saw the second mark as a new write.
+  Before the last change the import waited for the GPU, so the second mark always came first.
+- *Change.* The second mark of a write that was recorded before the import no longer counts as a new one. That also
+  holds for stores through addresses. The test for samples in the GPU's order repeats the late mark; without the
+  change it fails.
+- *Change.* If title memory under a multisampled depth target does change, the message names the target, the changed
+  pages and who wrote them.
+
 **PRAGMATA's frame rate: the processor, not the GPU (December 26, 2026, from the 23:11 log).** The title screen
 still ran at 2 to 4 frames a second.
 

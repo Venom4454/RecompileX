@@ -8905,7 +8905,10 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> ShaderResources::readsLeftI
 }
 
 void ShaderResources::MarkGpuWrites(Recorder& recorder, const DrawBindings* drawBindings, const CompiledShader* compute) {
-    if (bda != nullptr && recorder.Device() == context.device) bda->NoteUse(recorder.OpenSerial());
+    if (bda != nullptr && recorder.Device() == context.device) {
+        bda->NoteUse(recorder.OpenSerial());
+        bda->NoteRecorded(GuestMemory::TrackerGeneration());
+    }
     // The ranges this use reads in place through their host imports (read-only and written elements
     // alike, and an address-based build's whole leased heaps), before the writes: a CPU store into
     // one of them (the copy HLE) must not land before the recorded work read it.

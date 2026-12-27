@@ -39,6 +39,7 @@ public:
     static std::uint32_t StorePageSlots();
     void CheckUse(const BdaResources* record) const;
     void NoteUse(std::uint64_t serial);
+    void NoteRecorded(std::uint64_t generation) { recordedGeneration = generation; }
     bool TakeFaultSlot(const Context& context);
     bool HoldsFaultSlot() const { return faultChunk != nullptr; }
     static void NoteFinished(VkDevice device, std::uint64_t serial);
@@ -101,6 +102,7 @@ private:
     bool reportOnly = false;
     const TextureService* textureService = nullptr;
     std::uint64_t lastUse = 0;
+    std::uint64_t recordedGeneration = 0;
     bool privateSlot = false;
     mutable std::unique_ptr<Buffer> pages;
     VkDevice poolDevice = VK_NULL_HANDLE;

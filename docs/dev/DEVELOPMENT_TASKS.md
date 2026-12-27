@@ -120,17 +120,19 @@ reset or discard unique commits or edits to recover repository access.
   of work that has not started. If the GPU still stops, read `fault record` and the `region` of the
   shared list (0x810 bytes: 512 items, then the counts of waiting items, busy groups, reads and writes).
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
-- **P0, first priority — PRAGMATA: frame rate.** Compare with 2.7 frames a second on the title screen
-  (`af4117229d9`). In the log look at:
-  - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
-  - `[refresh-waits]`: the images that still wait for the GPU, with the cause. `[depth-memory]`: stores that were
-    waited for should not grow each frame.
-  - `[draw] pipelined`: the time per recorded draw (665 us before) and the share of waiting in it (27 %).
-  - The clock after the first minute (1.5 GHz before), and `vkQueueSubmit mean`.
+- **P0, first priority — PRAGMATA: frame rate.** `704a565aeb4` shows 12 to 13 frames a second on the title screen,
+  5 to 8 on the screens after it and 3 while the first level streams in. The GPU is the limit now (60 of 71 ms).
+  In this order:
+  - Smaller half-precision math on the phone: its own NaN bits, native minimum, maximum and reciprocal. The upscaler
+    (20 ms a frame) loses 39 % of its words from the NaN bits alone. Discards stored shaders, so ask first.
+  - No fault checks on constants in a program whose constants were all readable when it was prepared. They hold a
+    load, a branch and an atomic for each constant. Also discards stored shaders; do both at once.
+  - The copies between images that share memory: 134 MiB in and 138 MiB out a frame, 9 ms (`[storage-pairs]`).
+  - `[draw] pipelined`: 673 us per recorded draw or dispatch in the level against 145 us on the title screen,
+    with about 100 ms a frame in drains of the queue.
 
-  Next are `ReadDrawCount` on queue 0 (27 ms a frame), the number of submits (1,273 in ten seconds), the time to build
-  the bindings of a draw, and the title's sound thread (30 % of a core). Turning off ray tracing helps only once
-  the GPU is the limit. The title's own frame rate mode is reported to do that for reflections.
+  Ray tracing: five programs of the kind that builds its trees took 81 of 841 ms in the level's sample. The title's
+  frame rate mode should come first; turning it off for the title needs the user's approval.
 
   If something looks wrong or stops, repeat the run with "Draw on more cores" off. Next are the mesh draws
   whose arguments the CPU reads after waiting for the GPU (about 20 ms a frame), the lookups of draw targets (0.4 of

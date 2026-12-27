@@ -34,6 +34,7 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> FlushDepthPlanes(std::uint6
 bool DepthPlanesStale();
 std::uint64_t NextRecordOrder();
 std::uint64_t KeepNewerDepthUnits(std::uint64_t address, std::size_t bytes, std::uint64_t recorded, const std::function<std::uint64_t()>& stamp);
+std::uint64_t KeepImportedSamples(std::uint64_t address, std::size_t bytes, std::uint64_t recorded, const std::function<std::uint64_t()>& stamp);
 bool DepthSurfacePendingResultsOverlap(std::uint64_t address, std::size_t bytes);
 struct DepthPlaneStoreStatistics {
     std::uint64_t stores = 0;

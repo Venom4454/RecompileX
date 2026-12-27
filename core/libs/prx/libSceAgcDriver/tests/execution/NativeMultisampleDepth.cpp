@@ -1757,7 +1757,7 @@ void CheckWrittenPublication(std::uint32_t samples, VkExtent2D extent, bool dept
     std::printf("Native depth publication samples=%u extent=%ux%u depthOnly=%u xor=0x%x: samples, HTILE and padding checked\n", samples, extent.width, extent.height, depthOnly, pipeBankXor);
 }
 
-void CheckSamplesInGpuOrder(AgcDriver::VulkanDevice& device, std::uint32_t samples, VkExtent2D extent, std::uint32_t pipeBankXor) {
+void CheckSamplesInGpuOrder(AgcDriver::VulkanDevice& device, std::uint32_t samples, VkExtent2D extent, std::uint32_t pipeBankXor, bool completes) {
     constexpr std::uint32_t Frames = 6u;
     const auto context = device.graphicsContext();
     const auto depthBytes = static_cast<std::size_t>(MultisampledDepthBytes_nid_no_patch(extent, 4u, samples));
@@ -1811,18 +1811,24 @@ void CheckSamplesInGpuOrder(AgcDriver::VulkanDevice& device, std::uint32_t sampl
             const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
             RequireNoResidentDepthRead_nid_no_patch(depth.address, depthBytes, std::nullopt, true, DepthReadCause::Write);
         }
+        std::uint64_t recorded = 0u;
+        if (completes) static_cast<void>(AgcDriver::GuestMemory::MarkPossiblyWritten(depth.address, depthBytes, recorded));
         Require(device.FillBuffer(depth.address, depthBytes, filled) && device.FillBuffer(depth.htileAddress, 65536u, cleared), "the fills before a native depth draw were not recorded on the GPU");
         ShaderRecompiler::RecompileResult producer;
         producer.spirv = DepthFeedbackFragmentShader(ShaderRecompiler::RuntimeAbi::FirstImageBinding, false, drawnOf(frame));
         producer.variantId = 100u + frame;
         const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0u}, {ShaderRecompiler::ShaderStage::Fragment, &producer, PixelPushOffset(0u, device.Target())}}};
         device.Draw(state, draw, shaders);
+        if (completes) {
+            const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+            StorageTexture::StampKeepingNewerResults(depth.address, depthBytes, recorded, [&] { return AgcDriver::GuestMemory::MarkPossiblyWritten(depth.address, depthBytes); });
+        }
         copy(planes.Address() + frame * depthBytes, depth.address, depthBytes);
         copy(words.Address() + frame * 65536u, depth.htileAddress, metadataBytes);
     }
     const auto after = DepthSampleOrderCounts();
     device.WaitIdle();
-    Require(after.imports - before.imports == Frames && after.stores - before.stores == Frames && after.waitedStores == before.waitedStores, "native depth samples waited for the GPU on their way in or out");
+    Require(after.imports - before.imports == Frames && after.stores - before.stores == Frames && after.waitedStores == before.waitedStores, "native depth samples waited for the GPU on their way in or out: " + std::to_string(after.imports - before.imports) + " imports and " + std::to_string(after.stores - before.stores) + " stores in order, " + std::to_string(after.waitedStores - before.waitedStores) + " stores waited for");
     const MultisampleTextureLayout layout(TextureTileMode::kZ64KBX, 4u, samples, extent.width, extent.height, 1u, pipeBankXor);
     Require(layout.Bytes() == depthBytes, "the native depth layout differs from its range");
     std::vector<bool> covered(depthBytes / 4u);
@@ -1845,7 +1851,7 @@ void CheckSamplesInGpuOrder(AgcDriver::VulkanDevice& device, std::uint32_t sampl
     };
     for (std::uint32_t frame = 0u; frame < Frames; ++frame) check(frame, planes.Data() + frame * depthBytes, words.Data() + frame * 65536u);
     check(Frames - 1u, memory.Data(), metadata.Data());
-    std::printf("Native depth samples in the GPU's order samples=%u extent=%ux%u xor=0x%x: %u frames without a wait\n", samples, extent.width, extent.height, pipeBankXor, Frames);
+    std::printf("Native depth samples in the GPU's order samples=%u extent=%ux%u xor=0x%x%s: %u frames without a wait\n", samples, extent.width, extent.height, pipeBankXor, completes ? " with an earlier write marked again" : "", Frames);
 }
 
 std::array<std::uint32_t, 8> SingleSampleWords(std::uint64_t address, std::uint32_t pipeBankXor, std::uint32_t format, VkExtent2D extent) {
@@ -6897,9 +6903,11 @@ int main(int argc, char** argv) {
             Require(DepthSupported(driver->graphicsContext(), VK_FORMAT_D32_SFLOAT, 4u), "native depth samples in the GPU's order require sampled D32 with four samples");
             for (const auto samples : {2u, 4u, 8u}) {
                 if (!DepthSupported(driver->graphicsContext(), VK_FORMAT_D32_SFLOAT, samples)) continue;
-                CheckSamplesInGpuOrder(*driver, samples, {5u, 3u}, 0u);
-                CheckSamplesInGpuOrder(*driver, samples, {128u, 64u}, 0u);
-                CheckSamplesInGpuOrder(*driver, samples, {70u, 67u}, 0x8c00u);
+                for (const bool completes : {false, true}) {
+                    CheckSamplesInGpuOrder(*driver, samples, {5u, 3u}, 0u, completes);
+                    CheckSamplesInGpuOrder(*driver, samples, {128u, 64u}, 0u, completes);
+                    CheckSamplesInGpuOrder(*driver, samples, {70u, 67u}, 0x8c00u, completes);
+                }
             }
             return 0;
         }

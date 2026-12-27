@@ -1427,7 +1427,30 @@ public:
             clearPlaneGeneration = {};
             pendingClear = 0u;
         }
-        Require(GuestMemory::UnchangedSinceAll(sampling.initial), "guest writes over native multisample depth are not implemented");
+        if (!GuestMemory::UnchangedSinceAll(sampling.initial)) RefuseGuestWrites();
+    }
+
+    [[noreturn]] void RefuseGuestWrites() const {
+        std::string text = "guest writes over native multisample depth are not implemented (";
+        char part[256];
+        std::snprintf(part, sizeof(part), "target 0x%llx %ux%u, %u samples, format %d, %s, %s", static_cast<unsigned long long>(target.address), target.extent.width, target.extent.height, target.samples, static_cast<int>(target.format), sampling.ordered ? "imported in the GPU's order" : "imported after a wait", hostWritten->load(std::memory_order_acquire) ? "drawn to" : "not drawn to");
+        text += part;
+        for (std::size_t index = 0u; index < sampling.initial.size(); ++index) {
+            const auto& range = sampling.initial[index];
+            if (GuestMemory::UnchangedSince(range.address, range.bytes, range.generation)) continue;
+            constexpr std::size_t Page = 16384u;
+            std::size_t changed = 0u, first = range.bytes, last = 0u;
+            for (std::size_t offset = 0u; offset < range.bytes; offset += Page) {
+                if (GuestMemory::UnchangedSince(range.address + offset, std::min(Page, range.bytes - offset), range.generation)) continue;
+                ++changed;
+                first = std::min(first, offset);
+                last = offset;
+            }
+            const auto* recorder = RecorderFor(context);
+            std::snprintf(part, sizeof(part), "; range %zu 0x%llx+0x%zx since %llu: %zu pages from +0x%zx to +0x%zx changed, by the %s, newest mark %llu, %s", index, static_cast<unsigned long long>(range.address), range.bytes, static_cast<unsigned long long>(range.generation), changed, first, last, GuestMemory::UnchangedSinceCollected(range.address, range.bytes, range.generation) ? "driver" : "processor", static_cast<unsigned long long>(GuestMemory::NewestStamp(range.address, range.bytes)), recorder != nullptr && recorder->PendingWriteOverlaps(range.address, range.bytes) ? "a GPU write is in flight" : "no GPU write is in flight");
+            text += part;
+        }
+        throw std::runtime_error("AGC graphics: " + text + ")");
     }
 
     void CheckResource(const GuestTextureResource& resource) const {
@@ -5484,6 +5507,54 @@ std::uint64_t KeepNewerDepthUnits(std::uint64_t address, std::size_t bytes, std:
         auto& surface = *entry.surface;
         if (entry.unit >= surface.staleUnits.size() || entry.unit >= surface.unitGeneration.size() || !surface.staleUnits[entry.unit] || surface.unitGeneration[entry.unit] != entry.since) continue;
         if (GuestMemory::UnchangedSinceCollected(entry.from, entry.bytes, entry.since)) surface.unitGeneration[entry.unit] = std::max(entry.since, generation);
+    }
+    return generation;
+}
+
+std::uint64_t KeepImportedSamples(std::uint64_t address, std::size_t bytes, std::uint64_t recorded, const std::function<std::uint64_t()>& stamp) {
+    if (recorded == 0u || bytes == 0u) return stamp();
+    constexpr std::uint64_t Block = 65536u;
+    const auto begin = address / Block * Block;
+    const auto end = bytes > std::numeric_limits<std::uint64_t>::max() - address - Block ? std::numeric_limits<std::uint64_t>::max() : (address + bytes + Block - 1u) / Block * Block;
+    const auto holds = [&](const DepthSurface& surface, const GuestMemory::UnchangedQuery& range) {
+        return surface.samplingActive && surface.active->load(std::memory_order_acquire) && range.address < end && begin < range.address + range.bytes;
+    };
+    {
+        std::lock_guard lock(surfacesMutex());
+        if (std::none_of(surfaces().begin(), surfaces().end(), [&](const auto& surface) { return std::ranges::any_of(surface->sampling.initial, [&](const auto& range) { return holds(*surface, range); }); })) return stamp();
+    }
+    struct Kept {
+        std::shared_ptr<std::atomic<bool>> active;
+        DepthSurface* surface;
+        std::size_t index;
+        std::uint64_t since;
+        bool cleared;
+    };
+    std::vector<Kept> kept;
+    std::lock_guard gpu(GuestMemory::GpuMutex());
+    {
+        std::lock_guard lock(surfacesMutex());
+        for (const auto& surface : surfaces()) {
+            for (std::size_t index = 0u; index < surface->sampling.initial.size(); ++index) {
+                const auto& range = surface->sampling.initial[index];
+                if (!holds(*surface, range)) continue;
+                const auto cleared = surface->clearPlaneGeneration[index];
+                for (const auto& [since, clear] : std::array{std::pair{range.generation, false}, std::pair{cleared, true}}) {
+                    if (since != 0u && since >= recorded && GuestMemory::UnchangedSince(range.address, range.bytes, since)) kept.push_back({surface->active, surface.get(), index, since, clear});
+                }
+            }
+        }
+    }
+    const auto generation = stamp();
+    if (generation == 0u || kept.empty()) return generation;
+    std::lock_guard lock(surfacesMutex());
+    for (const auto& entry : kept) {
+        if (std::none_of(surfaces().begin(), surfaces().end(), [&](const auto& surface) { return surface.get() == entry.surface && surface->active == entry.active; })) continue;
+        auto& surface = *entry.surface;
+        if (!surface.active->load(std::memory_order_acquire) || entry.index >= surface.sampling.initial.size()) continue;
+        auto& range = surface.sampling.initial[entry.index];
+        auto& held = entry.cleared ? surface.clearPlaneGeneration[entry.index] : range.generation;
+        if (held == entry.since && GuestMemory::UnchangedSinceCollected(range.address, range.bytes, entry.since)) held = std::max(entry.since, generation);
     }
     return generation;
 }

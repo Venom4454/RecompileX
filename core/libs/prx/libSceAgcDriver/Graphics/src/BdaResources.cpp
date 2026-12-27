@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureService.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnusedMemory.hpp"
@@ -805,7 +806,7 @@ void BdaResources::markWrittenPages(const BdaResources& record) const {
                 Require(false, message.str());
             }
         }
-        GuestMemory::MarkPossiblyWritten(begin, bytes);
+        static_cast<void>(KeepImportedSamples(begin, bytes, recordedGeneration == 0u ? 0u : recordedGeneration + 1u, [&] { return GuestMemory::MarkPossiblyWritten(begin, bytes); }));
         writtenPages.emplace_back(begin, end);
     }), "invalid BDA written-page record");
     for (std::uint32_t claim = 0; claim < count; ++claim) {

@@ -7278,7 +7278,7 @@ std::uint64_t StorageTexture::StampKeepingNewerResults(std::uint64_t address, st
             else kept.push_back({texture, unit, blockFrom, blockTo, generations[k], false, true});
         }
     }
-    const auto generation = stamp();
+    const auto generation = KeepImportedSamples(address, bytes, recorded, stamp);
     if (generation == 0 || kept.empty()) return generation;
     std::vector<Kept> confirmed;
     for (const auto& entry : kept) {
