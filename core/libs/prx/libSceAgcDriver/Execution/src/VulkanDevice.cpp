@@ -88,6 +88,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/LaneConditions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/LoopLimit.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SharedAtomicOrder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
@@ -7459,7 +7460,7 @@ VkShaderModule VulkanDevice::createComputeModule(const ShaderRecompiler::Recompi
     const auto limited = Graphics::LimitLoops(orderedWords, Graphics::LoopLimit(), shader.spirv.ContentHash().low);
     if (limited && profile) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] %zu loops of program 0x%llx, %zu SPIR-V words, that follow memory end after %u rounds, and %zu that share memory with other groups together after %u times as many\n", limited->loops - limited->sharedLoops, static_cast<unsigned long long>(programAddress), words.size(), Graphics::LoopLimit(), limited->sharedLoops, Graphics::SharedLoopRounds(orderedWords.size()));
     const auto moduleWords = limited ? std::span<const std::uint32_t>(limited->words) : orderedWords;
-    return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule");
+    return Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size_bytes(), "vkCreateShaderModule", Graphics::ShaderModuleGeneration(moduleWords));
 }
 
 // The module, pipeline layout and pipeline of a compute result over `setLayout` (the set layout

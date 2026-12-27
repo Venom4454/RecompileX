@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/LaneConditions.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostStall.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
@@ -1110,7 +1111,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const auto source = !unpacked.empty() ? std::span<const std::uint32_t>(unpacked) : fitted ? std::span<const std::uint32_t>(fragment ? fitted->fragment : fitted->mesh) : shader.spirv.Words();
             const auto patched = forwardsLayer && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? ShaderRecompiler::RelocateVertexLayerOutput(source) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i], source) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(source) : std::vector<std::uint32_t>{};
             const auto words = patched.empty() ? source : std::span<const std::uint32_t>(patched);
-            _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
+            _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics", ShaderModuleGeneration(words));
             const auto stage = VulkanStage(shaders[i].stage);
             stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
             stages[i].stage = stage;

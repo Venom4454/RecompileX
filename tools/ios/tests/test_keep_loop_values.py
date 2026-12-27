@@ -52,7 +52,7 @@ class KeepLoopValuesTests(unittest.TestCase):
 
     def test_the_library_build_uses_it_and_rebuilds_when_it_changes(self):
         script = (ROOT / "tools/ios/build-moltenvk.sh").read_text(encoding="utf-8")
-        self.assertIn('cat "$0" "$mesh_outputs" "$loop_values"', script)
+        self.assertIn('cat "$0" "$mesh_outputs" "$loop_values" ', script)
         place = script.index('python3 "$loop_values" "$work/SPIRV-Cross"')
         self.assertLess(place, script.index("./fetchDependencies"))
         self.assertGreater(place, script.index('python3 "$mesh_outputs" "$work/SPIRV-Cross"'))

@@ -191,8 +191,34 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
-**PRAGMATA's frame rate: three causes on the title screen (December 27, 2026, from the 13:15 log).** Changed in source,
-not measured on the phone yet.
+**PRAGMATA stops because GPU passes ran out of order (December 27, 2026, from the 15:03 log).** The run used
+`5b07b554681`. It ended after about 300 s in the second loading screen, when iOS stopped a batch that had run for 51 s.
+
+- *Finding.* Memory was not the cause: the GPU held 7,155 of 8,192 MiB, and no room had to be made.
+- *Finding.* The sorted list of the large ray tracing tree is damaged. The log still holds the second half of its 201,642
+  rows. There about 2,990 rows are in a wrong place, 3,900 are there twice, and 175 have a key but no triangle number.
+  This is what remains when a pass reads before all writes of the pass before it are visible.
+- *Finding.* The program that never ended (`0x70427bcc00`) does not read the tree. Its groups wait for each other through a
+  table that the dispatch before it clears. So the order between two passes was missing there as well.
+- *Cause, most likely.* `5b07b554681` stopped MoltenVK from listing every addressable buffer for each pass. That list also
+  tells Metal which passes use the same memory. The runs of December 26, 23:11 and December 27, 13:15 had it and show no
+  such damage. With the list, trees were damaged on December 26 at 16:20, when dispatches still shared barriers. The
+  fences that MoltenVK sets for Vulkan's barriers were not enough alone. Why is not known: in the source each dispatch
+  waits for the one before.
+- *Change.* MoltenVK lists the buffers again. The higher priority of `draw-commit` and of MoltenVK's thread stays.
+- *Finding.* The compute program of 169,743 words was refused again, although its conversion is fixed. MoltenVK treats a
+  failed conversion as a good one, keeps the empty result and saves it in the pipeline cache.
+- *Change.* `tools/ios/forget_failed_conversions.py` changes that: a failed conversion is not kept, and an empty stored
+  one is ignored.
+- *Change.* Programs that choose between results of other lanes, or between derivatives, get a new place in MoltenVK's
+  cache on Apple devices (`LaneConditions.cpp`). So they are converted again once with the corrected SPIRV-Cross, also in
+  other titles. Nothing is deleted. Of 308 different modules of the stored programs the rule takes 145. All 73 that the
+  old conversion wrote with a lane operation behind a condition are among them.
+- *Checked.* Linux: the driver tests as before, a test for the rule, the tests of the tools. The changed MoltenVK has not
+  been built yet, and nothing of this ran on a phone.
+
+**PRAGMATA's frame rate: three causes on the title screen (December 27, 2026, from the 13:15 log).** The 15:03 run did not
+reach the title screen, so there is no new number for it. The loading screens ran as fast as before.
 
 - *Finding.* A frame takes about 385 ms. The main graphics queue waits 90 ms of it for the GPU, for the arguments of two
   indirect draws. It waits another 170 ms for the thread that records the draws.
@@ -203,8 +229,8 @@ not measured on the phone yet.
   About 45 submits a frame then hand such lists to the system. The threads without a name, mostly this one, took 6 to
   7 of ten seconds, more than half of it in the system. It delays the GPU's start and keeps such passes from overlapping.
 - *Change.* `draw-commit` gets the same priority as the queue workers, and so does MoltenVK's thread.
-- *Change.* The player's MoltenVK no longer lists the buffers when a residency set exists. Vulkan's barriers still order
-  the passes, as they do for all other buffers.
+- *Change, withdrawn.* The player's MoltenVK no longer listed the buffers when a residency set exists. The entry above
+  shows why it does again.
 - *Finding.* The same GPU work took about three times as long as on December 26 (storage uploads of 174 MiB: 3.6 ms
   instead of 1.1), and the fast cores ran at about 1.5 GHz. The phone lowers both clocks, so less work per frame counts
   more than spreading it.

@@ -122,22 +122,24 @@ reset or discard unique commits or edits to recover repository access.
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
   fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
-- **P0 — PRAGMATA: leave the options and start a new game.** The compute program that MoltenVK refused is built again
-  before the next start. If a program is still refused, the log has its code after the first refusal: convert it on
-  Linux with the changed SPIRV-Cross.
-- **P0 — PRAGMATA: convert the stored programs with lane exchanges again.** Ask first: the first start afterwards takes some
-  minutes longer. Change the generator word of modules with group or derivative operations before
-  `vkCreateShaderModule`; then only those get a new place in MoltenVK's cache, and nothing is deleted. Compare the Moon,
-  the keys of the ray tracing trees and the picture before and after.
+- **P0 — PRAGMATA: leave the options and start a new game.** The compute program that MoltenVK refused is converted again
+  before the next start. If a program is still refused, the log now has the converter's reason on every start, and the
+  program's code after the first refusal: convert it on Linux with the changed SPIRV-Cross.
+- **P0 — PRAGMATA: the first start after the new conversion.** Programs that choose between lane results are converted
+  again once. Compare the Moon, the keys of the ray tracing trees and the picture before and after. The old conversions
+  stay in the pipeline cache unused, about a quarter of its 45 MB of text in memory; drop them once memory needs it.
+- **PRAGMATA: a cheaper order between passes.** MoltenVK lists every addressable buffer for each pass, about 20 us per submit
+  and part of the 4 of ten seconds its thread takes. Without the list, passes ran out of order. One buffer that every
+  pass declares as read and written may be enough. First show it on the Mac, with a chain of dispatches that reach
+  memory only through addresses: a clear, a scan whose groups wait for each other, and a sort in eight passes. Compare
+  the list, the one buffer and the fences alone.
 - **P0, first priority — PRAGMATA: frame rate.** The title screen still runs at 2.3 to 2.9 frames a second
   (`5899c1984cc`, 2.7 with `af4117229d9`). In the log look at:
   - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
   - `[draw] pipelined`: the time per recorded draw (665 us before) and the drains of the queue.
   - `[present]`: the GPU's share of a frame (118 to 160 of 380 ms now, 20 to 50 before).
   - `[refresh-waits]`: images that still wait for the GPU. There is no such line when none did.
-  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them. It should fall well below 6 to 7 of ten
-    seconds. If something flickers or shows old data, take the line with `encodeGPUAddressableBuffers` out of
-    `tools/ios/build-moltenvk.sh` and compare.
+  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them (6 to 7 of ten seconds in the 13:15 log).
 
   Compile the driver for the A12 and newer (`-march=armv8.3-a`, for faster atomic operations) together with the next
   change that discards the stored shaders: the instruction set is part of their key.

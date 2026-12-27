@@ -11,6 +11,7 @@ work=$(mkdir -p "$2" && cd "$2" && pwd)
 revision=b93bdef3e3a218a2a670c9a25f65682967ebdc85
 mesh_outputs=$(cd "$(dirname "$0")" && pwd)/localize_mesh_outputs.py
 loop_values=$(cd "$(dirname "$0")" && pwd)/keep_loop_values.py
+failed_conversions=$(cd "$(dirname "$0")" && pwd)/forget_failed_conversions.py
 cross_revision=6c09849fe88c48eaed08413aa022aaa136a3a057
 cross_fixes_from=aa217aeb6c9f0ace7a0ab233b28807edf45eb165
 cross_fixes_to=3220300a3da593cf46e45cecdee526b6d974e1d1
@@ -27,7 +28,7 @@ library="$out/libMoltenVK.dylib"
 marker="$out/moltenvk.key"
 log="$work/build.log"
 
-key=$( { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; cat "$0" "$mesh_outputs" "$loop_values"; } | shasum -a 256 | awk '{ print $1 }')
+key=$( { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; cat "$0" "$mesh_outputs" "$loop_values" "$failed_conversions"; } | shasum -a 256 | awk '{ print $1 }')
 if [ -f "$library" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$key" ]; then
     echo "MoltenVK is up to date: $library" >&2
     printf '%s\n' "$library"
@@ -64,6 +65,7 @@ done
 python3 "$mesh_outputs" "$work/SPIRV-Cross"
 python3 "$loop_values" "$work/SPIRV-Cross"
 checkout "$work/MoltenVK" https://github.com/KhronosGroup/MoltenVK.git "$revision"
+python3 "$failed_conversions" "$work/MoltenVK"
 python3 - "$work/MoltenVK/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm" <<'PYTHON'
 import pathlib
 import sys
@@ -73,11 +75,7 @@ text = path.read_text(encoding="utf-8")
 split = "(lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]) - meshPrims * sizeof(uint32_t[4])) / 2;"
 if text.count(split) != 1:
     sys.exit(f"{path} no longer splits the mesh memory as expected")
-text = text.replace(split, "lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]);")
-listed = "void MVKDevice::encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVKResourceUsageStages stage) {\n"
-if text.count(listed) != 1:
-    sys.exit(f"{path} no longer lists the addressable buffers as expected")
-path.write_text(text.replace(listed, listed + "\tif (hasResidencySet()) { return; }\n"), encoding="utf-8")
+path.write_text(text.replace(split, "lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]);"), encoding="utf-8")
 PYTHON
 [ "$(cat "$work/MoltenVK/ExternalRevisions/SPIRV-Cross_repo_revision")" = "$cross_revision" ] || { echo "MoltenVK $revision names another SPIRV-Cross revision" >&2; exit 1; }
 
