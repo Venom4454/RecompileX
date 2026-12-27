@@ -157,6 +157,180 @@ void checkFile(id<MTLDevice> device) {
     }
 }
 
+struct PageStates {
+    std::size_t present = 0;
+    std::size_t changed = 0;
+};
+
+PageStates pageStates(const std::uint8_t* memory, std::size_t begin, std::size_t end) {
+    PageStates states;
+    const auto page = static_cast<std::size_t>(getpagesize());
+    for (std::size_t at = begin; at < end; at += page) {
+        integer_t disposition = 0;
+        integer_t references = 0;
+        if (mach_vm_page_query(mach_task_self(), reinterpret_cast<mach_vm_address_t>(memory + at), &disposition, &references) != KERN_SUCCESS) continue;
+        if ((disposition & VM_PAGE_QUERY_PAGE_PRESENT) != 0) ++states.present;
+        if ((disposition & VM_PAGE_QUERY_PAGE_DIRTY) != 0) ++states.changed;
+    }
+    return states;
+}
+
+void printStates(const char* moment, const std::uint8_t* memory, std::size_t begin, std::size_t end) {
+    const auto states = pageStates(memory, begin, end);
+    std::printf("  %-44s %zu of %zu pages in memory, %zu counted as changed\n", moment, states.present, (end - begin) / static_cast<std::size_t>(getpagesize()), states.changed);
+}
+
+bool fillWith(id<MTLCommandQueue> queue, id<MTLBuffer> buffer, std::size_t begin, std::size_t bytes, std::uint8_t value) {
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> encoder = [commands blitCommandEncoder];
+    [encoder fillBuffer:buffer range:NSMakeRange(begin, bytes) value:value];
+    [encoder endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    return commands.status == MTLCommandBufferStatusCompleted;
+}
+
+std::size_t pagesWithout(const std::uint8_t* memory, std::size_t begin, std::size_t end, std::uint8_t value) {
+    const auto page = static_cast<std::size_t>(getpagesize());
+    std::size_t wrong = 0;
+    for (std::size_t at = begin; at < end; at += page) wrong += holds(memory, at, at + page, value) ? 0 : 1;
+    return wrong;
+}
+
+void dropPages(std::uint8_t* memory, std::size_t begin, std::size_t bytes) {
+    if (msync(memory + begin, bytes, MS_SYNC | MS_INVALIDATE) != 0) std::printf("  dropping the pages failed: %s\n", std::strerror(errno));
+}
+
+void checkKeptWrites(id<MTLDevice> device) {
+    std::printf("7. GPU writes when the system drops pages of the file\n");
+    const int file = temporaryFile();
+    if (file < 0 || ftruncate(file, static_cast<off_t>(Bytes)) != 0) {
+        std::printf("  the file failed: %s\n", std::strerror(errno));
+        return;
+    }
+    auto* memory = static_cast<std::uint8_t*>(mmap(nullptr, Bytes, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0));
+    if (memory == MAP_FAILED) {
+        std::printf("  mapping failed: %s\n", std::strerror(errno));
+        return;
+    }
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    std::size_t fresh = 0;
+    std::size_t cleaned = 0;
+    std::size_t punched = 0;
+    std::size_t idle = 0;
+    bool ran = true;
+    @autoreleasepool {
+        id<MTLBuffer> buffer = [device newBufferWithBytesNoCopy:memory length:Bytes options:MTLResourceStorageModeShared deallocator:nil];
+        ran = buffer != nil && fillWith(queue, buffer, 0, Quarter, 0x21);
+        printStates("written by the GPU for the first time", memory, 0, Quarter);
+        fsync(file);
+        printStates("after the file was synced", memory, 0, Quarter);
+        ran = fillWith(queue, buffer, 0, Quarter, 0x22) && ran;
+        printStates("written by the GPU again", memory, 0, Quarter);
+        ran = fillWith(queue, buffer, Quarter, Quarter, 0x31) && ran;
+        fpunchhole_t hole{};
+        hole.fp_offset = static_cast<off_t>(3 * Quarter);
+        hole.fp_length = static_cast<off_t>(Quarter / 2);
+        if (fcntl(file, F_PUNCHHOLE, &hole) != 0) std::printf("  the hole failed: %s\n", std::strerror(errno));
+        printStates("after a hole elsewhere in the file", memory, Quarter, 2 * Quarter);
+        ran = fillWith(queue, buffer, Quarter, Quarter, 0x32) && ran;
+        printStates("written by the GPU after the hole", memory, Quarter, 2 * Quarter);
+        ran = fillWith(queue, buffer, 2 * Quarter, Quarter, 0x41) && ran;
+    }
+    printStates("the buffer is gone", memory, 0, Quarter);
+    dropPages(memory, 0, 2 * Quarter);
+    cleaned = pagesWithout(memory, 0, Quarter, 0x22);
+    punched = pagesWithout(memory, Quarter, 2 * Quarter, 0x32);
+    dropPages(memory, 2 * Quarter, Quarter);
+    fresh = pagesWithout(memory, 2 * Quarter, 3 * Quarter, 0x41);
+    @autoreleasepool {
+        id<MTLBuffer> buffer = [device newBufferWithBytesNoCopy:memory length:Bytes options:MTLResourceStorageModeShared deallocator:nil];
+        ran = fillWith(queue, buffer, 0, Quarter, 0x51) && ran;
+        sleep(4);
+        printStates("four idle seconds later", memory, 0, Quarter);
+        fsync(file);
+        ran = fillWith(queue, buffer, 0, Quarter, 0x52) && ran;
+        printStates("synced while idle, written again", memory, 0, Quarter);
+        sleep(4);
+        dropPages(memory, 0, Quarter);
+        idle = pagesWithout(memory, 0, Quarter, 0x52);
+        ran = fillWith(queue, buffer, 0, Quarter, 0x53) && ran;
+        std::printf("  the GPU and the processor see the same pages: %s\n", pagesWithout(memory, 0, Quarter, 0x53) == 0 ? "yes" : "NO");
+    }
+    std::printf("  lost pages: first write %zu, synced before %zu, hole before %zu, idle %zu\n  GPU WRITES ARE KEPT: %s\n", fresh, cleaned, punched, idle, ran && fresh + cleaned + punched + idle == 0 ? "YES" : "NO");
+    munmap(memory, Bytes);
+    close(file);
+}
+
+id<MTLComputePipelineState> pipelineNamed(id<MTLDevice> device, id<MTLLibrary> library, NSString* name) {
+    NSError* error = nil;
+    id<MTLComputePipelineState> pipeline = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
+    if (pipeline == nil) std::printf("  the program %s failed: %s\n", name.UTF8String, error.localizedDescription.UTF8String);
+    return pipeline;
+}
+
+void checkFences(id<MTLDevice> device) {
+    @autoreleasepool {
+        constexpr std::size_t Words = std::size_t{1} << 16u;
+        constexpr int Rounds = 200;
+        std::printf("8. one fence that two passes update\n");
+        NSString* source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+                            "kernel void slow(device uint* out [[buffer(0)]], constant uint& value [[buffer(1)]], uint at [[thread_position_in_grid]]) { uint x = value + at; for (uint i = 0; i < 20000; ++i) x = x * 1664525u + 1013904223u; out[at] = value + (x == 0u ? 1u : 0u); }\n"
+                            "kernel void quick(device uint* out [[buffer(0)]], constant uint& value [[buffer(1)]], uint at [[thread_position_in_grid]]) { out[at] = value; }\n"
+                            "kernel void copy(device const uint* in [[buffer(0)]], device uint* out [[buffer(1)]], uint at [[thread_position_in_grid]]) { out[at] = in[at]; }\n";
+        NSError* error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+        if (library == nil) {
+            std::printf("  the programs failed: %s\n", error.localizedDescription.UTF8String);
+            return;
+        }
+        id<MTLComputePipelineState> slow = pipelineNamed(device, library, @"slow");
+        id<MTLComputePipelineState> quick = pipelineNamed(device, library, @"quick");
+        id<MTLComputePipelineState> copy = pipelineNamed(device, library, @"copy");
+        if (slow == nil || quick == nil || copy == nil) return;
+        const MTLResourceOptions untracked = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
+        id<MTLBuffer> first = [device newBufferWithLength:Words * 4 options:untracked];
+        id<MTLBuffer> second = [device newBufferWithLength:Words * 4 options:untracked];
+        id<MTLBuffer> result = [device newBufferWithLength:Words * 4 options:untracked];
+        id<MTLCommandQueue> queue = [device newCommandQueue];
+        id<MTLFence> fence = [device newFence];
+        const auto run = [&](bool waits, std::uint32_t value) {
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> producer = [commands computeCommandEncoder];
+            [producer setComputePipelineState:slow];
+            [producer setBuffer:first offset:0 atIndex:0];
+            [producer setBytes:&value length:4 atIndex:1];
+            [producer dispatchThreads:MTLSizeMake(Words, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [producer updateFence:fence];
+            [producer endEncoding];
+            id<MTLComputeCommandEncoder> other = [commands computeCommandEncoder];
+            if (waits) [other waitForFence:fence];
+            [other setComputePipelineState:quick];
+            [other setBuffer:second offset:0 atIndex:0];
+            [other setBytes:&value length:4 atIndex:1];
+            [other dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [other updateFence:fence];
+            [other endEncoding];
+            id<MTLComputeCommandEncoder> consumer = [commands computeCommandEncoder];
+            [consumer waitForFence:fence];
+            [consumer setComputePipelineState:copy];
+            [consumer setBuffer:first offset:0 atIndex:0];
+            [consumer setBuffer:result offset:0 atIndex:1];
+            [consumer dispatchThreads:MTLSizeMake(Words, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [consumer endEncoding];
+            [commands commit];
+            [commands waitUntilCompleted];
+            const auto* words = static_cast<const std::uint32_t*>(result.contents);
+            return static_cast<std::size_t>(std::count_if(words, words + Words, [value](std::uint32_t word) { return word != value && word != value + 1; }));
+        };
+        std::size_t loose = 0;
+        std::size_t chained = 0;
+        for (int round = 0; round < Rounds; ++round) loose += run(false, 1000u + static_cast<std::uint32_t>(round)) != 0 ? 1 : 0;
+        for (int round = 0; round < Rounds; ++round) chained += run(true, 5000u + static_cast<std::uint32_t>(round)) != 0 ? 1 : 0;
+        std::printf("  rounds with old data: %zu of %d, with a wait in between %zu\n  A FENCE COVERS ALL PASSES: %s\n", loose, Rounds, chained, loose == 0 ? "YES" : "NO");
+    }
+}
+
 }
 
 int main() {
@@ -166,6 +340,8 @@ int main() {
         std::printf("GPU: %s\n", device != nil ? device.name.UTF8String : "none");
         checkPieces(device);
         checkFile(device);
+        checkKeptWrites(device);
+        checkFences(device);
     }
     return 0;
 }
