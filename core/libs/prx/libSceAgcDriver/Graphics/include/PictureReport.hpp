@@ -46,7 +46,8 @@ public:
     static constexpr std::uint32_t LeastWidth = 240;
     static constexpr std::uint32_t LeastHeight = 120;
     static constexpr std::size_t MostProgramBytes = std::size_t{4} << 20u;
-    static constexpr std::size_t MostCodeBytes = std::size_t{2} << 20u;
+    static constexpr std::size_t MostRequestBytes = std::size_t{256} << 10u;
+    static constexpr std::size_t MostCodeBytes = std::size_t{4} << 20u;
     static constexpr std::size_t MostImageBytes = std::size_t{8} << 20u;
     static constexpr std::size_t MostLineBytes = std::size_t{2} << 20u;
     static constexpr std::size_t MostMemoryBytes = std::size_t{1} << 20u;

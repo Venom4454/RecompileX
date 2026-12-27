@@ -4252,6 +4252,13 @@ std::size_t Recorder::KeptBytesLimit() {
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, KeptBytesFloor, KeptBytesBudget));
 }
 
+std::size_t Recorder::InFlightKeptBytesLimit() {
+    constexpr std::uint64_t Share = 4;
+    const auto left = ProcessMemoryLeft();
+    if (!left) return 2 * KeptBytesBudget;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, 2 * KeptBytesFloor, 2 * KeptBytesBudget));
+}
+
 void Recorder::NoteDispatch(const GpuWork& work) {
     if (pace == nullptr || open == nullptr) return;
     open->work.push_back(work);
@@ -4293,6 +4300,10 @@ void Recorder::NoteEndedLoop(std::uint64_t code) {
     if (const auto* recorder = Active(); recorder != nullptr && recorder->pace != nullptr) recorder->pace->LoopEnded(code, readArguments);
 }
 
+void Recorder::ReportProgramCode(std::uint64_t program) {
+    reportGuestCode({program});
+}
+
 void Recorder::BoundKeptBytes() {
     if (!GuestMemory::GpuMutex().HeldByThisThread()) return;
     if (validationFailure != nullptr) DrainValidationFailure();
@@ -4303,9 +4314,10 @@ void Recorder::BoundKeptBytes() {
     const auto limit = KeptBytesLimit();
     const bool full = openBytes >= limit;
     if (full) Submit();
-    if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > 2 * limit) DestroyDeferred(TakeDeferred(), false);
+    const auto inFlightLimit = InFlightKeptBytesLimit();
+    if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > inFlightLimit) DestroyDeferred(TakeDeferred(), false);
     std::uint64_t waited = 0;
-    finishInFlight([&] { return inFlightKeptBytes > 2 * limit; }, waited);
+    finishInFlight([&] { return inFlightKeptBytes > inFlightLimit; }, waited);
     reportKeptBytes(limit, full, waited);
 }
 

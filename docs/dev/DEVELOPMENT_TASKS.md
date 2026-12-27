@@ -102,11 +102,16 @@ reset or discard unique commits or edits to recover repository access.
 
 - **P0 — Player build with less wired memory on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
-- **P0 — PRAGMATA: the surface of the Moon.** The title screen of the 17:59 run shows bright and dark flat
-  pieces there. Take a picture report on that screen and open it with `tools/picture_report.py`. Compare
-  the normals with the depth surface: if the depth is smooth and the normals are not, look at the
-  corner values that mesh draws pass to emulate barycentrics. If both are right, look at the shadows and
-  the trees behind them.
+- **P0 — PRAGMATA: the very large program at the start of a new game.** The pipeline of a compute program of
+  1,339,897 SPIR-V words has to be built once, which should take about two minutes. If Metal builds it, `created a pipeline` says
+  how long it took. If Metal refuses it, or to shorten the wait, take its code from the `[slow-gpu] code of
+  program` lines and make it smaller: see why it falls back to two lanes per invocation (`[spanned-wave]`), and
+  accept the phone's own NaN bits in half-precision math, which shrinks one of the title's programs by 40 %. Both
+  discard stored shaders.
+- **P0 — PRAGMATA: the surface of the Moon.** The target with the normals is noise there, while the triangle numbers
+  and the depth are right. Take a picture report on the title screen and look at
+  `code of program` for the pixel shaders of the draws with four colour targets: how they compute texture
+  coordinates and their gradients from the triangle, and which level they sample.
 - **P0 — PRAGMATA: GPU memory below 8,192 MiB.** Look for `[working-set]` lines. If they say `without enough
   room`, the scene needs more than fits: next are the images that wait for the GPU after an eviction (about
   340 MiB), and title memory that no shader reads. `unattributed_usage` should have fallen to about 190 MiB.
@@ -115,10 +120,11 @@ reset or discard unique commits or edits to recover repository access.
   of work that has not started. If the GPU still stops, read `fault record` and the `region` of the
   shared list (0x810 bytes: 512 items, then the counts of waiting items, busy groups, reads and writes).
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
-- **P0 — PRAGMATA: frame rate of the title screen.** Look for `set aside` in the `[unused-memory]` lines,
-  `wired MB` (9.1 to 9.8 GB before) and `in the system percent`. `shader read` lines name texture memory
-  that a shader reads through an address. Next are the waits of dispatches for the draw thread (3.6 of
-  ten seconds) and the compares of address-based builds (about 1.5 ms each).
+- **P0 — PRAGMATA: frame rate.** Compare with 2.4 frames a second on the title screen (`74f4fb16132`). In the log look at
+  `vkQueueSubmit mean` (1,285 us before), `queue 0x0 waited` with its `indirect` part (2,559 ms), `packet drains`
+  (620, 2,254 ms), `[kept-bytes]`, `[finisher]` and `[dispatch-item]`. If something looks wrong or stops, repeat the run with
+  "Draw on more cores" off. Next are the lookups of draw targets (0.4 of ten seconds) and the images that are
+  copied to and from title memory in every frame.
 - **PRAGMATA: storage images in the level.** One frame reads about 620 MB of images from title memory
   and writes 350 MB back, because the cache is held at its smallest size of 512 MB while memory is
   short. See whether it grows once memory is free.

@@ -1271,9 +1271,15 @@ int PipelineCacheSwitchTests() {
 
 std::atomic<int> refusalsLeft{0};
 std::atomic<int> creates{0};
+std::atomic<bool> slowCreate{false};
+std::atomic<long long> slowCreateSeconds{-1};
 
 VkResult RefuseCreates(VkResult created) {
     creates.fetch_add(1);
+    if (slowCreate.exchange(false)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        slowCreateSeconds = AgcDriver::Graphics::RefusedPipelineBuild::LongestRunning().count();
+    }
     auto left = refusalsLeft.load();
     while (left > 0 && !refusalsLeft.compare_exchange_weak(left, left - 1)) {}
     return left > 0 ? VK_ERROR_INITIALIZATION_FAILED : created;
@@ -1354,7 +1360,10 @@ int RefusedPipelineTests() {
         Require(creates == 6, "a pipeline refused at every try was not tried three times");
         Require(refused.recordedGraphics == retried.recordedGraphics + 1 && refused.recordedCompute == retried.recordedCompute + 1, "a pipeline refused at every try was not remembered before the failure left the driver");
         refusalsLeft = 0;
+        Require(AgcDriver::Graphics::RefusedPipelineBuild::LongestRunning().count() == 0, "a finished pipeline build still counts as running");
+        slowCreate = true;
         draw(*device, green, greenTexel, "the refused draw once the driver builds again");
+        Require(slowCreateSeconds >= 1 && AgcDriver::Graphics::RefusedPipelineBuild::LongestRunning().count() == 0, "a draw that waited over a second for its pipeline reported " + std::to_string(slowCreateSeconds) + " seconds");
     }
     {
         const auto before = Snapshot();
@@ -1376,9 +1385,12 @@ int RefusedPipelineTests() {
     {
         const auto before = Snapshot().journal;
         refusalsLeft = Always;
+        slowCreateSeconds = -1;
+        slowCreate = true;
         const auto device = OpenVulkanTestDevice();
         Require(device != nullptr, "the third device could not be opened");
         device->WaitForPipelineJournalReplay();
+        Require(slowCreateSeconds == 0, "a pipeline the replay built in the background counts as one the title waits for");
         const auto replayed = Snapshot().journal;
         Require(replayed.replayFailed == before.replayFailed + 6 && replayed.replayedGraphics == before.replayedGraphics && replayed.replayedCompute == before.replayedCompute, "a replay whose pipelines are always refused did not end with each counted once");
         refusalsLeft = 0;

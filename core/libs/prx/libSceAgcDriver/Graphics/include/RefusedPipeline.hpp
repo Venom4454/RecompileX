@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 
@@ -25,12 +26,20 @@ void PauseBeforePipelineRetry(const std::function<bool()>& stop = {});
 class RefusedPipelineBuild {
 public:
     RefusedPipelineBuild(const Context& context, std::size_t words, bool retry);
+    ~RefusedPipelineBuild();
+    RefusedPipelineBuild(const RefusedPipelineBuild&) = delete;
+    RefusedPipelineBuild& operator=(const RefusedPipelineBuild&) = delete;
     void Refused(const char* error, const std::function<void()>& remember);
+    [[nodiscard]] static std::chrono::seconds LongestRunning();
 
 private:
+    using Starts = std::multiset<std::chrono::steady_clock::time_point>;
+
     const Context& context;
     unsigned retries;
     unsigned attempts = 0;
+    bool awaited;
+    Starts::iterator started;
 };
 
 template <typename Build>

@@ -11519,7 +11519,7 @@ void copiedWriterIndirectOverlapTests() {
         Require(writer->CopiedWritesOverlap(copiedAddress, 16), "ShaderResources must report CopiedWritesOverlap for copied region");
 
         auto copiedWriters = DrawCopiedWriters();
-        copiedWriters->push_back(writer);
+        copiedWriters->Add(writer);
 
         const auto overlapsMain = [&](const auto& w) { return w->WritesOverlap(directAddress, 16); };
         const auto overlapsPR = [&](const auto& w) { return w->CopiedWritesOverlap(directAddress, 16); };
@@ -11533,7 +11533,9 @@ void copiedWriterIndirectOverlapTests() {
         const auto copiedOverlapsPR = [&](const auto& w) { return w->CopiedWritesOverlap(copiedAddress, 16); };
         Require(std::any_of(copiedWriters->begin(), copiedWriters->end(), copiedOverlapsPR), "PR's check must flag an overlap over copied arguments");
 
-        copiedWriters->erase(std::remove(copiedWriters->begin(), copiedWriters->end(), writer), copiedWriters->end());
+        Require(copiedWriters->Overlap(copiedAddress, 16) && !copiedWriters->Overlap(directAddress, 16) && !copiedWriters->Overlap(copiedAddress, 0) && !copiedWriters->Empty(), "the list's own ranges must hold the copied region alone");
+        copiedWriters->Remove(writer);
+        Require(!copiedWriters->Overlap(copiedAddress, 16) && copiedWriters->Empty(), "a removed writer must leave no range behind");
         writer->WriteBack();
     }
 

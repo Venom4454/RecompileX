@@ -35,6 +35,7 @@ EnterGuestMainStack enterGuestMainStack = nullptr;
 std::atomic<std::uint64_t> presentedFrames{0};
 
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
+NSString* const DrawThreadsKey = @"RXDrawOnMoreCores";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
@@ -562,6 +563,85 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
+@interface RxDrawThreads : NSObject
+@end
+
+@implementation RxDrawThreads
+
++ (BOOL)enabled {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    return [defaults objectForKey:DrawThreadsKey] == nil || [defaults boolForKey:DrawThreadsKey];
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:DrawThreadsKey];
+}
+
++ (void)apply {
+    const BOOL enabled = [RxDrawThreads enabled];
+    Report(enabled ? @"draws are prepared on more cores" : @"draws are prepared on fewer cores");
+    if (!enabled) return;
+    setenv("APS5_DRAW_PIPELINE", "1", 0);
+    setenv("APS5_PIPELINED_DRAWS", "32", 0);
+    setenv("APS5_PIPELINE_DISPATCH", "1", 0);
+    setenv("APS5_PIPELINE_DISPATCH_MISSES", "1", 0);
+}
+
+@end
+
+@interface RxBuildNotice : NSObject
+@property(nonatomic, strong) UIWindow* window;
+@property(nonatomic, strong) UILabel* label;
+@property(nonatomic, strong) NSTimer* timer;
+@end
+
+@implementation RxBuildNotice
+
+- (void)watchInScene:(UIWindowScene*)scene {
+    if (self.timer != nil) return;
+    self.window = scene ? [[RxPassthroughWindow alloc] initWithWindowScene:scene] : [[RxPassthroughWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.windowLevel = UIWindowLevelNormal + 40;
+    self.window.backgroundColor = UIColor.clearColor;
+    self.window.userInteractionEnabled = NO;
+    UIViewController* controller = [[UIViewController alloc] init];
+    controller.view.backgroundColor = UIColor.clearColor;
+    controller.view.userInteractionEnabled = NO;
+    self.window.rootViewController = controller;
+    self.label = [[UILabel alloc] init];
+    self.label.translatesAutoresizingMaskIntoConstraints = NO;
+    self.label.numberOfLines = 0;
+    self.label.textAlignment = NSTextAlignmentCenter;
+    self.label.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightSemibold];
+    self.label.textColor = UIColor.whiteColor;
+    self.label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
+    self.label.layer.cornerRadius = 8;
+    self.label.layer.masksToBounds = YES;
+    [controller.view addSubview:self.label];
+    UILayoutGuide* safe = controller.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.label.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.label.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
+    ]];
+    self.window.hidden = YES;
+    self.timer = [NSTimer timerWithTimeInterval:1.0 target:self selector:@selector(update) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)update {
+    constexpr std::uint32_t Noticeable = 3;
+    static std::uint32_t (*running)() = nullptr;
+    if (running == nullptr) running = reinterpret_cast<std::uint32_t (*)()>(dlsym(RTLD_DEFAULT, "AgcDriverPipelineBuildSeconds_nid_no_patch"));
+    const std::uint32_t seconds = running != nullptr ? running() : 0;
+    if (seconds < Noticeable) {
+        self.window.hidden = YES;
+        return;
+    }
+    self.label.text = [NSString stringWithFormat:@"  Building a shader for this scene: %u s  \n  This happens once. A large one can take a few minutes.  ", static_cast<unsigned>(seconds)];
+    self.window.hidden = NO;
+}
+
+@end
+
 @interface RxLibraryController : UITableViewController
 @property(nonatomic, copy) NSArray<RxGame*>* games;
 @property(nonatomic, copy) void (^launch)(RxGame* game);
@@ -633,7 +713,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 1;
+    if (section != 0) return 2;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -643,19 +723,20 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. Switch \"Draw on more cores\" off if a game stops or shows a wrong picture; it counts from the next start.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        content.text = @"Show diagnostics in games";
+        const BOOL threads = indexPath.row == 1;
+        content.text = threads ? @"Draw on more cores" : @"Show diagnostics in games";
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
-        toggle.on = [RxDiagnostics enabled];
+        toggle.on = threads ? [RxDrawThreads enabled] : [RxDiagnostics enabled];
         toggle.onTintColor = AccentColor();
-        [toggle addTarget:self action:@selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
+        [toggle addTarget:self action:threads ? @selector(toggleDrawThreads:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.backgroundColor = PanelColor();
@@ -760,6 +841,10 @@ BOOL AttachWindow(UIWindow* window) {
     [RxDiagnostics setEnabled:toggle.on];
 }
 
+- (void)toggleDrawThreads:(UISwitch*)toggle {
+    [RxDrawThreads setEnabled:toggle.on];
+}
+
 @end
 
 @interface RxPlayerDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate>
@@ -767,6 +852,7 @@ BOOL AttachWindow(UIWindow* window) {
 @property(nonatomic, strong) UILabel* status;
 @property(nonatomic, strong) RxGame* game;
 @property(nonatomic, strong) RxDiagnostics* diagnostics;
+@property(nonatomic, strong) RxBuildNotice* buildNotice;
 @property(nonatomic, strong) UIWindow* menuWindow;
 @property(nonatomic, strong) NSHashTable<UIWindow*>* watchedWindows;
 @property(nonatomic, strong) UIView* displayParent;
@@ -782,6 +868,7 @@ BOOL AttachWindow(UIWindow* window) {
     CountPresentedFrames();
     self.watchedWindows = [NSHashTable weakObjectsHashTable];
     self.diagnostics = [[RxDiagnostics alloc] init];
+    self.buildNotice = [[RxBuildNotice alloc] init];
     UIWindowScene* scene = ActiveWindowScene();
     self.window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -826,6 +913,7 @@ BOOL AttachWindow(UIWindow* window) {
         if (window != self.window && [NSStringFromClass([window class]) hasPrefix:@"SDL_"]) [windows addObject:window];
     if (self.menuWindow) [windows addObject:self.menuWindow];
     if (self.diagnostics.window) [windows addObject:self.diagnostics.window];
+    if (self.buildNotice.window) [windows addObject:self.buildNotice.window];
     return windows;
 }
 
@@ -993,7 +1081,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (void)watchWindow:(UIWindow*)window {
-    if (window == self.menuWindow || window == self.diagnostics.window || [self.watchedWindows containsObject:window]) return;
+    if (window == self.menuWindow || window == self.diagnostics.window || window == self.buildNotice.window || [self.watchedWindows containsObject:window]) return;
     [self.watchedWindows addObject:window];
     UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showMenu:)];
     tap.numberOfTouchesRequired = 3;
@@ -1151,6 +1239,7 @@ BOOL AttachWindow(UIWindow* window) {
     [self skipReplacedCopies];
     [self importOnlyUsedMemory];
     [self keepGameMemoryInFile];
+    [RxDrawThreads apply];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
@@ -1179,6 +1268,7 @@ BOOL AttachWindow(UIWindow* window) {
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowBecameVisible:) name:UIWindowDidBecomeKeyNotification object:nil];
     [self watchWindows];
     if ([RxDiagnostics enabled]) [self.diagnostics showInScene:self.window.windowScene];
+    [self.buildNotice watchInScene:self.window.windowScene];
     std::fprintf(stderr, "player: starting the game at %#llx\n", static_cast<unsigned long long>(*base + *entry));
     start(RunGuest, guestArguments.data());
 }

@@ -191,6 +191,42 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Settings, and the first start of a new game (December 26, 2026, 21:45 and 22:05, user logs of player
+`74f4fb16132`).** Both runs passed the place of the GPU hang and reached the title screen. None of the new
+messages about missing memory appeared, so the logs do not show whether the fix was needed this time. The title
+does not declare PRT apertures.
+
+- *Finding, new game.* The run did not crash. The title met a compute program of 1,339,897 SPIR-V words, and the
+  phone was building its pipeline when the user quit about 20 seconds later. Programs of 480,000 words
+  took 22 to 25 seconds, programs of 250,000 words 8. By that trend this one needs about two minutes. Nothing on the
+  screen said so.
+- *Finding.* The program just before it in the log falls back to two lanes per invocation, because a barrier sits in control
+  flow that one lane decides. That doubles the code. It is most likely the same program; its code is not in the log.
+- *Finding, speed.* The title screen runs at about 2.4 frames a second. The GPU works 90 to 120 ms of each frame and
+  idles for about 260. The thread that reads the title's commands is the slowest part. In ten seconds
+  it waited 2.6 for the GPU mutex, to ask before every indirect draw whether a CPU store into its arguments
+  is pending, and 2.3 for the draw thread before dispatches.
+- *Finding.* `vkQueueSubmit` took 1.5 ms on average, 2.2 of ten seconds, all under the GPU mutex. MoltenVK encodes the
+  whole command buffer inside that call. A comparison of captured snapshots with memory, which only
+  reports, took 7 % of the draw thread, and waits for upload buffers another 7 %.
+- *Finding, Moon.* The surface that stores which triangle covers a pixel is in order, and so is the depth. The
+  target that should hold the normals is noise exactly where the Moon is. So the likely place of the fault is the
+  material pixel shaders or what they read, and not shadows or the barycentrics of mesh draws. This is not
+  certain: the title uses the memory of these targets again later in the frame, and the report reads them
+  at its end. The report left these shaders out, because two others took its space.
+- *Change.* MoltenVK now encodes on a thread of its own (`APS5_ASYNC_SUBMITS`). The question about pending stores
+  is answered from a list with its own lock. The comparison of snapshots is off on Apple devices
+  (`APS5_SNAPSHOT_CHECK`). Submitted work may hold a quarter of the free memory in upload buffers instead of an eighth.
+- *Change.* The player turns on the draw pipeline that the project recommends (`APS5_DRAW_PIPELINE` with its three
+  companions): a second thread prepares draws, and dispatches queue behind draws instead of waiting for them. The
+  library has a switch for it, "Draw on more cores".
+- *Change.* While the title waits longer than three seconds for a pipeline, the player shows a note with the
+  seconds. With the profile on, the log holds the code of compute programs of more than 300,000 words.
+  A picture report writes the code of graphics programs whose memory is too large to include.
+- *Tested.* The driver's 62 memory and graphics tests give the same results as before, also with the draw pipeline, and
+  also with the phone's memory settings. New tests cover the list of stores, the upload limit, the build clock and
+  the report. MoltenVK's thread, the note and the switch have not run on a phone.
+
 **The GPU hang before the title screen (December 26, 2026, 21:02, user log of player `f99848623c0`).** The
 memory changes worked: the GPU held 7,355 MiB at most, and 6,856 MiB at the end. After 245 seconds iOS
 ended the same batch as in the 19:52 run. It had run for 1.5 seconds.

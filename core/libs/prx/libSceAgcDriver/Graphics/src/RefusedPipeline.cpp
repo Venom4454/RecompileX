@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <thread>
 
 namespace AgcDriver::Graphics {
@@ -19,6 +20,16 @@ constexpr std::size_t LargePipelineWords = 65536;
 constexpr std::uint64_t CompilerRoom = 1536ull << 20u;
 constexpr std::uint64_t CompilerRelease = 4096ull << 20u;
 std::atomic<VkResult (*)(VkResult)> createResultForTest{nullptr};
+
+struct RunningBuilds {
+    std::mutex mutex;
+    std::multiset<std::chrono::steady_clock::time_point> starts;
+};
+
+RunningBuilds& runningBuilds() {
+    static auto* const builds = new RunningBuilds();
+    return *builds;
+}
 
 }
 
@@ -53,9 +64,28 @@ void PauseBeforePipelineRetry(const std::function<bool()>& stop) {
     }
 }
 
-RefusedPipelineBuild::RefusedPipelineBuild(const Context& context, std::size_t words, bool retry) : context(context), retries(retry ? RefusedPipelineRetries() : 0u) {
+RefusedPipelineBuild::RefusedPipelineBuild(const Context& context, std::size_t words, bool retry) : context(context), retries(retry ? RefusedPipelineRetries() : 0u), awaited(retry) {
+    if (awaited) {
+        auto& builds = runningBuilds();
+        std::lock_guard lock(builds.mutex);
+        started = builds.starts.insert(std::chrono::steady_clock::now());
+    }
     if (retries == 0 || words < LargePipelineWords) return;
     if (const auto left = ProcessMemoryLeft(); left && *left < CompilerRoom) MakeRoomForShaderCompiler(context);
+}
+
+RefusedPipelineBuild::~RefusedPipelineBuild() {
+    if (!awaited) return;
+    auto& builds = runningBuilds();
+    std::lock_guard lock(builds.mutex);
+    builds.starts.erase(started);
+}
+
+std::chrono::seconds RefusedPipelineBuild::LongestRunning() {
+    auto& builds = runningBuilds();
+    std::lock_guard lock(builds.mutex);
+    if (builds.starts.empty()) return std::chrono::seconds(0);
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - *builds.starts.begin());
 }
 
 void RefusedPipelineBuild::Refused(const char* error, const std::function<void()>& remember) {

@@ -4933,7 +4933,7 @@ ShaderResources::OwnRefreshFallback ShaderResources::refreshOwnObjects(std::span
 
 bool AnyPendingCpuWrites(const Context& context) {
     if (Recorder::InCompletion() || Recorder::Active() == nullptr) return false;
-    return (context.copiedWriters != nullptr && !context.copiedWriters->empty()) || !DrawCopiedWriters()->empty() || Recorder::PendingCompletionLabels() != 0;
+    return (context.copiedWriters != nullptr && !context.copiedWriters->Empty()) || !DrawCopiedWriters()->Empty() || Recorder::PendingCompletionLabels() != 0;
 }
 
 bool CompletePendingCpuWrites(const Context& context, std::uint64_t address, std::size_t bytes) {
@@ -4942,7 +4942,7 @@ bool CompletePendingCpuWrites(const Context& context, std::uint64_t address, std
     if (recorder == nullptr) return false;
     const auto drawWriters = DrawCopiedWriters();
     const bool labels = Recorder::PendingCompletionLabels() != 0;
-    if ((context.copiedWriters == nullptr || context.copiedWriters->empty()) && drawWriters->empty() && !labels) return false;
+    if ((context.copiedWriters == nullptr || context.copiedWriters->Empty()) && drawWriters->Empty() && !labels) return false;
     if (!recorder->PendingWriteOverlaps(address, bytes)) return false;
     const auto overlaps = [&](const auto& writers) {
         return std::any_of(writers.begin(), writers.end(), [&](const auto& writer) { return writer->CopiedWritesOverlap(address, bytes); });

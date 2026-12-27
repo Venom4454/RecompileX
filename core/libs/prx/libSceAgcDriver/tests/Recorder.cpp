@@ -777,22 +777,22 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
     auto* block = static_cast<std::uint32_t*>(AllocateWatched(bytes, bytes));
     Require(block != nullptr, "allocate copied/direct ordering memory");
     const auto address = reinterpret_cast<std::uint64_t>(block);
-    std::vector<std::shared_ptr<ShaderResources>> writers;
+    CopiedWriters writers;
     context.copiedWriters = &writers;
     struct Release {
         const Context& context;
         Recorder& recorder;
         std::uint32_t* block;
         std::size_t bytes;
-        std::vector<std::shared_ptr<ShaderResources>>& writers;
+        CopiedWriters& writers;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkShaderModule module = VK_NULL_HANDLE;
         std::shared_ptr<ShaderResources> layoutOwner;
         ~Release() {
             recorder.Sync();
-            writers.clear();
-            DrawCopiedWriters()->clear();
+            writers.Clear();
+            DrawCopiedWriters()->Clear();
             if (pipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
             if (layout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
             if (module) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
@@ -857,11 +857,11 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
         auto copied = std::make_shared<ShaderResources>(copiedContext, compute);
         Require(copied->HasCopiedWrites(), "ordering producer did not take the copied path");
         auto& pending = mode == 2 ? *DrawCopiedWriters() : writers;
-        pending.push_back(copied);
+        pending.Add(copied);
         update(copied, 1);
         recorder.OnComplete([copied, &pending] {
             copied->WriteBackBuffers();
-            std::erase(pending, copied);
+            pending.Remove(copied);
         });
         Require(!recorder.Idle() && *block == 10, "copied producer was completed before the consumer test");
         if (mode == 0) direct = std::make_shared<ShaderResources>(context, compute);
@@ -876,17 +876,17 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
     copiedContext.hostImportAlignment = 0;
     copiedContext.dmaBufImport = false;
     auto copied = std::make_shared<ShaderResources>(copiedContext, compute);
-    writers.push_back(copied);
+    writers.Add(copied);
     update(copied, 1);
     recorder.OnComplete([copied, &writers] {
         copied->WriteBackBuffers();
-        std::erase(writers, copied);
+        writers.Remove(copied);
     });
     auto separateProgram = program;
     separateProgram.bindings[0].guestDescriptor[0] += 4096;
     const CompiledShader separateCompute{ShaderRecompiler::ShaderStage::Compute, &separateProgram, 0};
     auto separate = std::make_shared<ShaderResources>(context, separateCompute);
-    Require(!writers.empty() && *block == 20, "a disjoint consumer waited for copied writes");
+    Require(!writers.Empty() && *block == 20, "a disjoint consumer waited for copied writes");
     update(separate, 2);
     recorder.Sync();
     Require(*block == 21 && block[1024] == 32, "disjoint copied and direct writes changed each other");
@@ -959,17 +959,17 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
             static_cast<void>(recorder.Commands());
             recorder.Keep(mixed);
             mixed->MarkGpuWrites(recorder);
-            pending.push_back(mixed);
+            pending.Add(mixed);
             auto completed = std::make_shared<unsigned>(0);
             recorder.OnComplete([mixed, &pending, completed] {
                 mixed->WriteBackBuffers();
-                std::erase(pending, mixed);
+                pending.Remove(mixed);
                 ++*completed;
             });
             Require(!CompletePendingCpuWrites(context, address, 4), "a direct write in a mixed producer caused a CPU write-back wait");
-            Require(*completed == 0 && !pending.empty(), "a disjoint copied write-back was completed while binding a direct buffer");
+            Require(*completed == 0 && !pending.Empty(), "a disjoint copied write-back was completed while binding a direct buffer");
             Require(CompletePendingCpuWrites(context, copiedAddress, 4), "a CPU-copied write in a mixed producer was not completed");
-            Require(*completed == 1 && pending.empty(), "the required CPU write-back did not release the mixed producer");
+            Require(*completed == 1 && pending.Empty(), "the required CPU write-back did not release the mixed producer");
         }
     }
     {
@@ -1045,11 +1045,11 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
         recorder.Sync();
         for (int reuse = 0; reuse < 2; ++reuse) {
             auto producer = std::make_shared<ShaderResources>(copiedContext, compute);
-            writers.push_back(producer);
+            writers.Add(producer);
             update(producer, 1);
             recorder.OnComplete([producer, &writers] {
                 producer->WriteBackBuffers();
-                std::erase(writers, producer);
+                writers.Remove(producer);
             });
             if (reuse == 0) sampled = std::make_shared<ShaderResources>(imageContext, imageCompute);
             else Require(sampled->Revalidate(std::span(&imageCompute, 1)), "sampled image template did not revalidate");
@@ -1083,11 +1083,11 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
             sampled = std::make_shared<ShaderResources>(imageContext, imageCompute);
             recorder.Sync();
             auto producer = std::make_shared<ShaderResources>(copiedContext, keyCompute);
-            writers.push_back(producer);
+            writers.Add(producer);
             update(producer, 0x40404040, static_cast<std::uint32_t>(keyBytes / 4));
             recorder.OnComplete([producer, &writers] {
                 producer->WriteBackBuffers();
-                std::erase(writers, producer);
+                writers.Remove(producer);
             });
             if (reuse == 0) sampled = std::make_shared<ShaderResources>(imageContext, imageCompute);
             else Require(sampled->Revalidate(std::span(&imageCompute, 1)), "metadata-only producer invalidated the sampled template");

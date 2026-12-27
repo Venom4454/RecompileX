@@ -930,7 +930,7 @@ struct VulkanDevice::State {
     // whose arguments one of them writes must read them on the CPU (DispatchIndirect); GPU-direct
     // writes into host imports need no entry. Under GuestMemory::GpuMutex; shared with the completion
     // actions so they never outlive it.
-    std::shared_ptr<std::vector<std::shared_ptr<Graphics::ShaderResources>>> copiedWriters = std::make_shared<std::vector<std::shared_ptr<Graphics::ShaderResources>>>();
+    std::shared_ptr<Graphics::CopiedWriters> copiedWriters = std::make_shared<Graphics::CopiedWriters>();
     VkPhysicalDeviceMeshShaderPropertiesEXT meshLimits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT};
     std::unique_ptr<PresentationScaler> scaler;
     std::unique_ptr<PresentationPass> presentation;
@@ -1421,7 +1421,7 @@ struct VulkanDevice::State {
             }
             // Every ShaderResources (kept by the recorder or the resource cache) is gone now, so the
             // sets and samplers they borrowed can go.
-            copiedWriters->clear();
+            copiedWriters->Clear();
             resourceCache.Clear();
             Graphics::ClearRetainedSpaces(device);
             Graphics::ClearCachedTextures(device);
@@ -1707,6 +1707,11 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     }
 #ifdef __APPLE__
     optionalInstanceExtensions.emplace_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    const char* const asyncSubmits = std::getenv("APS5_ASYNC_SUBMITS");
+    const VkBool32 synchronousSubmits = asyncSubmits != nullptr && *asyncSubmits == '0' ? VK_TRUE : VK_FALSE;
+    const VkLayerSettingEXT submitSetting{"MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronousSubmits};
+    const VkLayerSettingsCreateInfoEXT layerSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1, &submitSetting};
+    optionalInstanceExtensions.emplace_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
 #endif
     std::uint32_t availableInstanceExtensionCount = 0;
     const auto enumerateInstanceExtensions = state->InstanceFunction<PFN_vkEnumerateInstanceExtensionProperties>("vkEnumerateInstanceExtensionProperties");
@@ -1737,6 +1742,9 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     for (const auto name : instanceExtensionPlan.enabled) instanceExtensions.push_back(name.data());
     create.enabledExtensionCount = static_cast<std::uint32_t>(instanceExtensions.size());
     create.ppEnabledExtensionNames = instanceExtensions.empty() ? nullptr : instanceExtensions.data();
+#ifdef __APPLE__
+    if (std::find(instanceExtensionPlan.enabled.begin(), instanceExtensionPlan.enabled.end(), VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) != instanceExtensionPlan.enabled.end()) create.pNext = &layerSettings;
+#endif
     const VkResult instanceResult = state->InstanceFunction<PFN_vkCreateInstance>("vkCreateInstance")(&create, nullptr, &state->instance);
     if (instanceResult == VK_ERROR_INCOMPATIBLE_DRIVER) throw VulkanUnavailable("vkCreateInstance: Vulkan result " + std::to_string(instanceResult));
     check(instanceResult, "vkCreateInstance");
@@ -3814,7 +3822,7 @@ int VulkanDevice::WriteLabelOnGpu(std::uint64_t address, std::span<const std::by
     static const bool reapAllQueues = std::getenv("APS5_LABEL_REAP_ALL_QUEUES") != nullptr;
     static const bool gateAll = std::getenv("APS5_LABEL_GATE_ALL") != nullptr;
     const auto hasCopiedWriters = [&] {
-        return !state->copiedWriters->empty() || !Graphics::DrawCopiedWriters()->empty();
+        return !state->copiedWriters->Empty() || !Graphics::DrawCopiedWriters()->Empty();
     };
     const bool needReap = !recorder.Recording() || hasCopiedWriters() || Graphics::Recorder::PendingCompletionStores() != 0 || (gateAll && recorder.HasCompletions());
     const bool reap = reapFirst && needReap && (queue == 0 || reapAllQueues) && OpportunisticReap();
@@ -6865,9 +6873,9 @@ void VulkanDevice::decideIndirect(RecordedDispatch& record, IndirectOutcome& out
     }
     if (timer.profile) {
         auto& hold = Dispatches().indirectHold;
-        hold.writersScanned += state->copiedWriters->size();
-        hold.drawWritersScanned += Graphics::DrawCopiedWriters()->size();
-        hold.maxWriters = std::max(hold.maxWriters, state->copiedWriters->size());
+        hold.writersScanned += state->copiedWriters->Size();
+        hold.drawWritersScanned += Graphics::DrawCopiedWriters()->Size();
+        hold.maxWriters = std::max(hold.maxWriters, state->copiedWriters->Size());
     }
     timer.phase(PhaseDecide);
     if (outcome.cpuReason == 0) return;
@@ -7364,13 +7372,13 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         auto kept = record.resources;
         recorder.OnComplete([kept, writers, htileClear = record.htileClear, htileDispatch] {
             // Delisted before the write-back: one that fails must not keep indirect dispatches on the CPU.
-            writers->erase(std::remove(writers->begin(), writers->end(), kept), writers->end());
+            writers->Remove(kept);
             kept->WriteBackBuffers();
             if (htileClear.has_value()) Graphics::CompleteHtileDepthClear(*htileDispatch, htileClear->first, htileClear->second);
         });
-        recorder.OnDiscard([kept, writers] { writers->erase(std::remove(writers->begin(), writers->end(), kept), writers->end()); });
+        recorder.OnDiscard([kept, writers] { writers->Remove(kept); });
         // Listed after the registration: a throw there leaves nothing that would pin the CPU path forever.
-        if (resources.HasCopiedWrites()) writers->push_back(kept);
+        if (resources.HasCopiedWrites()) writers->Add(kept);
     }
     recordStep(PhaseRecordCompletion);
 }
@@ -7494,6 +7502,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         }
     }
     if (profile && shader.spirv.size() > 100000) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline for %zu SPIR-V words (program 0x%llx)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress));
+    if (profile && programAddress != 0 && shader.spirv.size() > 300000) Graphics::Recorder::ReportProgramCode(programAddress);
     if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader);
     CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
     objects->destroyModule(objects->device, objects->module, nullptr);

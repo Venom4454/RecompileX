@@ -1562,9 +1562,9 @@ MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshA
     return {groups, groups != 0 ? record.instances : 0u, layers, effective, first};
 }
 
-std::shared_ptr<std::vector<std::shared_ptr<ShaderResources>>> DrawCopiedWriters() {
+std::shared_ptr<CopiedWriters> DrawCopiedWriters() {
     // Never destroyed: a completion action of a batch still in flight at static teardown may erase from it.
-    static auto* const writers = new std::shared_ptr<std::vector<std::shared_ptr<ShaderResources>>>(std::make_shared<std::vector<std::shared_ptr<ShaderResources>>>());
+    static auto* const writers = new std::shared_ptr<CopiedWriters>(std::make_shared<CopiedWriters>());
     return *writers;
 }
 
@@ -1630,12 +1630,7 @@ bool IndirectRecordsPending(const Context& context, std::uint64_t address, std::
     if (bytes == 0) return false;
     const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> ranges{{{address, address + bytes}}};
     if (StorageTexture::AnyPendingOverlaps(ranges)) return true;
-    GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Indirect);
-    std::lock_guard lock(GuestMemory::GpuMutex());
-    const auto overlaps = [&](const auto& writer) { return writer->CopiedWritesOverlap(address, bytes); };
-    if (context.copiedWriters != nullptr && std::any_of(context.copiedWriters->begin(), context.copiedWriters->end(), overlaps)) return true;
-    const auto drawWriters = DrawCopiedWriters();
-    return std::any_of(drawWriters->begin(), drawWriters->end(), overlaps);
+    return (context.copiedWriters != nullptr && context.copiedWriters->Overlap(address, bytes)) || DrawCopiedWriters()->Overlap(address, bytes);
 }
 
 std::uint64_t EmptyIndirectDrawCount() {
@@ -3415,11 +3410,11 @@ void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>
         // registration (a throw there leaves nothing behind).
         auto writers = DrawCopiedWriters();
         recorder.OnComplete([resources, writers] {
-            writers->erase(std::remove(writers->begin(), writers->end(), resources), writers->end());
+            writers->Remove(resources);
             resources->WriteBackBuffers();
         });
-        recorder.OnDiscard([resources, writers] { writers->erase(std::remove(writers->begin(), writers->end(), resources), writers->end()); });
-        writers->push_back(resources);
+        recorder.OnDiscard([resources, writers] { writers->Remove(resources); });
+        writers->Add(resources);
         GuestMemory::BreakProofs();
     } else if (completion) {
         if (use != nullptr) recorder.OnComplete([resources, use] { resources->CompleteDrawUse(*use); });

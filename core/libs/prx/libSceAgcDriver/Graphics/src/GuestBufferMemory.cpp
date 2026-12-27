@@ -7280,6 +7280,17 @@ SnapshotService GuestBufferMemory::SnapshotsServedInPlace(std::span<const GuestM
     return SnapshotService::Served;
 }
 
+static bool snapshotCheck() {
+#ifdef __APPLE__
+    constexpr bool Default = false;
+#else
+    constexpr bool Default = true;
+#endif
+    if (std::getenv("APS5_NO_SNAPSHOT_CHECK") != nullptr) return false;
+    const char* text = std::getenv("APS5_SNAPSHOT_CHECK");
+    return text != nullptr && *text != '\0' ? *text != '0' : Default;
+}
+
 void GuestBufferMemory::AddSnapshot(const GuestMemorySnapshot& snapshot) {
     validate(snapshot.address, snapshot.bytes.size());
     const auto end = snapshot.address + snapshot.bytes.size();
@@ -7311,11 +7322,10 @@ void GuestBufferMemory::AddSnapshot(const GuestMemorySnapshot& snapshot) {
         // whole dispatch where hardware would have run with the bytes in memory. A snapshot-backed
         // region uploads its own snapshot, so two snapshots of one range must agree. The live
         // compare reads the pages directly (no flush hook), so it costs no sync, only the memcmp;
-        // it stays on because it is the one check that the words the recompiler baked into
-        // descriptors and specialization still equal what the GPU reads. APS5_NO_SNAPSHOT_CHECK=1
-        // skips the compare of live-backed regions (the region serves the GPU whatever the snapshot
-        // held; only the diagnostic is lost).
-        static const bool checkLive = std::getenv("APS5_NO_SNAPSHOT_CHECK") == nullptr;
+        // it is the one check that the words the recompiler baked into descriptors and
+        // specialization still equal what the GPU reads. Without it (snapshotCheck) the region
+        // serves the GPU whatever the snapshot held; only the diagnostic is lost.
+        static const bool checkLive = snapshotCheck();
         static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
         const bool live = owner->writable || owner->hostBacked || owner->mirror != nullptr;
         // A live region over a unit shadow's fresh results reads the import's stale bytes here
@@ -9576,18 +9586,30 @@ bool GuestBufferMemory::HasCopiedWrites() const {
     return false;
 }
 
+bool GuestBufferMemory::copiedWrite(std::uint64_t begin, std::uint64_t end) const {
+    const auto* found = owner(begin, end);
+    if (found == nullptr || found->direct != nullptr) return false;
+    if (found->gpuCopy && (found->copiedBack || found->deviceLocal)) return false;
+    return found->mirror == nullptr || found->mirror->writable;
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> GuestBufferMemory::CopiedWriteRanges() const {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    if (unusedStores != nullptr && unusedSpace != nullptr) {
+        ranges.reserve(unusedSpace->spans.size());
+        for (const auto& span : unusedSpace->spans) ranges.emplace_back(span.begin, span.end);
+    }
+    for (const auto& [begin, end] : writes) {
+        if (copiedWrite(begin, end)) ranges.emplace_back(begin, end);
+    }
+    return ranges;
+}
+
 bool GuestBufferMemory::CopiedWritesOverlap(std::uint64_t address, std::size_t bytes) const {
     if (bytes == 0) return false;
     if (unusedStores != nullptr && unusedSpace != nullptr && unusedSpace->Overlaps(address, address + bytes)) return true;
     for (const auto& [begin, end] : writes) {
-        if (!(address < end && begin < address + bytes)) continue;
-        const auto* found = owner(begin, end);
-        if (found == nullptr) continue;
-        const auto& region = *found;
-        if (region.direct != nullptr) continue;
-        if (region.gpuCopy && (region.copiedBack || region.deviceLocal)) continue;
-        if (region.mirror != nullptr && !region.mirror->writable) continue;
-        return true;
+        if (address < end && begin < address + bytes && copiedWrite(begin, end)) return true;
     }
     return false;
 }

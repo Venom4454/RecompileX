@@ -166,16 +166,17 @@ void ReportTests() {
     int serialized = 0;
     for (int repeat = 0; repeat < 2; ++repeat) PictureReport::NoteProgram(0x5500u, 11u, [&] { return ++serialized, std::string("RecompileRequest: x"); });
     PictureReport::NoteProgram(0x6600u, 12u, []() -> std::string { throw std::runtime_error("no text"); });
+    PictureReport::NoteProgram(0x7700u, 14u, [] { return std::string(PictureReport::MostRequestBytes + 1u, 'y'); });
     PictureReport::FrameEnds(run.sources);
     Expect(!PictureReport::Wanted() && run.finished == 1, "a report did not end with its frame");
     Expect(Count(run.text, "[picture] draw ") == 2 && Count(run.text, "[picture]  stage ") == 4 && Count(run.text, "[picture] dispatch ") == 2, "the report lacks draws or dispatches");
     Expect(serialized == 1 && Count(run.text, "RecompileRequest: x") == 1 && Count(run.text, "not written: no text") == 1, "a program was written twice or stopped the report");
-    Expect(run.asked == std::vector<std::uint64_t>{0x4400u} && Count(run.text, "bf810000") == 1, "the code of a compute program was not written once");
+    Expect(run.asked == std::vector<std::uint64_t>{0x4400u, 0x7700u} && Count(run.text, "bf810000") == 2 && Count(run.text, "yy") == 0, "the code of a compute program, or of a graphics program with much memory, was not written once");
     Expect(run.addresses == 2 && Count(run.text, "[picture] image 0x") == 2 && Count(run.text, "[picture] depth 0x7000 480x270") == 1, "the report lacks images");
     Expect((Count(run.text, "image 0x50012340000") != 0), "an image descriptor's address is wrong");
     Expect(Count(run.text, "[slow-gpu] inputs of 0xb") == 1 && (Count(run.text, "region 0x1000+0x40") != 0), "the mesh program's memory was not written once");
     Expect((Count(run.text, " pushed 4030201") != 0), "the pushed words are wrong");
-    Expect((Count(run.text, "report ends: 2 draws, 2 dispatches, 2 graphics programs, 1 compute programs, 1 depth surfaces, 2 images") != 0), "the last line has other counts");
+    Expect((Count(run.text, "report ends: 2 draws, 2 dispatches, 3 graphics programs, 2 programs as code, 1 depth surfaces, 2 images") != 0), "the last line has other counts");
     const auto before = run.text.size();
     PictureReport::FrameEnds(run.sources);
     PictureReport::NoteDispatch({0x4400u, 1u, 2u, 3u}, compute);
@@ -195,7 +196,7 @@ void LimitTests() {
     PictureReport::Request();
     PictureReport::FrameEnds(run.sources);
     for (std::uint32_t index = 0; index < 30000; ++index) PictureReport::NoteDispatch({index, 1u, 1u, 1u}, compute);
-    for (std::uint64_t index = 0; index < 20; ++index) PictureReport::NoteProgram(index, index, [] { return std::string(std::size_t{1} << 20u, 'x'); });
+    for (std::uint64_t index = 0; index < 40; ++index) PictureReport::NoteProgram(index, index, [] { return std::string(std::size_t{200} << 10u, 'x'); });
     PictureReport::FrameEnds(run.sources);
     Expect((Count(run.text, " left out") != 0), "nothing was left out of a large report");
     Expect(run.text.size() < PictureReport::MostImageBytes + PictureReport::MostProgramBytes + PictureReport::MostCodeBytes + PictureReport::MostLineBytes + (std::size_t{6} << 20u), "a report is larger than its limits");

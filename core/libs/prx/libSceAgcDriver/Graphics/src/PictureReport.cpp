@@ -16,7 +16,7 @@ enum class Stage : std::uint8_t { Idle, Requested, Collecting, Writing };
 struct Frame {
     std::unordered_set<std::uint64_t> targets;
     std::unordered_set<std::uint64_t> programs;
-    std::vector<std::uint64_t> compute;
+    std::vector<std::uint64_t> code;
     std::vector<GpuWork> meshes;
     std::size_t draws = 0;
     std::size_t dispatches = 0;
@@ -133,10 +133,14 @@ void writeImage(std::size_t& written, const char* name, const ReportedImage& ima
     }
 }
 
+void noteCode(Frame& report, std::uint64_t program) {
+    if (std::find(report.code.begin(), report.code.end(), program) == report.code.end()) report.code.push_back(program);
+}
+
 void writeCode(const Frame& report, const PictureSources& sources) {
     constexpr std::size_t LineWords = 512;
     std::size_t written = 0;
-    for (const auto program : report.compute) {
+    for (const auto program : report.code) {
         const auto code = sources.code ? sources.code(program) : std::vector<std::uint32_t>{};
         const bool kept = written + code.size() * 8u <= PictureReport::MostCodeBytes;
         write(format("[picture] code of program 0x%llx, %zu words%s\n", wide(program), code.size(), kept ? "" : ", left out"));
@@ -175,7 +179,7 @@ void finish(const Frame& report, const PictureSources& sources) {
     }
     writeCode(report, sources);
     if (!report.meshes.empty()) write(GpuPace::Describe(report.meshes, sources.read, PictureReport::MostMemoryBytes));
-    write(format("[picture] report ends: %zu draws, %zu dispatches, %zu graphics programs, %zu compute programs, %zu depth surfaces, %zu images, %zu KB of image text\n", report.draws, report.dispatches, report.programs.size(), report.compute.size(), depths, images, written >> 10u));
+    write(format("[picture] report ends: %zu draws, %zu dispatches, %zu graphics programs, %zu programs as code, %zu depth surfaces, %zu images, %zu KB of image text\n", report.draws, report.dispatches, report.programs.size(), report.code.size(), depths, images, written >> 10u));
 }
 
 }
@@ -258,7 +262,7 @@ void PictureReport::NoteDispatch(const GpuWork& work, const ShaderRecompiler::Re
     std::lock_guard lock(report.mutex);
     if (!Active()) return;
     writeLine(report, format("[picture] dispatch %zu after draw %zu program=0x%llx %ux%ux%u indirect=0x%llx", report.dispatches++, report.draws, wide(work.program), work.x, work.y, work.z, wide(work.arguments)) + describeProgram(report, program));
-    if (std::find(report.compute.begin(), report.compute.end(), work.program) == report.compute.end()) report.compute.push_back(work.program);
+    noteCode(report, work.program);
 }
 
 void PictureReport::NoteProgram(std::uint64_t address, std::uint64_t variant, const std::function<std::string()>& text) {
@@ -266,13 +270,15 @@ void PictureReport::NoteProgram(std::uint64_t address, std::uint64_t variant, co
     std::lock_guard lock(report.mutex);
     if (!Active()) return;
     writeLine(report, format("[picture] variant 0x%llx is program 0x%llx\n", wide(variant), wide(address)));
-    if (!report.programs.insert(address).second || report.programBytes >= MostProgramBytes) return;
+    if (!report.programs.insert(address).second) return;
+    if (report.programBytes >= MostProgramBytes) return noteCode(report, address);
     std::string request;
     try {
         request = text();
     } catch (const std::exception& error) {
         request = std::string("not written: ") + error.what();
     }
+    if (request.size() > MostRequestBytes) return noteCode(report, address);
     report.programBytes += request.size();
     write(format("[picture] program 0x%llx, shader part of %zu bytes\n", wide(address), request.size()) + request + "\n[picture] program ends\n");
 }
