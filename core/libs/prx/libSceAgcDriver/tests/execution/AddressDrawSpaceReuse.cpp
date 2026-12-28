@@ -397,9 +397,9 @@ struct Scene {
         Fetch(vertices, offset);
     }
 
-    void Fetch(Pages& source, std::size_t offset) {
+    void Fetch(Pages& source, std::size_t offset, std::size_t bytes = BlockBytes) {
         const auto address = source.Address(offset);
-        const std::vector<std::uint32_t> userData{static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu) | (16u << 16u), static_cast<std::uint32_t>((BlockBytes - offset) / 16u), 0x01016facu};
+        const std::vector<std::uint32_t> userData{static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu) | (16u << 16u), static_cast<std::uint32_t>((bytes - offset) / 16u), 0x01016facu};
         const std::array<ShaderRecompiler::MemoryRegion, 1> vertexMemory{{{code.Address(VertexCodeOffset), std::as_bytes(std::span(VertexCode))}}};
         ShaderRecompiler::RecompileRequest vertex{
             {ShaderStage::Vertex, code.Address(VertexCodeOffset), VertexCode, 0, {}},
@@ -628,6 +628,62 @@ void MovedVertices(Scene& scene) {
     scene.spare.Register(true);
     scene.Fetch(0);
     Require(scene.DrawnColor() == 180, "address draw space reuse: the draw after the vertex buffer moved back did not read the guest constant");
+}
+
+void ExpectSpanningDraws(Scene& scene, Pages& source, std::size_t firstVertex, bool reusable) {
+    std::memcpy(source.Data() + firstVertex, Triangle.data(), sizeof(Triangle));
+    scene.Store(scene.constants, 0, 60);
+    scene.Fetch(source, firstVertex, firstVertex + sizeof(Triangle));
+    Require(scene.DrawnColor() == 60, "address draw space reuse: the first draw with a vertex buffer over two imports did not read the guest constant");
+    static_cast<void>(scene.DrawnColor());
+    const Outcomes outcomes;
+    for (const std::uint8_t level : {std::uint8_t{61}, std::uint8_t{62}, std::uint8_t{63}}) {
+        scene.Store(scene.constants, 0, level);
+        const auto color = scene.DrawnColor();
+        Require(color == level, "address draw space reuse: a repeated draw with a vertex buffer over two imports read " + std::to_string(color) + " instead of " + std::to_string(level));
+    }
+    const auto reused = outcomes[AgcDriver::Graphics::AddressDrawReuse::Reused];
+    Require(reused == (reusable ? 3u : 0u), "address draw space reuse: " + std::to_string(reused) + " of 3 repeated draws with a vertex buffer over two imports were reused");
+    std::memset(source.Data() + firstVertex, 0, sizeof(Triangle));
+    std::memset(scene.pixels.Data(), 0, TargetLayout.Bytes());
+    Require(scene.DrawnColor() == 0, "address draw space reuse: a draw after both parts of its vertex buffer changed still used the old vertices");
+    std::memcpy(source.Data() + firstVertex, Triangle.data(), sizeof(Triangle));
+    Require(scene.DrawnColor() == 63, "address draw space reuse: a draw after both parts of its vertex buffer came back did not draw");
+    scene.Fetch(0);
+    Require(scene.DrawnColor() == 63, "address draw space reuse: the draw after the vertex buffer left the two imports did not read the guest constant");
+}
+
+void SpanningVertices(Scene& scene) {
+    constexpr std::size_t FirstVertex = BlockBytes - 16;
+    static const bool enabled = std::getenv("APS5_NO_SPANNING_VIEW_REUSE") == nullptr && !AgcDriver::Graphics::ShaderResources::SpaceReuseDisabled();
+    {
+        Pages pair{2 * BlockBytes};
+        pair.Register(true, BlockBytes);
+        GuestAllocations::Mutation().Add(pair.Data() + BlockBytes, BlockBytes, true, false, true);
+        ExpectSpanningDraws(scene, pair, FirstVertex, false);
+        scene.Wait();
+        GuestAllocations::Mutation().Remove(pair.Data() + BlockBytes);
+    }
+    struct Pieces {
+        Pieces() {
+            AgcDriver::Graphics::SetHostImportRangeWindow(BlockBytes);
+            AgcDriver::Graphics::SetHostImportMaxBytes(2 * BlockBytes);
+        }
+        ~Pieces() {
+            AgcDriver::Graphics::SetHostImportRangeWindow(64ull << 20u);
+            AgcDriver::Graphics::SetHostImportMaxBytes(0);
+        }
+    } pieces;
+    Pages large{6 * BlockBytes};
+    large.Register(false);
+    ExpectSpanningDraws(scene, large, FirstVertex, enabled);
+    ExpectSpanningDraws(scene, large, BlockBytes - 32, enabled);
+    scene.Wait();
+    large.Unregister();
+    Require(scene.DrawnColor() == 63, "address draw space reuse: a draw after an allocation with several imports was freed did not read the guest constant");
+    large.Register(false);
+    ExpectSpanningDraws(scene, large, FirstVertex, enabled);
+    scene.Wait();
 }
 
 void FaultPerUse(Scene& scene) {
@@ -1183,7 +1239,7 @@ struct NamedCase {
     Case run;
 };
 
-constexpr std::array<NamedCase, 19> DefaultCases{{
+constexpr std::array<NamedCase, 20> DefaultCases{{
     {"unchanged", UnchangedInputs},
     {"cpu-write", CpuWrite},
     {"idle-free", IdleFree},
@@ -1191,6 +1247,7 @@ constexpr std::array<NamedCase, 19> DefaultCases{{
     {"replaced-read", ReplacedRead},
     {"no-recipe", NoRecipe},
     {"moved-vertices", MovedVertices},
+    {"spanning-vertices", SpanningVertices},
     {"fault-per-use", FaultPerUse},
     {"counters", Counters},
     {"pending-snapshot-write", PendingSnapshotWrite},

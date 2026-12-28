@@ -556,6 +556,7 @@ public:
     enum class OwnParts : std::uint8_t { None, NoSpace, SpaceCopies, SparseMirrors, Snapshot, AcrossImports, OutsideSpace };
     OwnParts OwnPartsBesideSpace() const;
     bool OwnPartsDirect() const;
+    std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> SpacePartsInPlace() const;
     std::shared_ptr<const void> ReleaseSpace();
     bool RetakeSpace();
     bool RebaseSpace();

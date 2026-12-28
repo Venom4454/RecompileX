@@ -88,11 +88,27 @@ void Check() {
     Require(run.outcome == Compare::Unmapped && run.last == 2 && absent.Marked() == 0, "captured run: unmapped regions were not reported");
 }
 
+void Spans() {
+    using AgcDriver::DriverDetail::CapturedSpan;
+    using AgcDriver::DriverDetail::CapturedSpanGroup;
+    using AgcDriver::DriverDetail::MergeCapturedSpans;
+    std::vector<CapturedSpan> spans;
+    MergeCapturedSpans(spans);
+    Require(spans.empty(), "captured spans: nothing became something");
+    spans = {{400, 416}, {100, 116}, {116, 132}, {104, 108}, {300, 316}, {308, 340}, {100, 116}};
+    MergeCapturedSpans(spans);
+    Require(spans == std::vector<CapturedSpan>{{100, 132}, {300, 340}, {400, 416}}, "captured spans: neighbours and overlaps were not merged, or a gap was closed");
+    spans = {{0x10000, 0x10010}, {0x10020, 0x10030}, {0x1fff0, 0x20000}, {0x1fff8, 0x20008}, {0x50000, 0x90000}, {0x90010, 0x90020}};
+    Require(CapturedSpanGroup(spans, 0) == 3, "captured spans: a group passed its size or stopped early");
+    Require(CapturedSpanGroup(spans, 3) == 4 && CapturedSpanGroup(spans, 4) == 5 && CapturedSpanGroup(spans, 5) == 6, "captured spans: a far or large span joined a group");
+}
+
 }
 
 int main() {
     try {
         Check();
+        Spans();
         std::cout << "captured run tests passed\n";
         return 0;
     } catch (const std::exception& error) {

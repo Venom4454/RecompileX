@@ -638,7 +638,7 @@ BOOL AttachWindow(UIWindow* window) {
     Report(enabled ? @"draws are prepared on more cores" : @"draws are prepared on fewer cores");
     if (!enabled) return;
     setenv("APS5_DRAW_PIPELINE", "1", 0);
-    setenv("APS5_PIPELINED_DRAWS", "32", 0);
+    setenv("APS5_PIPELINED_DRAWS", "96", 0);
     setenv("APS5_PIPELINE_DISPATCH", "1", 0);
     setenv("APS5_PIPELINE_DISPATCH_MISSES", "1", 0);
 }

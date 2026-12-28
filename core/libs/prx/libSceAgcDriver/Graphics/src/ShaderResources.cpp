@@ -4061,7 +4061,9 @@ void ShaderResources::noteReusable() {
         bool largeData = false;
         ~Refusal() { resources.countSpaceRefusal(perUse, largeData); }
     } refusal{*this};
-    const bool spaceReusable = !htileClear.has_value() && drawBuild && usesBda && bdaReadOnly && !SpaceReuseDisabled() && guestMemory.SpaceOnly() && !guestMemory.HasCopiedWrites() && multisampleSources.empty() && !(bda != nullptr && LoopGuardEnabled());
+    const bool spaceCandidate = !htileClear.has_value() && drawBuild && usesBda && bdaReadOnly && !SpaceReuseDisabled();
+    const auto spaceParts = spaceCandidate ? guestMemory.SpacePartsInPlace() : std::nullopt;
+    const bool spaceReusable = spaceCandidate && (guestMemory.SpaceOnly() || spaceParts.has_value()) && !guestMemory.HasCopiedWrites() && multisampleSources.empty() && !(bda != nullptr && LoopGuardEnabled());
     // Taken whether or not the object turns out reusable: the lookups' records are this build's.
     captureValidation(spaceReusable);
     reusable = false;
@@ -4081,6 +4083,16 @@ void ShaderResources::noteReusable() {
         return;
     }
     if (spaceReusable) {
+        if (spaceParts.has_value()) {
+            for (const auto& [begin, end] : *spaceParts) {
+                const auto serial = HostImportSerial(context, begin, static_cast<std::size_t>(end - begin), false);
+                if (serial == 0) {
+                    directRegions.clear();
+                    return;
+                }
+                directRegions.push_back({begin, end, serial});
+            }
+        }
         spaceReuse = true;
         reusable = true;
         return;

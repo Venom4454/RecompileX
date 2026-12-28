@@ -16,6 +16,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libc/include/HostThreadLocal.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/State.hpp"
@@ -162,14 +163,29 @@ bool Driver::capturedCurrent(std::span<const ShaderRecompiler::MemoryRegion> cap
         const auto address = region.guestAddress;
         return ((address >= code.codeAddress && address < code.codeAddress + code.code.size() * sizeof(std::uint32_t)) || (!code.header.empty() && address >= code.headerAddress && address < code.headerAddress + code.header.size())) && (linking == nullptr || !linking->Overlaps(address, region.bytes.size()));
     };
+    struct CapturedSpans {};
+    auto& spans = HostThreadLocal<std::vector<std::pair<std::uint64_t, std::uint64_t>>, CapturedSpans>();
+    spans.clear();
     for (const auto& region : captured) {
-        const auto address = region.guestAddress;
-        const auto bytes = region.bytes.size();
-        if (bytes == 0) continue;
-        if (registered(region)) continue;
-        if (Driver::QueryPendingSpan(address, bytes, {}) != ShaderMemory::PendingWrite::None || !GuestMemory::Accessible(reinterpret_cast<const void*>(address), bytes)) return false;
-        GuestMemory::GuardRead(address, bytes);
-        GuestMemory::FlushGpuWrites(address, bytes);
+        if (region.bytes.empty() || registered(region)) continue;
+        spans.emplace_back(region.guestAddress, region.guestAddress + region.bytes.size());
+    }
+    static const bool apart = std::getenv("APS5_CHECK_CAPTURES_APART") != nullptr;
+    if (!apart) MergeCapturedSpans(spans);
+    for (std::size_t first = 0; first < spans.size();) {
+        const auto last = apart ? first + 1u : CapturedSpanGroup(spans, first);
+        const auto address = spans[first].first;
+        const auto bytes = static_cast<std::size_t>(spans[last - 1u].second - address);
+        const auto clear = [](std::uint64_t begin, std::size_t length) { return Driver::QueryPendingSpan(begin, length, {}) == ShaderMemory::PendingWrite::None && GuestMemory::Accessible(reinterpret_cast<const void*>(begin), length); };
+        const bool whole = last - first > 1u && clear(address, bytes) && Graphics::Recorder::CanReadWithoutFlush(address, bytes);
+        for (auto at = first; at < last; ++at) {
+            const auto [begin, end] = spans[at];
+            const auto length = static_cast<std::size_t>(end - begin);
+            if (!whole && !clear(begin, length)) return false;
+            GuestMemory::GuardRead(begin, length);
+            if (!whole) GuestMemory::FlushGpuWrites(begin, length);
+        }
+        first = last;
     }
     std::vector<VouchedRegions> vouched;
     if (linking != nullptr && vouchedValidation() && !validateLegacy()) linking->VouchRegions(captured, vouched);

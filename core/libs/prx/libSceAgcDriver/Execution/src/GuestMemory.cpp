@@ -562,13 +562,23 @@ void CountWriteCaller(const void* returnAddress) {
     CountCaller(Profile().writeCallers, sampled, 16, returnAddress);
 }
 
+constexpr std::uint32_t TimedAccessEvery = 16;
+
+bool timesThisAccess() {
+    thread_local std::uint32_t accesses = 0;
+    return MemoryProfiled() && ++accesses % TimedAccessEvery == 0;
+}
+
 class TimedAccess {
 public:
-    TimedAccess(MemoryCounterKind kind, std::uint64_t bytes) : kind(kind), bytes(bytes), start(MemoryProfiled() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
+    TimedAccess(MemoryCounterKind kind, std::uint64_t bytes) : kind(kind), bytes(bytes), timed(timesThisAccess()), start(timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
     ~TimedAccess() {
-        if (!MemoryProfiled()) return;
+        if (!timed) {
+            if (MemoryProfiled()) CounterFor(kind).Add(bytes, 0, SharedMemoryCounters());
+            return;
+        }
         const auto now = std::chrono::steady_clock::now();
-        CounterFor(kind).Add(bytes, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count()), SharedMemoryCounters());
+        CounterFor(kind).Add(bytes, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count()) * TimedAccessEvery, SharedMemoryCounters());
         auto& state = Profile();
         const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
         auto last = state.lastReport.load();
@@ -602,6 +612,7 @@ public:
 private:
     MemoryCounterKind kind;
     std::uint64_t bytes;
+    bool timed;
     std::chrono::steady_clock::time_point start;
 };
 

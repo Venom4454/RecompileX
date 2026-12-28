@@ -65,4 +65,22 @@ CapturedRun CompareCapturedRun(std::span<const ShaderRecompiler::MemoryRegion> r
     return run;
 }
 
+void MergeCapturedSpans(std::vector<CapturedSpan>& spans) {
+    if (spans.empty()) return;
+    if (!std::ranges::is_sorted(spans)) std::ranges::sort(spans);
+    std::size_t kept = 0;
+    for (std::size_t index = 1; index < spans.size(); ++index) {
+        if (spans[index].first <= spans[kept].second) spans[kept].second = std::max(spans[kept].second, spans[index].second);
+        else spans[++kept] = spans[index];
+    }
+    spans.resize(kept + 1u);
+}
+
+std::size_t CapturedSpanGroup(std::span<const CapturedSpan> spans, std::size_t first) {
+    constexpr std::uint64_t GroupBytes = 65536;
+    auto last = first + 1u;
+    while (last < spans.size() && spans[last].second - spans[first].first <= GroupBytes) ++last;
+    return last;
+}
+
 }

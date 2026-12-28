@@ -7198,6 +7198,23 @@ bool GuestBufferMemory::OwnPartsDirect() const {
     return std::all_of(regions.begin(), regions.end(), [](const Region& region) { return region.direct != nullptr; });
 }
 
+std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> GuestBufferMemory::SpacePartsInPlace() const {
+    if (!uploaded || committed || space == nullptr || !lease.empty() || !space->sparseMirrors.empty() || !space->copied.empty()) return std::nullopt;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> parts;
+    if (regions.empty()) return parts;
+    static const bool disabled = std::getenv("APS5_NO_SPANNING_VIEW_REUSE") != nullptr;
+    if (disabled || !writes.empty()) return std::nullopt;
+    auto& state = Imports();
+    std::lock_guard lock(state.mutex);
+    if (state.device != context.device) return std::nullopt;
+    for (const auto& region : regions) {
+        if (region.direct == nullptr || region.mirror != nullptr || region.buffer != nullptr || region.gpuCopy || region.deviceLocal || region.overlay || region.sparse || region.runCut || region.atomic || region.swept) return std::nullopt;
+        if (findImport(state, region.begin, region.end) != region.direct) return std::nullopt;
+        parts.emplace_back(region.begin, region.end);
+    }
+    return parts;
+}
+
 bool GuestBufferMemory::SpaceHeld() const {
     GuestMemory::AssertGpuLockHeld("GuestBufferMemory::SpaceHeld");
     return space != nullptr;

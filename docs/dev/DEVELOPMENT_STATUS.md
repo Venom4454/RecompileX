@@ -1,5 +1,45 @@
 # RecompileX development status
 
+## PRAGMATA after the second December 28 pass: the opening is fast, the title waits on itself
+
+The log of `af17a33b` is a warm start: 550 stored pipelines were rebuilt in 0.8 s. The opening shows 30 to
+38 pictures per second for its first 30 seconds, then 10 to 26. The title screen stays at 4 to 5.
+
+**What the log showed**
+
+- *End of the second loading screen.* Nothing is loaded that could be loaded once. The title's own scene
+  starts to render behind the loading picture: from about 15 draws per picture to over 100, and from 25 to 70 ms of GPU
+  time. It never stops after that, so the title screen has the same rate.
+- *Title.* The GPU is idle for two thirds of a picture. The packet thread runs 21 % of the time, the commit
+  thread 35 %, the compute queue 46 %. The rest is waiting for each other. In 10 seconds the packet
+  thread waits 2.6 s for queued draws to be committed, 1.4 s for room in the queue, 2.0 s for results of
+  the GPU and 1.4 s for the compute queue.
+- The commit thread spends 2.1 of 5.6 seconds on 1,664 address-based draws at 1.3 ms each; a reused draw
+  takes 0.17 ms. All were refused because a buffer view crosses the edge of two imports, bound in place.
+- Checking the memory of a compute dispatch that was resolved ahead takes 0.5 ms, more than resolving it.
+- The changes of `af17a33b` worked: buffer fills take 24 ms per 10 seconds on the packet thread (1,103
+  before), `COPY_DATA` no longer shows up, evicted storage images write back 8 MiB (1,611 before), and
+  `[gputime]` names programs again.
+
+**Changes** (none touches the shader recompiler, so saved shaders stay valid)
+
+- Address-based draws whose view crosses two imports keep their resources for reuse when every extra part is
+  bound in place. The parts are checked like the ranges of a reused compute dispatch
+  (`APS5_NO_SPANNING_VIEW_REUSE`).
+- Memory captured ahead is checked in merged spans of up to 64 KiB when nothing is pending there, instead
+  of one query and one flush per captured word range (`APS5_CHECK_CAPTURES_APART`).
+- The player queues up to 96 draws between the packet and the commit thread instead of 32.
+- `[guestmem]` times one access in 16. Reading the clock twice for each access took about a tenth of the
+  compute queue's time while the diagnostics are on.
+
+**Validation** on Linux with lavapipe. The 62 driver test programs match the previous results in three
+modes. A new case draws with a vertex view across two import pieces, changes both sides, frees and maps
+the memory again, and fails without the change. The tests of address-based draws and passes, which crash on
+lavapipe because it does not guard loads through a null address, ran for the first time here with a
+local helper that answers such loads with zero: all 15 pass, including the mode that rebuilds every served
+draw and compares it. 70 more variants of address tables, captures and linked code pass. Nothing ran on an
+Apple GPU.
+
 ## PRAGMATA after the first run of the December 28 pass: causes found, fixes awaiting a player build
 
 The log of `a8277875` is the first run after the shader recompiler changed: 0 of 8,174 shaders came from

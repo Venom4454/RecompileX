@@ -1,6 +1,21 @@
 # Development tasks
 
-## PRAGMATA performance: next steps after the second December 28 pass
+## PRAGMATA performance: next steps after the third December 28 pass
+
+**P0.** The user builds the player and sends the log of a run that stays on the title screen for a minute.
+
+1. Compare `[rescache] address-based draws` (reused against refused), `[draws]` kind `BDA`, `[draw] pipelined`
+   (drains and waiting for room), the `key` phase of `[dispatch] driver phases other queues`, and pictures per second.
+2. If address-based draws are now reused and the title is still slow, the serial chain is next: about four
+   times per picture the packet thread waits for all queued draws and then for the GPU to read indirect
+   arguments. Half of those reads return the bytes that were there before.
+3. Compute queue: indirect dispatches that use the address table are built anew each time (0.75 ms in the
+   device call). Give them the reuse that draws have.
+4. Command buffers: about 40 per picture. Each costs processor time in MoltenVK and in four system threads.
+5. GPU: 70 ms per picture caps the title at 14 pictures per second. Render targets that share memory are
+   written back and loaded again, about 250 MiB each way per picture.
+
+## PRAGMATA performance: next steps after the second December 28 pass (historical)
 
 **P0.** The user builds the player, starts PRAGMATA twice and sends the second log. The first start may
 still build shaders the last run did not reach. No saved shader is discarded by this pass.
