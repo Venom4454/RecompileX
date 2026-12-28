@@ -50,7 +50,7 @@ std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage = false);
 std::uint64_t ReleaseOldTextures(std::uint64_t bytes);
 std::uint64_t RecentStorageLimit(std::uint64_t budget, std::uint64_t held, std::uint64_t spare, std::uint64_t missing);
 void OverrideRecentStorageRoomForTest(std::uint64_t bytes);
-std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents);
+std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents, std::uint64_t idleBatches = 0);
 std::uint64_t ReleaseIdleSampledTextures(std::uint64_t idlePresents);
 std::vector<std::pair<std::uint64_t, std::uint64_t>> SampledSurfaceSpans();
 std::uint64_t StorageReclaimScans();
@@ -349,6 +349,7 @@ public:
         std::shared_ptr<std::atomic<bool>> ownRecord;
     };
     std::shared_ptr<DrawUse> BeginDrawUse(Recorder& recorder) const;
+    void NoteDrawUse(const Recorder& recorder, const DrawUse* use) const;
     void CompleteDrawUse(const DrawUse& use) const;
     void BindDrawUse(VkCommandBuffer commands, VkPipelineLayout layout, const DrawUse* use, CommandState* recording = nullptr) const;
     std::shared_ptr<DrawBindings> PrepareDrawBindings(Recorder& recorder, std::span<const MovedBuffer> moved = {}, bool movedOnly = false, const BdaResources* faultRecord = nullptr) const;
@@ -386,6 +387,7 @@ public:
     bool StorePages() const;
     bool SpaceReuse() const { return spaceReuse; }
     static bool SpaceReuseDisabled();
+    static bool DispatchSpaceReuseDisabled();
     bool BdaReadOnly() const { return usesBda && bdaReadOnly; }
     bool RetakeSpace() { return guestMemory.RetakeSpace(); }
     bool RebaseSpace();
@@ -453,7 +455,7 @@ public:
     const std::vector<std::uint64_t>& MultisampleSources() const { return multisampleSources; }
     static bool NeverReusable(std::span<const CompiledShader> shaders);
     static std::uint64_t DepthGuardRefusals();
-    static std::string TakeSpaceRefusals();
+    static std::string TakeSpaceRefusals(bool draws);
     const std::vector<std::shared_ptr<Texture>>& SampledTextures() const { return textures; }
     static std::size_t LookupLogCapacity();
     bool ChecksFaults() const { return bda != nullptr; }

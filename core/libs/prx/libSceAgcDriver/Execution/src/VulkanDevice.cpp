@@ -6116,6 +6116,10 @@ ResourceCache::Key DispatchContentKey(const Graphics::CompiledShader& shader, Vk
     return key;
 }
 
+bool ReusesAddressBuild(const ShaderRecompiler::RecompileResult& shader) {
+    return !Graphics::ShaderResources::DispatchSpaceReuseDisabled() && std::any_of(shader.bindings.begin(), shader.bindings.end(), [](const ShaderRecompiler::DescriptorBinding& binding) { return binding.role == ShaderRecompiler::DescriptorRole::BdaPagetable; });
+}
+
 // The phases of VulkanDevice::dispatch (APS5_PROFILE_DRAW), followed by one row per image lookup
 // outcome (Graphics::LookupOutcomes) on the [indirect] line.
 enum DispatchPhase : std::size_t { PhaseReap, PhaseResources, PhaseResourcesInsert, PhaseResourcesComplete, PhaseResourcesImages, PhaseResourcesUpload, PhaseResourcesDescriptors, PhaseResourcesOther, PhaseResourcesALocked, PhaseResourcesAddress, PhaseResourcesAUnlocked, PhaseResourcesRevalidate, PhaseResourcesFullBuild, PhaseResourcesHookWaits, PhaseProof, PhasePipeline, PhaseDecide, PhaseArgumentRead, PhaseRecordCommands, PhaseRecordKeeps, PhaseRecordDataRefresh, PhaseRecordBind, PhaseRecordMarks, PhaseRecordCompletion, PhaseRecord, PhaseSync, DispatchPhaseCount };
@@ -6356,6 +6360,21 @@ DispatchMoveCounters& DispatchMoves() {
     return counters;
 }
 
+void reportAddressDispatches() {
+    using Reuse = Graphics::AddressDrawReuse;
+    static Graphics::AddressDrawReuseCounts seen{};
+    const auto counts = Graphics::AddressDispatchReuseCounters();
+    const auto since = [&](Reuse outcome) { return static_cast<unsigned long long>(counts[static_cast<std::size_t>(outcome)] - seen[static_cast<std::size_t>(outcome)]); };
+    std::string refused;
+    for (auto outcome = static_cast<std::size_t>(Reuse::NotReadOnly); outcome < counts.size(); ++outcome) {
+        if (counts[outcome] == seen[outcome]) continue;
+        refused += std::string(refused.empty() ? " " : ", ") + Graphics::AddressDrawReuseName(static_cast<Reuse>(outcome)) + " " + std::to_string(since(static_cast<Reuse>(outcome)));
+    }
+    const auto kept = Graphics::ShaderResources::TakeSpaceRefusals(false);
+    if (since(Reuse::Reused) + since(Reuse::Built) != 0 || !refused.empty() || !kept.empty()) AgcDriver::ProfilePrint_nid_no_patch("[rescache] address-based dispatches (10 s): reused %llu, built %llu; refused:%s; not kept because of: %s\n", since(Reuse::Reused), since(Reuse::Built), refused.empty() ? " none" : refused.c_str(), kept.empty() ? "nothing" : kept.c_str());
+    seen = counts;
+}
+
 void reportDispatchMove() {
     auto& moves = DispatchMoves();
     const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -6563,6 +6582,8 @@ struct RecordedDispatch {
     bool resourceKeyMatched = false;
     bool indirect = false;
     std::shared_ptr<Graphics::ShaderResources::DrawBindings> bindings{};
+    std::shared_ptr<Graphics::ShaderResources::DrawUse> use{};
+    std::shared_ptr<std::shared_ptr<const void>> spaceKeep{};
     std::uint64_t cpuArguments = 0;
     int cpuReason = 0;
     std::array<std::uint32_t, 3> threadGroup{};
@@ -6581,6 +6602,8 @@ struct DispatchCompletion {
     bool fromCache;
     double revalidateMs;
     const std::shared_ptr<Graphics::ShaderResources::DrawBindings>& overlay;
+    const std::shared_ptr<Graphics::ShaderResources::DrawUse>& use;
+    const std::shared_ptr<std::shared_ptr<const void>>& spaceKeep;
     std::uint64_t lookupsBefore;
     DispatchTimer& timer;
     PerformanceTimer& timing;
@@ -6745,10 +6768,11 @@ std::shared_ptr<PreparedDispatch> VulkanDevice::PrepareDispatch(const ShaderReco
         phaseStart = now;
     };
     if (!htileClear.has_value() && ResourceCacheEnabled() && shader.PipelineVariantId() != 0) {
-        prepared->key = DispatchContentKey(compute, context.device);
+        prepared->exact = ReusesAddressBuild(shader);
+        prepared->key = DispatchContentKey(compute, context.device, !prepared->exact);
         phase(PreparedDispatch::PrepareKey);
         cached = state->resourceCache.Find(prepared->key);
-        if (cached != nullptr && DispatchMove()) {
+        if (cached != nullptr && DispatchMove() && !prepared->exact) {
             Graphics::ShaderResources::MoveProof proof;
             if (!cached->MovedDispatchBuffers(compute, nullptr, DispatchMoveBytes(), proof).has_value()) {
                 DispatchMoves().filtered[static_cast<std::size_t>(proof.refusal)].fetch_add(1, std::memory_order_relaxed);
@@ -7077,6 +7101,10 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     recorder.Keep(record.objects);
     if (record.resources != nullptr) record.resources->KeepStorageImageBytes(recorder);
     recorder.Keep(record.resources);
+    if (record.spaceKeep != nullptr) {
+        recorder.Keep(record.spaceKeep);
+        resources.NoteDrawUse(recorder, record.use.get());
+    }
     if (record.resources != nullptr) recorder.KeepBytes(record.resources.get(), record.resources->CopiedBytes());
     if (record.bindings != nullptr) {
         recorder.Keep(record.bindings);
@@ -7387,8 +7415,9 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     const bool completionNeeded = resources.NeedsCompletion() || record.htileClear.has_value();
     if (completionNeeded && resources.Reusable()) {
         auto kept = record.resources;
-        recorder.OnComplete([kept, htileClear = record.htileClear, htileDispatch] {
-            kept->CheckFaults();
+        recorder.OnComplete([kept, use = record.use, htileClear = record.htileClear, htileDispatch] {
+            if (use != nullptr) kept->CompleteDrawUse(*use);
+            else kept->CheckFaults();
             if (htileClear.has_value()) Graphics::CompleteHtileDepthClear(*htileDispatch, htileClear->first, htileClear->second);
         });
     } else if (completionNeeded) {
@@ -7698,6 +7727,16 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
     bool refusedMove = false;
     double revalidateMs = 0;
     std::shared_ptr<Graphics::ShaderResources::DrawBindings> overlay;
+    struct HeldSpace {
+        const std::shared_ptr<Graphics::ShaderResources>& resources;
+        const std::unique_ptr<Graphics::Recorder>& recorder;
+        std::shared_ptr<std::shared_ptr<const void>> kept;
+        ~HeldSpace() {
+            if (resources == nullptr || !resources->SpaceReuse() || !resources->SpaceHeld()) return;
+            if (kept != nullptr) *kept = resources->ReleaseSpace();
+            else resources->HoldSpaceThrough(recorder->Id(), recorder->OpenSerial());
+        }
+    } heldSpace{resources, state->recorder, nullptr};
     // The batches the pre-sync (PrepareDispatch) waited for are reaped first: their completions
     // (CPU write-backs) land before stage B or a cached object's Revalidate reads, and the flush
     // hook then finds nothing pending over their surfaces.
@@ -7773,7 +7812,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
         }
         if (cacheable) {
             ++d.cacheMisses;
-            if (prepared->exact) noteRefusalBuild(resources->Reusable());
+            if (prepared->exact && !ReusesAddressBuild(shader)) noteRefusalBuild(resources->Reusable());
             if (resources->Reusable()) insert();
         }
     } else if (cacheable) {
@@ -7781,8 +7820,9 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
         // object it found: revalidated as a map hit would be (an entry replaced meanwhile is left
         // alone by the pointer-conditional Remove). APS5_NO_PREPARED_FIND=1 looks the key up again.
         static const bool preparedFind = std::getenv("APS5_NO_PREPARED_FIND") == nullptr;
-        bool exactEntry = prepared != nullptr && prepared->exact;
-        contentKey = prepared != nullptr && !prepared->key.empty() ? std::move(prepared->key) : DispatchContentKey(shaders[0], context.device);
+        const bool addressBuild = ReusesAddressBuild(shader);
+        bool exactEntry = addressBuild || (prepared != nullptr && prepared->exact);
+        contentKey = prepared != nullptr && !prepared->key.empty() ? std::move(prepared->key) : DispatchContentKey(shaders[0], context.device, !addressBuild);
         auto cached = preparedFind && prepared != nullptr && prepared->cached != nullptr ? std::move(prepared->cached) : state->resourceCache.Find(contentKey);
         if (cached != nullptr && DispatchMove() && !exactEntry && cached->MovedInputsPending(shaders[0])) {
             auto& moves = DispatchMoves();
@@ -7793,8 +7833,14 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
             exactEntry = true;
             cached = state->resourceCache.Find(contentKey);
         }
+        std::optional<Graphics::AddressDrawReuse> refusedSpace;
+        const bool takesSpace = cached != nullptr && cached->SpaceReuse();
+        if (takesSpace) refusedSpace = Graphics::TakeReusedSpace(*cached, snapshots);
+        const auto releaseSpace = [](Graphics::ShaderResources* held) { static_cast<void>(held->ReleaseSpace()); };
+        std::unique_ptr<Graphics::ShaderResources, decltype(releaseSpace)> takenSpace(takesSpace && !refusedSpace.has_value() ? cached.get() : nullptr, releaseSpace);
+        if (refusedSpace == Graphics::AddressDrawReuse::InUse) cached.reset();
         if (cached != nullptr) {
-            if (cached->Revalidate(shaders[0])) {
+            if (!refusedSpace.has_value() && cached->Revalidate(shaders[0])) {
                 bool usable = true;
                 if (DispatchMove() && !exactEntry) {
                     auto& moves = DispatchMoves();
@@ -7834,12 +7880,15 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
                     }
                 }
                 if (usable) {
-                    if (refusedMove || exactEntry) DispatchMoves().served.fetch_add(1, std::memory_order_relaxed);
+                    if (refusedMove || (exactEntry && !takesSpace)) DispatchMoves().served.fetch_add(1, std::memory_order_relaxed);
+                    static_cast<void>(takenSpace.release());
                     resources = std::move(cached);
                     fromCache = true;
                     ++d.cacheHits;
                 }
             } else {
+                if (takesSpace && !refusedSpace.has_value()) refusedSpace = Graphics::AddressDrawReuse::Revalidation;
+                takenSpace.reset();
                 state->resourceCache.Remove(contentKey, cached.get());
                 ++d.cacheInvalidated;
                 // Off the mutex with its batch, as an evicted entry (insert()).
@@ -7851,6 +7900,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
                 timer.add(PhaseResourcesRevalidate, revalidateMs);
             }
         }
+        if (takesSpace) Graphics::CountAddressDispatchReuse(refusedSpace.value_or(Graphics::AddressDrawReuse::Reused));
     }
     if (resources == nullptr) {
         const auto buildStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -7861,6 +7911,15 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
             if (refusedMove) noteRefusalBuild(resources->Reusable());
             if (resources->Reusable()) insert();
         }
+    }
+    if (!fromCache && cacheable && resources->SpaceReuse()) Graphics::CountAddressDispatchReuse(Graphics::AddressDrawReuse::Built);
+    std::shared_ptr<Graphics::ShaderResources::DrawUse> use;
+    if (resources->SpaceReuse()) {
+        use = resources->BeginDrawUse(*state->recorder);
+        if (use != nullptr && use->bindings != nullptr) overlay = use->bindings;
+        else if (overlay == nullptr) overlay = resources->PrepareDrawBindings(*state->recorder, {}, true);
+        if (overlay != nullptr && overlay->allocation.set == VK_NULL_HANDLE) overlay.reset();
+        heldSpace.kept = std::make_shared<std::shared_ptr<const void>>();
     }
     resources->PatchPushConstants(pushBytes);
     if (profile) timer.add(PhaseResourcesHookWaits, Graphics::Recorder::ThreadWaitedMs() - waitedBefore);
@@ -7879,6 +7938,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
     if (profile && std::chrono::steady_clock::now() - d.cacheReport > std::chrono::seconds(10)) {
         d.cacheReport = std::chrono::steady_clock::now();
         AgcDriver::ProfilePrint_nid_no_patch("[rescache] (cumulative): %llu hits, %llu misses, %llu invalidated, %zu entries (dispatch + draw); template hits: %llu refreshed the data buffers (revalidate %.1f ms), %llu had the same words, %llu paired their data bindings by number (no image table binding of their own); Find calls %llu, Touch calls %llu\n", static_cast<unsigned long long>(d.cacheHits), static_cast<unsigned long long>(d.cacheMisses), static_cast<unsigned long long>(d.cacheInvalidated), state->resourceCache.Size(), static_cast<unsigned long long>(d.templateRefreshed), d.templateRevalidateMs, static_cast<unsigned long long>(d.templateSameWords), static_cast<unsigned long long>(d.templateByNumber), static_cast<unsigned long long>(ResourceCache::Finds()), static_cast<unsigned long long>(ResourceCache::Touches()));
+        reportAddressDispatches();
         AgcDriver::ProfilePrint_nid_no_patch("[vk] deviceProc lookups inside the device call (cumulative): %llu (%.2f per dispatch); pre-dispatch barriers recorded %llu, skipped %llu; compute pipelines created %llu (%llu under the GPU mutex)\n", static_cast<unsigned long long>(d.procLookups), d.profiledDispatches != 0 ? static_cast<double>(d.procLookups) / static_cast<double>(d.profiledDispatches) : 0.0, static_cast<unsigned long long>(d.preBarriersRecorded), static_cast<unsigned long long>(d.preBarriersSkipped), static_cast<unsigned long long>(computePipelinesCreated.load(std::memory_order_relaxed)), static_cast<unsigned long long>(computePipelinesCreatedLocked.load(std::memory_order_relaxed)));
         reportRecipes();
         reportDispatchMove();
@@ -7897,7 +7957,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
         timing.Mark("pipeline_create");
         timer.phase(PhasePipeline);
     }
-    DispatchCompletion completion{context, shaders, pushStages, pushBytes, objects, resources, contentKey, cacheable, fromCache, revalidateMs, overlay, lookupsBefore, timer, timing, groupsText};
+    DispatchCompletion completion{context, shaders, pushStages, pushBytes, objects, resources, contentKey, cacheable, fromCache, revalidateMs, overlay, use, heldSpace.kept, lookupsBefore, timer, timing, groupsText};
     return recordCompletedDispatch(shader, x, y, z, arguments, programAddress, recipeOut, threadGroup, htileClear, completion);
 }
 
@@ -7926,6 +7986,8 @@ VulkanDevice::IndirectOutcome VulkanDevice::recordCompletedDispatch(const Shader
     record.resourceKeyMatched = fromCache;
     record.indirect = arguments != 0;
     record.bindings = overlay;
+    record.use = completion.use;
+    record.spaceKeep = completion.spaceKeep;
     record.threadGroup = threadGroup;
     if (arguments != 0) decideIndirect(record, outcome, groupsText);
     // The indirect hold total below still covers the whole call of a CPU-resolved one.
@@ -7980,7 +8042,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::recordCompletedDispatch(const Shader
     // object the resource cache serves under this content key (reusable: no lease, no copied
     // writes, every direct region import- or mirror-served), so a hit's proof is the template's
     // Revalidate and nothing needs completion work.
-    if (recipeOut != nullptr && DispatchRecipes() && cacheable && overlay == nullptr && resources->Reusable() && !resources->NeedsCompletion() && objects != nullptr && !contentKey.empty()) {
+    if (recipeOut != nullptr && DispatchRecipes() && cacheable && overlay == nullptr && resources->Reusable() && !resources->SpaceReuse() && !resources->NeedsCompletion() && objects != nullptr && !contentKey.empty()) {
         auto recipe = std::make_shared<Recipe>();
         recipe->device = state->device;
         recipe->templateRef = resources;

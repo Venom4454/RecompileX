@@ -1221,6 +1221,23 @@ void RunMode(AgcDriver::VulkanDevice& device, const Context& base, const Shaders
     const auto servedAgain = ReadStorage(base, layered, Width, Height, 2);
     Expect(servedAgain, StoredBits, std::string(name) + ": layered storage layer 0 after its copy was released", 0);
     Expect(servedAgain, 0x4000u, std::string(name) + ": layered storage layer 1 after its copy was released", 1);
+    layered.reset();
+    device.WaitIdle();
+    const auto batches = AgcDriver::Graphics::Recorder::SubmittedBatches();
+    static_cast<void>(AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents, 1));
+    Require(AgcDriver::Graphics::LayeredDepthCopyCount() != 0, std::string(name) + ": a layered depth copy was released by batches in the present that used it");
+    AgcDriver::Graphics::Recorder::CountPresent();
+    static_cast<void>(AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents, batches + 1));
+    Require(AgcDriver::Graphics::LayeredDepthCopyCount() != 0, std::string(name) + ": a layered depth copy was released before the batches had passed");
+    for (int submitted = 0; submitted < 3; ++submitted) {
+        Load(device, block.Plane(6), Shape{Format16Uint, Width, Height, Type2D, 0u, 0}, 0, afterValues);
+        device.WaitIdle();
+    }
+    Require(AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents, 1) != 0 && AgcDriver::Graphics::LayeredDepthCopyCount() == 0, std::string(name) + ": an unused layered depth copy outlived its batches");
+    layered = DepthSurfaceStorage(context, layeredWords, layeredResource, 0);
+    Require(layered != nullptr, std::string(name) + ": the layered storage view was not served after its batches");
+    device.WaitIdle();
+    Expect(ReadStorage(base, layered, Width, Height, 2), StoredBits, std::string(name) + ": layered storage layer 0 after its batches", 0);
 
     const auto guestDepth = Address(block.Plane(5));
     const auto guestWords = StorageView(guestDepth, Format16Uint, Type2DArray, 1u, 0);

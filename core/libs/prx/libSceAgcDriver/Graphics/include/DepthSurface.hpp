@@ -89,7 +89,7 @@ void RetireCoveredDepthSurfaces(VkDevice device, std::span<const std::pair<std::
 bool DepthSurfaceAt(std::uint64_t address);
 bool Depth16SurfaceAt(std::uint64_t address);
 std::size_t DropReplacedDepthSurfaces(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> replaced);
-std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents);
+std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents, std::uint64_t idleBatches = 0);
 void ReportDepthSurfaceMemory();
 bool DepthSurfaceOverlaps(VkDevice device, std::uint64_t address, std::uint64_t bytes);
 bool DepthSurfaceOverlapsAny(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges);

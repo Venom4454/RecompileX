@@ -7263,6 +7263,32 @@ void drawSnapshotEvictionTests(const Device& device) {
     std::memset(block, 0x5a, 16);
     CollectWrites(address, 16);
     Require(cache.ReusableDrawSnapshot(address, 16) == nullptr && cache.ReusableDrawSnapshot(address, 16) == nullptr, "a snapshot outlived a CPU store");
+    const auto submit = [&](std::uint64_t batches) {
+        for (std::uint64_t batch = 0; batch < batches; ++batch) {
+            static_cast<void>(cache.Commands());
+            cache.Submit();
+        }
+    };
+    const auto storage = std::make_shared<Buffer>(device.GetContext(), 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto fresh = CollectWrites(address, 8192);
+    const auto keep = [&](std::size_t size, Recorder::SnapshotUse use) { cache.KeepDrawSnapshot(address, size, fresh, registry, storage, use); };
+    static_cast<void>(cache.ReleaseDrawSnapshots(std::numeric_limits<std::uint64_t>::max(), 0));
+    submit(Recorder::UnusedSnapshotBatches);
+    static_cast<void>(cache.ReleaseDrawSnapshots(std::numeric_limits<std::uint64_t>::max(), 0));
+    Require(cache.DrawSnapshotBytes() == 0, "copies no batch used for a while outlived a release of all of them");
+    keep(1024, Recorder::SnapshotUse::Storage);
+    keep(2048, Recorder::SnapshotUse::Vertex);
+    submit(Recorder::UnusedSnapshotBatches / 2);
+    keep(4096, Recorder::SnapshotUse::Storage);
+    Require(cache.ReleaseDrawSnapshots(1, 0) == 0 && cache.DrawSnapshotBytes() == 1024 + 2048 + 4096, "a release took copies that were just used");
+    submit(Recorder::UnusedSnapshotBatches - Recorder::UnusedSnapshotBatches / 2);
+    Require(cache.ReusableDrawSnapshot(address, 1024) == storage, "a copy was not reusable before the release");
+    Require(cache.ReleaseDrawSnapshots(1, 0) == storage->Size() && cache.ReusableDrawSnapshot(address, 2048, Recorder::SnapshotUse::Vertex) == nullptr, "the release did not take the copy unused for the longest time");
+    Require(cache.ReleaseDrawSnapshots(1, 0) == 0 && cache.ReusableDrawSnapshot(address, 1024) == storage && cache.ReusableDrawSnapshot(address, 4096) == storage, "the release took a copy used since");
+    submit(Recorder::UnusedSnapshotBatches);
+    Require(cache.ReleaseDrawSnapshots(1, Recorder::IdleSnapshotBatches) == 0, "the release took copies younger than asked for");
+    Require(cache.ReleaseDrawSnapshots(std::numeric_limits<std::uint64_t>::max(), 0) == 2 * storage->Size() && cache.DrawSnapshotBytes() == 0, "the release left copies nothing used");
+    cache.Sync();
 }
 
 void paddedVertexSnapshotTests(const Device& device) {

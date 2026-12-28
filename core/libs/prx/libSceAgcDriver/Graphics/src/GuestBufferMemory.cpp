@@ -7198,19 +7198,30 @@ bool GuestBufferMemory::OwnPartsDirect() const {
     return std::all_of(regions.begin(), regions.end(), [](const Region& region) { return region.direct != nullptr; });
 }
 
-std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> GuestBufferMemory::SpacePartsInPlace() const {
+bool GuestBufferMemory::OwnPartsCut() const {
+    return std::any_of(regions.begin(), regions.end(), [](const Region& region) { return region.sparse || region.runCut; });
+}
+
+std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::SpacePartsInPlace(bool written) const {
     if (!uploaded || committed || space == nullptr || !lease.empty() || !space->sparseMirrors.empty() || !space->copied.empty()) return std::nullopt;
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> parts;
+    std::vector<SpacePart> parts;
     if (regions.empty()) return parts;
     static const bool disabled = std::getenv("APS5_NO_SPANNING_VIEW_REUSE") != nullptr;
-    if (disabled || !writes.empty()) return std::nullopt;
+    if (disabled || (!written && !writes.empty())) return std::nullopt;
+    for (const auto& region : regions) {
+        if (region.direct == nullptr || region.mirror != nullptr || region.buffer != nullptr || region.gpuCopy || region.deviceLocal || region.overlay || region.atomic || region.swept || region.sparse != region.runCut) return std::nullopt;
+        const auto end = inPlaceEnd(region);
+        if (region.runCut) {
+            const auto present = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.end - region.begin));
+            if (present.ranges.size() != 1 || present.ranges.front().first != region.begin || present.ranges.front().second != end) return std::nullopt;
+        }
+        parts.push_back({region.begin, end, region.runCut ? region.end : 0u});
+    }
     auto& state = Imports();
     std::lock_guard lock(state.mutex);
     if (state.device != context.device) return std::nullopt;
-    for (const auto& region : regions) {
-        if (region.direct == nullptr || region.mirror != nullptr || region.buffer != nullptr || region.gpuCopy || region.deviceLocal || region.overlay || region.sparse || region.runCut || region.atomic || region.swept) return std::nullopt;
-        if (findImport(state, region.begin, region.end) != region.direct) return std::nullopt;
-        parts.emplace_back(region.begin, region.end);
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        if (findImport(state, parts[index].begin, parts[index].end) != regions[index].direct) return std::nullopt;
     }
     return parts;
 }
@@ -7492,7 +7503,7 @@ SnapshotService GuestBufferMemory::SnapshotsServedInPlace(std::span<const GuestM
         if (overlap != BaseOverlap::Inside || owner == nullptr) return SnapshotService::Outside;
         if (!(owner->writable || owner->hostBacked || owner->mirror != nullptr)) return SnapshotService::Outside;
         if (AnyShadowedOverlaps(snapshot.address, snapshot.bytes.size())) return SnapshotService::Changed;
-        if (std::memcmp(reinterpret_cast<const void*>(snapshot.address), snapshot.bytes.data(), snapshot.bytes.size()) != 0) return SnapshotService::Changed;
+        if (ComparesSnapshots() && std::memcmp(reinterpret_cast<const void*>(snapshot.address), snapshot.bytes.data(), snapshot.bytes.size()) != 0) return SnapshotService::Changed;
     }
     return SnapshotService::Served;
 }
@@ -7506,6 +7517,11 @@ static bool snapshotCheck() {
     if (std::getenv("APS5_NO_SNAPSHOT_CHECK") != nullptr) return false;
     const char* text = std::getenv("APS5_SNAPSHOT_CHECK");
     return text != nullptr && *text != '\0' ? *text != '0' : Default;
+}
+
+bool GuestBufferMemory::ComparesSnapshots() {
+    static const bool compares = snapshotCheck();
+    return compares;
 }
 
 void GuestBufferMemory::AddSnapshots(std::span<const GuestMemorySnapshot> snapshots) {

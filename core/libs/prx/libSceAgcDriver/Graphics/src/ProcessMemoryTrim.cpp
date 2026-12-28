@@ -27,6 +27,7 @@ constexpr std::uint64_t PlanRestoreMemory = 1024ull << 20u;
 constexpr std::uint64_t ShortIdlePresents = 30;
 constexpr std::uint64_t CriticalIdlePresents = 8;
 constexpr std::uint64_t CopyIdleRounds = 4;
+constexpr std::uint64_t IdleImageBatches = 128;
 constexpr auto IdleInterval = std::chrono::seconds(1);
 constexpr auto BufferIdle = std::chrono::seconds(2);
 constexpr auto HeapInterval = std::chrono::seconds(10);
@@ -63,7 +64,9 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     ReportDepthSurfaceMemory();
     const auto left = *measured;
     const auto presents = idlePresents(left);
-    const auto images = ReleaseIdleStorageImages(presents) + ReleaseIdleDepthPlaneCopies(presents) + ReleaseIdleSampledTextures(presents);
+    static const bool byPresentsOnly = std::getenv("APS5_IDLE_IMAGES_BY_PRESENTS") != nullptr;
+    const auto batches = left < ShortProcessMemory && !byPresentsOnly ? IdleImageBatches : 0u;
+    const auto images = ReleaseIdleStorageImages(presents, batches) + ReleaseIdleDepthPlaneCopies(presents, batches) + ReleaseIdleSampledTextures(presents);
     std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds) + BdaResources::ReleaseIdleFaultSlots(context.device);
     if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained(WorthReturning) : context.bufferPool->ReleaseIdle(BufferIdle, now);
     returnEmpty(now);

@@ -556,7 +556,13 @@ public:
     enum class OwnParts : std::uint8_t { None, NoSpace, SpaceCopies, SparseMirrors, Snapshot, AcrossImports, OutsideSpace };
     OwnParts OwnPartsBesideSpace() const;
     bool OwnPartsDirect() const;
-    std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> SpacePartsInPlace() const;
+    struct SpacePart {
+        std::uint64_t begin = 0;
+        std::uint64_t end = 0;
+        std::uint64_t viewEnd = 0;
+    };
+    std::optional<std::vector<SpacePart>> SpacePartsInPlace(bool written) const;
+    bool OwnPartsCut() const;
     std::shared_ptr<const void> ReleaseSpace();
     bool RetakeSpace();
     bool RebaseSpace();
@@ -566,6 +572,7 @@ public:
     bool ReleaseCompletedSpace(std::uint64_t recorder, std::uint64_t completedThrough);
     static void ReleaseRetainedSpaces(std::uint64_t recorder, std::uint64_t completedThrough);
     SnapshotService SnapshotsServedInPlace(std::span<const GuestMemorySnapshot> snapshots) const;
+    static bool ComparesSnapshots();
     std::size_t CopiedBytes() const {
         std::size_t bytes = 0;
         for (const auto& region : regions) if (region.buffer != nullptr) bytes += static_cast<std::size_t>((region.bufferEnd != 0 ? region.bufferEnd : region.end) - region.begin);

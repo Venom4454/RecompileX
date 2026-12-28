@@ -22,6 +22,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +33,7 @@
 #include <iostream>
 #include <span>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -123,8 +125,13 @@ void ReleaseMirrors() {
     static_cast<void>(AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents));
     Require(AgcDriver::Graphics::DepthMirrorCount() == held, "a depth mirror was released in the present that used it");
     for (std::uint64_t present = 0; present < IdlePresents + 2u; ++present) AgcDriver::Graphics::Recorder::CountPresent();
-    releasedMirrorBytes += AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents);
-    Require(AgcDriver::Graphics::DepthMirrorCount() == 0, "an unused depth mirror was kept");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        releasedMirrorBytes += AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents);
+        if (AgcDriver::Graphics::DepthMirrorCount() == 0) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    Require(false, "an unused depth mirror was kept");
 }
 
 DepthPlaneStoreStatistics Since(const DepthPlaneStoreStatistics& before) {

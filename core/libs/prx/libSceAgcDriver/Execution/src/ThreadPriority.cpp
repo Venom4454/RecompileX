@@ -8,6 +8,9 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
+#include <string_view>
 #include <type_traits>
 
 #ifdef _WIN32
@@ -50,16 +53,47 @@ void LogOnce(const char* role, const std::string& text) {
 
 #if defined(__APPLE__)
 
+struct SerialThreads {
+    std::mutex mutex;
+    std::vector<std::pair<std::string, thread_act_t>> threads;
+};
+
+SerialThreads& Serial() {
+    static auto& serial = *new SerialThreads;
+    return serial;
+}
+
+kern_return_t constrainTime(thread_act_t thread, std::uint64_t computationNanos, std::uint64_t constraintNanos, std::uint64_t periodNanos) {
+    mach_timebase_info_data_t timebase{};
+    mach_timebase_info(&timebase);
+    const auto ticks = [&](std::uint64_t nanos) {
+        return static_cast<std::uint32_t>(nanos * timebase.denom / timebase.numer);
+    };
+    thread_time_constraint_policy_data_t policy{ticks(periodNanos), ticks(computationNanos), ticks(constraintNanos), TRUE};
+    return thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY, reinterpret_cast<thread_policy_t>(&policy), THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+}
+
+void noteSerialThread(const char* role) {
+    const std::string_view name(role);
+    if (name != "queue 0x0 worker" && name != "draw committer") return;
+    auto& serial = Serial();
+    std::lock_guard lock(serial.mutex);
+    serial.threads.emplace_back(role, pthread_mach_thread_np(pthread_self()));
+}
+
+void constrainSerialThreads() {
+    auto& serial = Serial();
+    std::lock_guard lock(serial.mutex);
+    for (const auto& [role, thread] : serial.threads) {
+        const auto status = constrainTime(thread, 10000000, 20000000, 0);
+        std::fprintf(stderr, "[thread-priority] %s: %s after slow pictures (kern_return %d)\n", role.c_str(), status == KERN_SUCCESS ? "time-constraint policy" : "kept its priority", status);
+    }
+}
+
 void Raise(const char* role) {
+    noteSerialThread(role);
     if (RequestedMode() == ThreadPriorityMode::Realtime) {
-        mach_timebase_info_data_t timebase{};
-        mach_timebase_info(&timebase);
-        const auto ticks = [&](std::uint64_t nanos) {
-            return static_cast<std::uint32_t>(nanos * timebase.denom / timebase.numer);
-        };
-        thread_time_constraint_policy_data_t policy{ticks(1000000), ticks(500000), ticks(1000000), TRUE};
-        const auto status = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
-                                              reinterpret_cast<thread_policy_t>(&policy), THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+        const auto status = constrainTime(pthread_mach_thread_np(pthread_self()), 500000, 1000000, 1000000);
         if (status != KERN_SUCCESS)
             throw std::runtime_error(std::string("APS5_THREAD_PRIORITY=rt: ") + role + " time-constraint policy refused (kern_return " + std::to_string(status) + ")");
         LogOnce(role, "Mach time-constraint policy");
@@ -328,6 +362,21 @@ RealtimePlan PlanRealtime(std::uint32_t priority, const std::optional<RtkitLimit
     if (wanted.soft > wanted.hard / 2) wanted.soft = wanted.hard / 2;
     if (wanted == current) return {};
     return {{}, wanted};
+}
+
+bool SlowWindows::Note(double presentsPerSecond) noexcept {
+    if (done || needed <= 0) return false;
+    slow = presentsPerSecond < SlowRate ? slow + 1 : 0;
+    done = slow >= needed;
+    return done;
+}
+
+void NotePresentRate(double presentsPerSecond) {
+    static SlowWindows windows(EnvInt("APS5_REALTIME_AFTER_SLOW_WINDOWS", 0));
+    if (!windows.Note(presentsPerSecond)) return;
+#if defined(__APPLE__)
+    constrainSerialThreads();
+#endif
 }
 
 void RaiseWorkerThreadPriority(const char* role) {

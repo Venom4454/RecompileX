@@ -4419,6 +4419,7 @@ void Recorder::keepWorkingSetRoom() {
         [&](std::uint64_t missing) {
             static_cast<void>(BdaResources::ReleaseIdleFaultSlots(context.device));
             const auto target = missing;
+            static_cast<void>(ReleaseDrawSnapshots(target, finished ? UnusedSnapshotBatches : IdleSnapshotBatches));
             const auto retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained(target) : 0u;
             if (retained < target) static_cast<void>(finished ? ReleaseTextureCaches(target - retained) : ReleaseOldTextures(target - retained));
             DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
@@ -4458,6 +4459,38 @@ void Recorder::eraseDrawSnapshot(std::map<DrawSnapshotKey, DrawSnapshot>::iterat
     pool.recency.erase(entry->second.recent);
     if (!entry->second.owned.words.empty()) --ownedDrawInputs;
     drawSnapshots.erase(entry);
+}
+
+void Recorder::touchDrawSnapshot(SnapshotUse use, DrawSnapshot& entry) {
+    auto& recency = drawSnapshotPools[SnapshotPool(use)].recency;
+    recency.splice(recency.end(), recency, entry.recent);
+    entry.usedAtBatch = SubmittedBatches();
+}
+
+std::uint64_t Recorder::ReleaseDrawSnapshots(std::uint64_t target, std::uint64_t idleBatches) {
+    static const bool disabled = std::getenv("APS5_KEEP_IDLE_DRAW_COPIES") != nullptr;
+    if (disabled) return 0;
+    const auto submitted = SubmittedBatches();
+    std::uint64_t released = 0;
+    while (released < target) {
+        auto oldest = drawSnapshots.end();
+        for (const auto& pool : drawSnapshotPools) {
+            if (pool.recency.empty()) continue;
+            const auto entry = drawSnapshots.find(pool.recency.front());
+            if (oldest == drawSnapshots.end() || entry->second.usedAtBatch < oldest->second.usedAtBatch) oldest = entry;
+        }
+        if (oldest == drawSnapshots.end() || oldest->second.usedAtBatch + std::max(idleBatches, UnusedSnapshotBatches) > submitted) break;
+        released += oldest->second.buffer->Size() + (oldest->second.mirror != nullptr ? oldest->second.mirror->Size() : 0u);
+        eraseDrawSnapshot(oldest);
+    }
+    snapshotBytesReleased += released;
+    const auto now = std::chrono::steady_clock::now();
+    if (snapshotBytesReleased != 0 && now - snapshotsReported >= std::chrono::seconds(10)) {
+        snapshotsReported = now;
+        std::fprintf(stderr, "[draw-copies] released %llu MiB of copied draw inputs unused for a while; %llu MiB in %zu copies are kept\n", static_cast<unsigned long long>(snapshotBytesReleased >> 20u), static_cast<unsigned long long>(DrawSnapshotBytes() >> 20u), drawSnapshots.size());
+        snapshotBytesReleased = 0;
+    }
+    return released;
 }
 
 bool Recorder::DrawInputMirrors() {
@@ -4573,8 +4606,7 @@ std::shared_ptr<Buffer> Recorder::ReusableDrawSnapshot(std::uint64_t address, st
         found->second.from = start;
         dropDrawInputMirror(found);
     }
-    auto& recency = drawSnapshotPools[SnapshotPool(use)].recency;
-    recency.splice(recency.end(), recency, found->second.recent);
+    touchDrawSnapshot(use, found->second);
     if (derived != nullptr) *derived = found->second.derived;
     if (lowest != nullptr) *lowest = found->second.lowest;
     if (!mirrored || use == SnapshotUse::Storage || !DrawInputMirrors()) return found->second.buffer;
@@ -4591,8 +4623,7 @@ std::shared_ptr<Buffer> Recorder::containingDrawSnapshot(std::uint64_t address, 
         const auto& [start, use, held] = entry->first;
         if (use != SnapshotUse::Storage || start + held < address + bytes || (address - start) % alignment != 0) continue;
         if (entry->second.registryGeneration != registry || !GuestMemory::UnchangedSince(address, bytes, entry->second.generation)) continue;
-        auto& recency = drawSnapshotPools[SnapshotPool(use)].recency;
-        recency.splice(recency.end(), recency, entry->second.recent);
+        touchDrawSnapshot(use, entry->second);
         *offset = address - start;
         return entry->second.buffer;
     }
@@ -4674,7 +4705,7 @@ void Recorder::KeepDrawSnapshot(std::uint64_t address, std::size_t bytes, std::u
     const DrawSnapshotKey key{address, use, bytes};
     pool.recency.push_back(key);
     try {
-        drawSnapshots.emplace(key, DrawSnapshot{generation, registryGeneration, std::prev(pool.recency.end()), std::move(buffer), derived, from, lowest, nullptr});
+        drawSnapshots.emplace(key, DrawSnapshot{generation, registryGeneration, std::prev(pool.recency.end()), std::move(buffer), derived, from, lowest, nullptr, {}, SubmittedBatches()});
     } catch (...) {
         pool.recency.pop_back();
         throw;
@@ -4743,8 +4774,7 @@ std::shared_ptr<Buffer> Recorder::ReusableOwnedDrawInput(std::uint64_t address, 
         }
         Require(equal, "an owned draw input differs while its proof holds");
     }
-    auto& recency = drawSnapshotPools[SnapshotPool(use)].recency;
-    recency.splice(recency.end(), recency, found->second.recent);
+    touchDrawSnapshot(use, found->second);
     if (derived != nullptr) *derived = found->second.derived;
     if (lowest != nullptr) *lowest = found->second.lowest;
     OwnedDrawTraceCount("OwnedDraw.reused");

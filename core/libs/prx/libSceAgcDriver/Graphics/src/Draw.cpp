@@ -1027,6 +1027,11 @@ std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(AddressDrawReuse
     return counts;
 }
 
+std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(AddressDrawReuse::Count)>& addressDispatchReuses() {
+    static std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(AddressDrawReuse::Count)> counts{};
+    return counts;
+}
+
 void countAddressDrawReuse(AddressDrawReuse outcome) {
     addressDrawReuses()[static_cast<std::size_t>(outcome)].fetch_add(1, std::memory_order_relaxed);
 }
@@ -1050,7 +1055,7 @@ bool rebaseSpace(ShaderResources& resources) {
 
 void completeSnapshotWrites(std::span<const GuestMemorySnapshot> snapshots) {
     auto* recorder = Recorder::Active();
-    if (recorder == nullptr || Recorder::InCompletion()) return;
+    if (recorder == nullptr || Recorder::InCompletion() || !GuestBufferMemory::ComparesSnapshots()) return;
     for (const auto& snapshot : snapshots) {
         if (snapshot.bytes.empty() || !recorder->PendingWriteOverlaps(snapshot.address, snapshot.bytes.size())) continue;
         Recorder::CountSync(4);
@@ -1176,7 +1181,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     }
     AgcDriver::ProfilePrint_nid_no_patch("%s\n", line);
     AgcDriver::ProfilePrint_nid_no_patch("[rescache] draws: %llu hits, %llu misses, %llu invalidated, %llu uncacheable; validation memo %llu hits / %llu misses (which key words the misses differ in: the miss churn line)\n", static_cast<unsigned long long>(profile.cacheHits), static_cast<unsigned long long>(profile.cacheMisses), static_cast<unsigned long long>(profile.cacheInvalidated), static_cast<unsigned long long>(profile.uncacheable), static_cast<unsigned long long>(profile.validateHits), static_cast<unsigned long long>(profile.validateMisses));
-    if (const auto refusals = ShaderResources::TakeSpaceRefusals(); !refusals.empty()) AgcDriver::ProfilePrint_nid_no_patch("[rescache] address-based draws not kept for reuse (10 s), because of: %s\n", refusals.c_str());
+    if (const auto refusals = ShaderResources::TakeSpaceRefusals(true); !refusals.empty()) AgcDriver::ProfilePrint_nid_no_patch("[rescache] address-based draws not kept for reuse (10 s), because of: %s\n", refusals.c_str());
     const auto address = AddressDrawReuseCounters();
     if (address != profile.addressSeen) {
         char reuse[512];
@@ -3028,29 +3033,12 @@ ResolvedResources resolveDrawResources(const Context& context, const State& stat
             bool spaceHeld = !cached->SpaceReuse();
             bool inUse = false;
             if (!spaceHeld) {
-                if (auto* active = Recorder::Active(); active != nullptr) {
-                    GuestBufferMemory::ReleaseRetainedSpaces(active->Id(), active->CompletedThrough());
-                    static_cast<void>(cached->ReleaseCompletedSpace(active->Id(), active->CompletedThrough()));
-                }
-                if (cached->SpaceHeld()) {
-                    inUse = true;
-                    reuse = AddressDrawReuse::InUse;
-                } else if (!cached->RetakeSpace() && !rebaseSpace(*cached)) {
-                    reuse = AddressDrawReuse::SpaceChanged;
+                if (const auto refused = TakeReusedSpace(*cached, snapshots); refused.has_value()) {
+                    reuse = refused;
+                    inUse = *refused == AddressDrawReuse::InUse;
                 } else {
                     heldSpace.reset(cached.get());
-                    if (!cached->AddressTableGuardCurrent()) {
-                        reuse = AddressDrawReuse::SpaceChanged;
-                        static_cast<void>(cached->ReleaseSpace());
-                    } else {
-                        completeSnapshotWrites(snapshots);
-                        const auto service = cached->SnapshotsServedInPlace(snapshots);
-                        spaceHeld = service == SnapshotService::Served;
-                        if (!spaceHeld) {
-                            reuse = service == SnapshotService::Partial ? AddressDrawReuse::PartialOverlap : service == SnapshotService::Changed ? AddressDrawReuse::SnapshotChanged : AddressDrawReuse::SnapshotOutside;
-                            static_cast<void>(cached->ReleaseSpace());
-                        }
-                    }
+                    spaceHeld = true;
                 }
             }
             const bool valid = spaceHeld && cached->Revalidate(shaders);
@@ -6460,6 +6448,36 @@ void RunColorMetadataPass(const Context& context, const ColorMetadataPass& pass)
         }
         storeClearTexels(context, color, texel);
     }
+}
+
+std::optional<AddressDrawReuse> TakeReusedSpace(ShaderResources& resources, std::span<const GuestMemorySnapshot> snapshots) {
+    if (auto* active = Recorder::Active(); active != nullptr) {
+        GuestBufferMemory::ReleaseRetainedSpaces(active->Id(), active->CompletedThrough());
+        static_cast<void>(resources.ReleaseCompletedSpace(active->Id(), active->CompletedThrough()));
+    }
+    if (resources.SpaceHeld()) return AddressDrawReuse::InUse;
+    if (!resources.RetakeSpace() && !rebaseSpace(resources)) return AddressDrawReuse::SpaceChanged;
+    const auto releaseSpace = [](ShaderResources* held) { static_cast<void>(held->ReleaseSpace()); };
+    std::unique_ptr<ShaderResources, decltype(releaseSpace)> held(&resources, releaseSpace);
+    if (!resources.AddressTableGuardCurrent()) return AddressDrawReuse::SpaceChanged;
+    completeSnapshotWrites(snapshots);
+    switch (resources.SnapshotsServedInPlace(snapshots)) {
+        case SnapshotService::Served: static_cast<void>(held.release()); return std::nullopt;
+        case SnapshotService::Partial: return AddressDrawReuse::PartialOverlap;
+        case SnapshotService::Changed: return AddressDrawReuse::SnapshotChanged;
+        case SnapshotService::Outside: break;
+    }
+    return AddressDrawReuse::SnapshotOutside;
+}
+
+void CountAddressDispatchReuse(AddressDrawReuse outcome) {
+    addressDispatchReuses()[static_cast<std::size_t>(outcome)].fetch_add(1, std::memory_order_relaxed);
+}
+
+AddressDrawReuseCounts AddressDispatchReuseCounters() {
+    AddressDrawReuseCounts counts{};
+    for (std::size_t outcome = 0; outcome < counts.size(); ++outcome) counts[outcome] = addressDispatchReuses()[outcome].load(std::memory_order_relaxed);
+    return counts;
 }
 
 AddressDrawReuseCounts AddressDrawReuseCounters() {

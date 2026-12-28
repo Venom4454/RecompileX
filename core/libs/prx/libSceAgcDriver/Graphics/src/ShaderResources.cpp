@@ -2682,10 +2682,15 @@ std::uint64_t ReleaseIdleSampledTextures(std::uint64_t idlePresents) {
     return ImageMemoryReleasedBytes() - releasedBefore;
 }
 
-std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents) {
+std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents, std::uint64_t idleBatches) {
     Require(GuestMemory::GpuMutex().HeldByThisThread(), "idle storage images are released under the GPU mutex");
     const auto present = Recorder::Presents();
-    if (present <= idlePresents) return 0;
+    const auto submitted = Recorder::SubmittedBatches();
+    if (present <= (idleBatches != 0 ? std::min(idlePresents, StorageRecentPresents) : idlePresents)) return 0;
+    const auto idle = [&](std::uint64_t lastPresent, std::uint64_t lastBatch) {
+        if (lastPresent + idlePresents < present) return true;
+        return idleBatches != 0 && lastPresent + StorageRecentPresents < present && lastBatch + idleBatches < submitted;
+    };
     const auto releasedBefore = ImageMemoryReleasedBytes();
     std::vector<std::shared_ptr<StorageTexture>> evicted;
     {
@@ -2694,11 +2699,11 @@ std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents) {
         const CacheHold held(storageCacheHeld);
         for (auto it = cache.entries.end(); it != cache.entries.begin();) {
             --it;
-            if (it->lastPresent + idlePresents >= present) break;
+            if (!idle(it->lastPresent, it->lastSubmission)) break;
             const auto next = std::next(it);
-            if (it->texture->ProvedPresent() + idlePresents >= present || it->texture->TakeUsed()) {
+            if (!idle(it->texture->ProvedPresent(), it->texture->UsedAtBatch()) || it->texture->TakeUsed()) {
                 it->lastPresent = present;
-                it->lastSubmission = Recorder::SubmittedBatches();
+                it->lastSubmission = submitted;
                 cache.entries.splice(cache.entries.begin(), cache.entries, it);
             } else if (it->texture->Dirty()) {
                 continue;
@@ -4033,22 +4038,22 @@ std::optional<BorderColor> ShaderResources::readBorderColor(std::span<const std:
 
 namespace {
 
-constexpr std::array<const char*, 14> SpaceRefusalNames{"another reason", "no shared space", "copied ranges in the space", "sparse heaps in the space", "a snapshot outside the space", "a view across imports", "a view outside the space", "copied writes", "a border color table", "textures refreshed per use", "large data blocks", "multisample sources", "a cleared depth surface", "a copied view across imports"};
-std::array<std::atomic<std::uint64_t>, SpaceRefusalNames.size()> spaceRefusals{};
+constexpr std::array<const char*, 15> SpaceRefusalNames{"another reason", "no shared space", "copied ranges in the space", "sparse heaps in the space", "a snapshot outside the space", "a view across imports", "a view outside the space", "copied writes", "a border color table", "textures refreshed per use", "large data blocks", "multisample sources", "a cleared depth surface", "a copied view across imports", "a partly mapped view across imports"};
+std::array<std::array<std::atomic<std::uint64_t>, SpaceRefusalNames.size()>, 2> spaceRefusals{};
 
 }
 
 void ShaderResources::countSpaceRefusal(bool perUse, bool largeData) const {
-    if (!drawBuild || !usesBda || !bdaReadOnly || reusable) return;
+    if (!usesBda || !bdaReadOnly || reusable) return;
     const auto parts = guestMemory.OwnPartsBesideSpace();
-    const std::size_t reason = parts == GuestBufferMemory::OwnParts::AcrossImports && !guestMemory.OwnPartsDirect() ? 13u : parts != GuestBufferMemory::OwnParts::None ? static_cast<std::size_t>(parts) : guestMemory.HasCopiedWrites() ? 7u : readsBorderColorTable || unresolvedLiveTableEntry ? 8u : perUse ? 9u : largeData ? 10u : !multisampleSources.empty() ? 11u : htileClear.has_value() ? 12u : 0u;
-    spaceRefusals[reason].fetch_add(1, std::memory_order_relaxed);
+    const std::size_t reason = parts == GuestBufferMemory::OwnParts::AcrossImports && !guestMemory.OwnPartsDirect() ? 13u : parts == GuestBufferMemory::OwnParts::AcrossImports && guestMemory.OwnPartsCut() ? 14u : parts != GuestBufferMemory::OwnParts::None ? static_cast<std::size_t>(parts) : guestMemory.HasCopiedWrites() ? 7u : readsBorderColorTable || unresolvedLiveTableEntry ? 8u : perUse ? 9u : largeData ? 10u : !multisampleSources.empty() ? 11u : htileClear.has_value() ? 12u : 0u;
+    spaceRefusals[drawBuild ? 0u : 1u][reason].fetch_add(1, std::memory_order_relaxed);
 }
 
-std::string ShaderResources::TakeSpaceRefusals() {
+std::string ShaderResources::TakeSpaceRefusals(bool draws) {
     std::string text;
     for (std::size_t reason = 0; reason < SpaceRefusalNames.size(); ++reason) {
-        const auto count = spaceRefusals[reason].exchange(0, std::memory_order_relaxed);
+        const auto count = spaceRefusals[draws ? 0u : 1u][reason].exchange(0, std::memory_order_relaxed);
         if (count != 0) text += std::string(text.empty() ? "" : ", ") + SpaceRefusalNames[reason] + " " + std::to_string(count);
     }
     return text;
@@ -4061,8 +4066,8 @@ void ShaderResources::noteReusable() {
         bool largeData = false;
         ~Refusal() { resources.countSpaceRefusal(perUse, largeData); }
     } refusal{*this};
-    const bool spaceCandidate = !htileClear.has_value() && drawBuild && usesBda && bdaReadOnly && !SpaceReuseDisabled();
-    const auto spaceParts = spaceCandidate ? guestMemory.SpacePartsInPlace() : std::nullopt;
+    const bool spaceCandidate = !htileClear.has_value() && usesBda && bdaReadOnly && !(drawBuild ? SpaceReuseDisabled() : DispatchSpaceReuseDisabled());
+    const auto spaceParts = spaceCandidate ? guestMemory.SpacePartsInPlace(!drawBuild) : std::nullopt;
     const bool spaceReusable = spaceCandidate && (guestMemory.SpaceOnly() || spaceParts.has_value()) && !guestMemory.HasCopiedWrites() && multisampleSources.empty() && !(bda != nullptr && LoopGuardEnabled());
     // Taken whether or not the object turns out reusable: the lookups' records are this build's.
     captureValidation(spaceReusable);
@@ -4084,13 +4089,17 @@ void ShaderResources::noteReusable() {
     }
     if (spaceReusable) {
         if (spaceParts.has_value()) {
-            for (const auto& [begin, end] : *spaceParts) {
+            for (const auto& [begin, end, viewEnd] : *spaceParts) {
                 const auto serial = HostImportSerial(context, begin, static_cast<std::size_t>(end - begin), false);
                 if (serial == 0) {
                     directRegions.clear();
                     return;
                 }
                 directRegions.push_back({begin, end, serial});
+                if (viewEnd != 0) {
+                    directRegions.back().regionEnd = viewEnd;
+                    directRegions.back().committedEnd = end;
+                }
             }
         }
         spaceReuse = true;
@@ -4139,6 +4148,11 @@ bool ShaderResources::NeverReusable(std::span<const CompiledShader> shaders) {
 bool ShaderResources::SpaceReuseDisabled() {
     static const bool disabled = std::getenv("APS5_NO_ADDRESS_DRAW_REUSE") != nullptr;
     return disabled;
+}
+
+bool ShaderResources::DispatchSpaceReuseDisabled() {
+    static const bool disabled = std::getenv("APS5_NO_ADDRESS_DISPATCH_REUSE") != nullptr;
+    return disabled || SpaceReuseDisabled();
 }
 
 // APS5_PROFILE_DRAW: the per-device descriptor caches' counters, every 10 s.
@@ -9041,6 +9055,12 @@ std::shared_ptr<ShaderResources::DrawUse> ShaderResources::BeginDrawUse(Recorder
     writeDrawSets(*use->bindings, use->record.get());
     recorder.Keep(use->bindings);
     return use;
+}
+
+void ShaderResources::NoteDrawUse(const Recorder& recorder, const DrawUse* use) const {
+    const auto serial = recorder.Device() == context.device ? recorder.OpenSerial() : std::numeric_limits<std::uint64_t>::max();
+    if (use != nullptr && use->record != nullptr) use->record->NoteUse(serial);
+    else if (bda != nullptr) bda->NoteUse(serial);
 }
 
 void ShaderResources::CompleteDrawUse(const DrawUse& use) const {

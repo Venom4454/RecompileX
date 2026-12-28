@@ -1,5 +1,49 @@
 # RecompileX development status
 
+## PRAGMATA after the third December 28 pass: the first scene runs out of memory
+
+The log of `0de32fdd` shows 30 to 40 pictures per second for the first 30 seconds, 5.3 to 5.4 in the title (4.9
+before) and then a new game. The first scene never settles: 27 pictures in its first 10 seconds, 1 to 3
+later. The log ends after 600 seconds without an error, with 100 MB free on the phone.
+
+**What the log showed**
+
+- *First scene.* Each large draw uses a table of 1,600 to 1,900 textures. The GPU may hold 7,424 MiB and the
+  scene needs about 0.5 GB more, so textures are released and made again without end: up to 4,400 in 10 seconds,
+  42,000 in all.
+- 520 to 640 MiB of that memory are plain buffers that never shrink after the title. The only cache without
+  any release is that of copied draw inputs, which may grow to 1 GiB for each of its two kinds.
+- 208 to 274 MiB are copies of one growing depth array, one copy for each number of layers. Idle copies were
+  given back after 8 pictures, which is more than a minute in this scene.
+- *Title.* Address-based draws were still built anew, 690 per 10 seconds at 2.2 ms. Their views do cross two
+  imports, but the ranges are only partly mapped, which the previous change refused.
+- Of the 25,480 misses of compute dispatches in the resource cache, 17,150 have the key of an earlier build that
+  was not kept, because it uses the address table.
+- The packet and the commit thread run at 1.45 to 1.8 GHz, with a quarter of their time on fast cores.
+
+**Changes** (none touches the shader recompiler, so saved shaders stay valid)
+
+- Address-based draws with partly mapped ranges keep their resources for reuse. The mapped length is checked
+  again before each reuse.
+- Read-only address-based dispatches are reused like draws (`APS5_NO_ADDRESS_DISPATCH_REUSE`). Each use in
+  flight has its own fault record and holds the address space until its batch completes.
+- On iOS a reuse no longer waits for GPU writes over captured ranges or compares them. A new build does
+  neither: both read the live memory.
+- Copied draw inputs that no recent batch used are the first thing released when the GPU working set is short,
+  the oldest first (`APS5_KEEP_IDLE_DRAW_COPIES`). `[draw-copies]` reports it.
+- When memory is short, storage images and depth copies also count as idle after 128 submissions, once the
+  picture that used them is over (`APS5_IDLE_IMAGES_BY_PRESENTS`).
+- *Trial, only with the diagnostics on:* after four windows in a row below 15 pictures per second the packet and
+  the commit thread get a time-constraint policy once (`APS5_REALTIME_AFTER_SLOW_WINDOWS`). `[thread-priority]`
+  marks the moment, so clock and rate can be compared before and after.
+
+**Validation** on Linux with lavapipe. The 62 driver test programs match the previous results in
+three modes, and the tests of address-based work, depth copies and cache budgets pass. New tests cover a partly
+mapped vertex heap, repeated, moved and chained address-based dispatches, one fault report per use, dispatches
+after changed allocations, and each new release. The changed files pass a syntax check against iOS headers. Nothing
+was measured on the phone. That the buffers which never shrink are copied draw inputs is inferred from the
+code; the next log shows it.
+
 ## PRAGMATA after the second December 28 pass: the opening is fast, the title waits on itself
 
 The log of `af17a33b` is a warm start: 550 stored pipelines were rebuilt in 0.8 s. The opening shows 30 to

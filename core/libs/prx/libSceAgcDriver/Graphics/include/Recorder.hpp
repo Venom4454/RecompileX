@@ -282,6 +282,10 @@ public:
     static constexpr std::size_t DrawInputMirrorBudget = std::size_t{512} << 20u;
     static bool DrawInputMirrors();
     std::pair<std::size_t, std::size_t> DrawInputBytes() const;
+    static constexpr std::uint64_t IdleSnapshotBatches = 128;
+    static constexpr std::uint64_t UnusedSnapshotBatches = 16;
+    std::size_t DrawSnapshotBytes() const { return drawSnapshotPools[0].bytes + drawSnapshotPools[1].bytes; }
+    std::uint64_t ReleaseDrawSnapshots(std::uint64_t target, std::uint64_t idleBatches);
     std::shared_ptr<Buffer> UnwrittenDrawSnapshot(std::uint64_t address, std::size_t bytes, const std::array<std::uint64_t, 3>& stamp, VkDeviceSize* offset = nullptr);
     void NoteUnwrittenDrawSnapshot(std::uint64_t address, std::size_t bytes, const std::array<std::uint64_t, 3>& stamp, std::shared_ptr<Buffer> buffer, VkDeviceSize offset = 0);
     std::shared_ptr<Buffer> ReusableDrawSnapshot(std::uint64_t address, std::size_t bytes, SnapshotUse use = SnapshotUse::Storage, std::uint32_t* derived = nullptr, std::uint64_t generation = 0, VkDeviceSize* offset = nullptr, std::size_t from = 0, std::uint32_t* lowest = nullptr, bool mirrored = false);
@@ -1305,7 +1309,9 @@ private:
         std::uint32_t lowest;
         std::shared_ptr<Buffer> mirror;
         OwnedDrawInputProof owned;
+        std::uint64_t usedAtBatch = 0;
     };
+    void touchDrawSnapshot(SnapshotUse use, DrawSnapshot& entry);
     struct DrawSnapshotPool {
         std::list<DrawSnapshotKey> recency;
         std::size_t bytes = 0;
@@ -1322,6 +1328,8 @@ private:
     void retireUnwrittenSnapshots(const std::array<std::uint64_t, 3>& stamp);
     std::array<DrawSnapshotPool, 2> drawSnapshotPools;
     std::size_t ownedDrawInputs = 0;
+    std::uint64_t snapshotBytesReleased = 0;
+    std::chrono::steady_clock::time_point snapshotsReported{};
     void eraseDrawSnapshot(std::map<DrawSnapshotKey, DrawSnapshot>::iterator entry);
     std::size_t drawInputMirrorBytes = 0;
     void dropDrawInputMirror(std::map<DrawSnapshotKey, DrawSnapshot>::iterator entry);

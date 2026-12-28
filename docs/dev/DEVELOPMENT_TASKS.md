@@ -2,6 +2,21 @@
 
 ## PRAGMATA performance: next steps after the third December 28 pass
 
+**P0.** The user builds the player and sends the log of a run that stays on the title screen for a minute
+and then starts a new game.
+
+1. Title: compare `[rescache] address-based draws` and `address-based dispatches` (reused against refused),
+   `[commits] by kind`, `[draw] pipelined` drains and pictures per second with the log of `0de32fdd`.
+2. First scene: `[draw-copies]`, `[working-set]`, "made again after an eviction" in `[texture-cache]` and
+   `[detached-images]`. If the plain buffers in `[gpu-memory]` stay above 500 MiB, find their owner.
+3. Clock: compare the MHz and fast-core share of StopReport before and after the `[thread-priority]` line about
+   slow pictures. Keep the policy, move it to the start of the run or remove it by that result.
+4. Three times per picture the packet thread waits for the GPU to read indirect arguments, 2.0 s per 10 s.
+   One of these reads covers a 2 MiB range whose bytes never change.
+5. GPU: 63 to 68 ms per picture cap the title at about 15 pictures per second.
+
+## PRAGMATA performance: next steps after 0de32fdd (historical)
+
 **P0.** The user builds the player and sends the log of a run that stays on the title screen for a minute.
 
 1. Compare `[rescache] address-based draws` (reused against refused), `[draws]` kind `BDA`, `[draw] pipelined`

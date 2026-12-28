@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -630,10 +631,10 @@ void MovedVertices(Scene& scene) {
     Require(scene.DrawnColor() == 180, "address draw space reuse: the draw after the vertex buffer moved back did not read the guest constant");
 }
 
-void ExpectSpanningDraws(Scene& scene, Pages& source, std::size_t firstVertex, bool reusable) {
+void ExpectSpanningDraws(Scene& scene, Pages& source, std::size_t firstVertex, bool reusable, std::size_t viewEnd = 0) {
     std::memcpy(source.Data() + firstVertex, Triangle.data(), sizeof(Triangle));
     scene.Store(scene.constants, 0, 60);
-    scene.Fetch(source, firstVertex, firstVertex + sizeof(Triangle));
+    scene.Fetch(source, firstVertex, viewEnd != 0 ? viewEnd : firstVertex + sizeof(Triangle));
     Require(scene.DrawnColor() == 60, "address draw space reuse: the first draw with a vertex buffer over two imports did not read the guest constant");
     static_cast<void>(scene.DrawnColor());
     const Outcomes outcomes;
@@ -652,6 +653,30 @@ void ExpectSpanningDraws(Scene& scene, Pages& source, std::size_t firstVertex, b
     scene.Fetch(0);
     Require(scene.DrawnColor() == 63, "address draw space reuse: the draw after the vertex buffer left the two imports did not read the guest constant");
 }
+
+#ifndef _WIN32
+void PartlyMappedVertices(Scene& scene) {
+    static const bool enabled = std::getenv("APS5_NO_SPANNING_VIEW_REUSE") == nullptr && !AgcDriver::Graphics::ShaderResources::SpaceReuseDisabled();
+    Pages heap{4 * BlockBytes};
+    const auto protect = [&](std::size_t first, std::size_t blocks, int access) {
+        Require(mprotect(heap.Data() + first * BlockBytes, blocks * BlockBytes, access) == 0, "address draw space reuse: cannot change the pages of the partly mapped heap");
+    };
+    struct Restore {
+        std::function<void()> run;
+        ~Restore() { run(); }
+    } restore{[&] { static_cast<void>(mprotect(heap.Data(), 4 * BlockBytes, PROT_READ | PROT_WRITE)); }};
+    protect(2, 2, PROT_NONE);
+    heap.Register(false, 2 * BlockBytes);
+    ExpectSpanningDraws(scene, heap, 256, enabled, 4 * BlockBytes);
+    scene.Wait();
+    heap.Unregister();
+    protect(2, 1, PROT_READ | PROT_WRITE);
+    heap.Register(false, 3 * BlockBytes);
+    std::memset(heap.Data(), 0, 2 * BlockBytes);
+    ExpectSpanningDraws(scene, heap, 2 * BlockBytes + 256, enabled, 4 * BlockBytes);
+    scene.Wait();
+}
+#endif
 
 void SpanningVertices(Scene& scene) {
     constexpr std::size_t FirstVertex = BlockBytes - 16;
@@ -1239,7 +1264,7 @@ struct NamedCase {
     Case run;
 };
 
-constexpr std::array<NamedCase, 20> DefaultCases{{
+constexpr auto DefaultCases = std::to_array<NamedCase>({
     {"unchanged", UnchangedInputs},
     {"cpu-write", CpuWrite},
     {"idle-free", IdleFree},
@@ -1248,6 +1273,9 @@ constexpr std::array<NamedCase, 20> DefaultCases{{
     {"no-recipe", NoRecipe},
     {"moved-vertices", MovedVertices},
     {"spanning-vertices", SpanningVertices},
+#ifndef _WIN32
+    {"partly-mapped-vertices", PartlyMappedVertices},
+#endif
     {"fault-per-use", FaultPerUse},
     {"counters", Counters},
     {"pending-snapshot-write", PendingSnapshotWrite},
@@ -1260,7 +1288,7 @@ constexpr std::array<NamedCase, 20> DefaultCases{{
     {"sampled-texture", SampledTexture},
     {"shadow-publish", ShadowPublish},
     {"shadow-cpu-overwrite", ShadowCpuOverwrite},
-}};
+});
 
 constexpr std::array<NamedCase, 2> HeldCases{{
     {"held-space-retaken", HeldSpaceRetaken},

@@ -65,6 +65,26 @@ std::pair<std::uint32_t, std::uint32_t> DepthBlockExtent(std::uint32_t bytesPerT
     return {bytesPerTexel == 4 ? 128u : 256u, bytesPerTexel == 1 ? 256u : 128u};
 }
 
+struct CopyUse {
+    std::uint64_t present = 0;
+    std::uint64_t batch = 0;
+
+    static CopyUse Now() { return {Recorder::Presents(), Recorder::SubmittedBatches()}; }
+    void Note() { *this = Now(); }
+};
+
+struct CopyIdleness {
+    std::uint64_t present;
+    std::uint64_t idlePresents;
+    std::uint64_t batch;
+    std::uint64_t idleBatches;
+
+    bool Idle(const CopyUse& use) const {
+        if (use.present + idlePresents < present) return true;
+        return idleBatches != 0 && use.present < present && use.batch + idleBatches < batch;
+    }
+};
+
 Recorder* RecorderFor(const Context& context) {
     auto* recorder = Recorder::Active();
     return recorder != nullptr && recorder->Device() == context.device ? recorder : nullptr;
@@ -2183,7 +2203,7 @@ public:
     }
 
     std::shared_ptr<StorageTexture> Mirror(const GuestTextureResource& resource) {
-        mirrorPresent = Recorder::Presents();
+        mirrorUse.Note();
         if (mirrorPlane.storage == nullptr) {
             mirrorPlane.storage = StorageTexture::Create(context, *context.detiler, resource, 0);
             ++mirrorEpoch;
@@ -2403,7 +2423,7 @@ public:
         }
         unitGeneration.assign(unitGeneration.size(), generation);
         const auto mirror = mirrorPlane.storage;
-        mirrorPresent = Recorder::Presents();
+        mirrorUse.Note();
         if (StoresUnits(*mirror)) {
             const auto rects = mirror->UnitRects(changed);
             copyPlane(mirrorPlane, mirror, false, false, true, &rects);
@@ -2418,8 +2438,8 @@ public:
         mirrorPlane = {};
     }
 
-    std::uint64_t ReleaseIdleMirrors(std::uint64_t present, std::uint64_t idlePresents) {
-        if (syncing || mirrorPresent + idlePresents >= present) return 0;
+    std::uint64_t ReleaseIdleMirrors(const CopyIdleness& idleness) {
+        if (syncing || !idleness.Idle(mirrorUse)) return 0;
         std::uint64_t released = 0;
         for (auto* plane : {&mirrorPlane, &stencilMirror}) {
             if (plane->storage == nullptr || plane->storage.use_count() != 1 || plane->storage->Dirty()) continue;
@@ -2442,7 +2462,7 @@ public:
         stencilGeneration = generation;
         if (!changed || (pendingClear & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) return;
         StorageTexture::NoteRefreshWork();
-        mirrorPresent = Recorder::Presents();
+        mirrorUse.Note();
         stencilStale = false;
         {
             struct Syncing {
@@ -2458,7 +2478,7 @@ public:
     }
 
     std::shared_ptr<StorageTexture> StoreStencilPlane(const GuestTextureResource& resource) {
-        mirrorPresent = Recorder::Presents();
+        mirrorUse.Note();
         ApplyFastClear();
         if (stencilMirror.storage == nullptr) stencilMirror.storage = StorageTexture::Create(context, *context.detiler, resource, 0);
         copyPlane(stencilMirror, stencilMirror.storage, true, true, true);
@@ -2487,7 +2507,7 @@ public:
     std::uint64_t unitBytes = 0;
     std::uint64_t planeBytes = 0;
     bool syncing = false;
-    std::uint64_t mirrorPresent = 0;
+    CopyUse mirrorUse;
     std::uint64_t scannedEpoch = 0;
     mutable std::uint64_t mirrorBytes = 0;
     mutable std::uint64_t stencilMirrorBytes = 0;
@@ -3454,7 +3474,7 @@ public:
     const std::uint32_t layers;
     VkDeviceSize imageBytes = 0;
     std::uint64_t lastUse = 0;
-    std::uint64_t lastPresent = 0;
+    CopyUse use;
     VkDeviceSize HeldBytes() const { return imageBytes + (staging != nullptr ? staging->Size() : 0u) + (conversion != nullptr ? conversion->Size() : 0u); }
 
 private:
@@ -3644,7 +3664,7 @@ void evictPlaneCopies(const std::tuple<VkDevice, std::uint64_t, std::uint32_t, s
         const bool over = total > ceiling;
         auto oldest = copies.end();
         for (auto it = copies.begin(); it != copies.end(); ++it) {
-            if (it->first == keep || (!over && it->second->lastPresent + 1u >= present)) continue;
+            if (it->first == keep || (!over && it->second->use.present + 1u >= present)) continue;
             if (oldest == copies.end() || it->second->lastUse < oldest->second->lastUse) oldest = it;
         }
         if (oldest == copies.end()) break;
@@ -3791,10 +3811,10 @@ public:
     const VkFormat hostFormat;
     std::uint64_t layerPitchBytes = 0;
     std::shared_ptr<StorageTexture> storage;
-    std::uint64_t lastPresent = Recorder::Presents();
+    CopyUse use = CopyUse::Now();
 
-    bool IdleSince(std::uint64_t present, std::uint64_t idlePresents) const {
-        return std::max(lastPresent, storage->ProvedPresent()) + idlePresents < present && !storage->Dirty();
+    bool Idle(const CopyIdleness& idleness) const {
+        return !storage->Dirty() && idleness.Idle({std::max(use.present, storage->ProvedPresent()), use.batch});
     }
 
     VkDeviceSize HeldBytes() const {
@@ -6272,7 +6292,7 @@ std::shared_ptr<Texture> DepthSurfaceTexture(const Context& context, std::span<c
     auto& copy = copies[copyKey];
     if (copy == nullptr || copy->layers < viewedLayers) copy = std::make_unique<DepthPlaneCopy>(context, extent, imageFormat, viewedLayers);
     copy->lastUse = ++planeCopyClock();
-    copy->lastPresent = Recorder::Presents();
+    copy->use.Note();
     auto texture = copy->Refresh(slices, viewed, components, cube || resource.dimension == TextureDimension::k2DArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, layered && !cube ? viewed.baseArray : 0u);
     if (DepthPlaneReuse() && !texture->HasReuseLookup()) {
         texture->SetReuseLookup([context, lookupWords = std::vector<std::uint32_t>(words.begin(), words.end()), resource, components] { return DepthSurfaceTexture(context, lookupWords, resource, components); });
@@ -6568,7 +6588,7 @@ std::shared_ptr<StorageTexture> layeredDepthStorage(const Context& context, Dept
     if (found == layeredStorages().end()) found = layeredStorages().emplace(key, std::make_unique<LayeredDepthStorage>(context, resource, target, bytesPerTexel, resource.baseArray, layers)).first;
     else static_cast<void>(found->second->storage->Refresh());
     auto& entry = found->second;
-    entry->lastPresent = Recorder::Presents();
+    entry->use.Note();
     const auto slices = layeredSlices(context, *entry);
     for (const auto& slice : slices) slice.surface->ApplyFastClear();
     entry->Copy(slices, true);
@@ -6622,7 +6642,7 @@ bool DepthSurfaceStoreBack(const Context& context, const StorageTexture& storage
     std::lock_guard lock(surfacesMutex());
     for (auto& [key, entry] : layeredStorages()) {
         if (std::get<0>(key) != context.device || entry->storage.get() != &storage) continue;
-        entry->lastPresent = Recorder::Presents();
+        entry->use.Note();
         const auto slices = layeredSlices(context, *entry);
         entry->Copy(slices, false);
         for (const auto& slice : slices) {
@@ -6924,13 +6944,12 @@ void ReportDepthSurfaceMemory() {
     std::fprintf(stderr, "[depth-memory] %zu surfaces (%zu retired): images %llu MiB, mirrors %llu MiB, staging %llu MiB; %zu plane copies %llu MiB; %zu layered copies %llu MiB; samples (cumulative): %llu imports and %llu stores in the GPU's order, %llu stores waited for\n", surfaces().size(), retired, static_cast<unsigned long long>(total.images >> 20u), static_cast<unsigned long long>(total.mirrors >> 20u), static_cast<unsigned long long>(total.staging >> 20u), DepthPlaneCopyCount(), static_cast<unsigned long long>(copies >> 20u), layeredStorages().size(), static_cast<unsigned long long>(layered >> 20u), static_cast<unsigned long long>(order.imports), static_cast<unsigned long long>(order.stores), static_cast<unsigned long long>(order.waitedStores));
 }
 
-static std::uint64_t releaseIdleLayeredCopies(std::uint64_t idlePresents) {
-    const auto present = Recorder::Presents();
+static std::uint64_t releaseIdleLayeredCopies(const CopyIdleness& idleness) {
     std::vector<std::shared_ptr<StorageTexture>> idle;
     {
         std::lock_guard lock(surfacesMutex());
         for (const auto& [key, entry] : layeredStorages()) {
-            if (entry->IdleSince(present, idlePresents)) idle.push_back(entry->storage);
+            if (entry->Idle(idleness)) idle.push_back(entry->storage);
         }
     }
     if (idle.empty()) return 0;
@@ -6945,24 +6964,24 @@ static std::uint64_t releaseIdleLayeredCopies(std::uint64_t idlePresents) {
     std::lock_guard lock(surfacesMutex());
     std::erase_if(layeredStorages(), [&](const auto& item) {
         const auto& entry = item.second;
-        if (std::ranges::find(idle, entry->storage) == idle.end() || entry->storage.use_count() > 2 || !entry->IdleSince(present, idlePresents)) return false;
+        if (std::ranges::find(idle, entry->storage) == idle.end() || entry->storage.use_count() > 2 || !entry->Idle(idleness)) return false;
         released += entry->HeldBytes();
         return true;
     });
     return released;
 }
 
-std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents) {
+std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents, std::uint64_t idleBatches) {
     std::lock_guard gpu(GuestMemory::GpuMutex());
-    auto released = releaseIdleLayeredCopies(idlePresents);
+    const CopyIdleness idleness{Recorder::Presents(), idlePresents, Recorder::SubmittedBatches(), idleBatches};
+    auto released = releaseIdleLayeredCopies(idleness);
     std::lock_guard lock(surfacesMutex());
-    const auto present = Recorder::Presents();
     std::erase_if(planeCopies(), [&](const auto& entry) {
-        if (entry.second->lastPresent + idlePresents >= present) return false;
+        if (!idleness.Idle(entry.second->use)) return false;
         released += entry.second->HeldBytes();
         return true;
     });
-    for (const auto& surface : surfaces()) released += surface->ReleaseIdleMirrors(present, idlePresents);
+    for (const auto& surface : surfaces()) released += surface->ReleaseIdleMirrors(idleness);
     return released;
 }
 

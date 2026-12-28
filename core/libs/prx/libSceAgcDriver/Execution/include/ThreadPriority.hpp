@@ -29,6 +29,20 @@ ThreadPriorityMode ParseThreadPriorityMode(const char* text);
 RealtimePlan PlanRealtime(std::uint32_t priority, const std::optional<RtkitLimits>& rtkit, RttimeLimit current, std::uint64_t requestedUs);
 void RaiseWorkerThreadPriority(const char* role);
 
+class SlowWindows {
+public:
+    static constexpr double SlowRate = 15.0;
+    explicit SlowWindows(int needed) noexcept : needed(needed) {}
+    bool Note(double presentsPerSecond) noexcept;
+
+private:
+    int needed;
+    int slow = 0;
+    bool done = false;
+};
+
+void NotePresentRate(double presentsPerSecond);
+
 }
 
 #endif

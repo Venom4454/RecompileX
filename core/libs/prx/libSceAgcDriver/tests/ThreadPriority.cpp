@@ -56,6 +56,15 @@ void PlanTests() {
     Require(kept.refusal.empty() && !kept.limit.has_value(), "limits rtkit already accepts must be left alone");
 }
 
+void SlowWindowTests() {
+    SlowWindows off(0);
+    for (int window = 0; window < 8; ++window) Require(!off.Note(0.0), "no windows asked for must never switch");
+    SlowWindows windows(3);
+    Require(!windows.Note(5.0) && !windows.Note(5.0) && !windows.Note(30.0), "a fast window must start the count again");
+    Require(!windows.Note(14.9) && !windows.Note(0.0) && windows.Note(5.0), "the third slow window in a row must switch");
+    Require(!windows.Note(5.0) && !windows.Note(5.0) && !windows.Note(5.0), "the switch must happen once");
+}
+
 void RefusalTest() {
     bool threw = false;
     try {
@@ -77,6 +86,7 @@ int main(int argc, char** argv) {
         }
         ParseTests();
         PlanTests();
+        SlowWindowTests();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

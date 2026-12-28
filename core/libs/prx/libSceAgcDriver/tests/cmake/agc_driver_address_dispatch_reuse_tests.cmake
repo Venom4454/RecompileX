@@ -1,0 +1,10 @@
+if(BUILD_TESTING)
+    add_test(NAME agc_driver_address_dispatch_reuse_off COMMAND agc_driver_address_dispatch_reuse_tests)
+    set_tests_properties(agc_driver_address_dispatch_reuse_off PROPERTIES ENVIRONMENT "APS5_NO_ADDRESS_DISPATCH_REUSE=1" SKIP_RETURN_CODE 77 TIMEOUT 60)
+    add_test(NAME agc_driver_address_dispatch_reuse_no_rebase COMMAND agc_driver_address_dispatch_reuse_tests)
+    set_tests_properties(agc_driver_address_dispatch_reuse_no_rebase PROPERTIES ENVIRONMENT "APS5_PROFILE_DRAW=1;APS5_NO_SPACE_REBASE=1" SKIP_RETURN_CODE 77 TIMEOUT 60)
+    if(WIN32)
+        set_tests_properties(agc_driver_address_dispatch_reuse_off agc_driver_address_dispatch_reuse_no_rebase PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
+    endif()
+endif()

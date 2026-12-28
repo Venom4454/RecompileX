@@ -323,6 +323,16 @@ int Idle() {
         Require(Store(*device, base, 0) != nullptr, "a released surface cannot be used again");
         Require(texels[0] == texels[Stride / 4u], "a released surface lost its texels");
         Require(idle() == 2u * allocated && !cached(1) && !cached(2) && cached(0), "a later release did not take the images idle by then");
+        const auto byBatches = [&](std::uint64_t batches) {
+            std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+            return ReleaseIdleStorageImages(1000u, batches);
+        };
+        present(4u);
+        Require(byBatches(0) == 0 && cached(0), "a release by presents alone took an image by its batches");
+        Require(byBatches(Recorder::SubmittedBatches() + 1u) == 0 && cached(0), "a release took an image before its batches had passed");
+        for (int store = 0; store < 3; ++store) Require(Store(*device, base, 1) != nullptr, "surface 1 cannot be used again");
+        device->WaitIdle();
+        Require(byBatches(1) == allocated && !cached(0) && cached(1), "a release by batches did not take only the image unused for them");
     } catch (...) {
         release();
         throw;
