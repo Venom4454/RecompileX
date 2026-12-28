@@ -968,6 +968,7 @@ struct DrawProfile {
     // the registry lease and snapshots of an address-based build, the BDA table, the layout
     // lookup), and how much of it address-based builds account for.
     double bindingsUs = 0;
+    double imageResolveUs = 0;
     double uploadUs = 0;
     double descriptorsUs = 0;
     double otherUs = 0;
@@ -1082,9 +1083,10 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     profile.ownSyncUs += outcome.ownSyncUs;
     if (built != nullptr) {
         profile.bindingsUs += built->bindingsMs * 1000.0;
+        profile.imageResolveUs += built->imageResolveMs * 1000.0;
         profile.uploadUs += built->uploadMs * 1000.0;
         profile.descriptorsUs += built->descriptorsMs * 1000.0;
-        const auto other = std::max(0.0, us[PhaseResources] - (built->bindingsMs + built->uploadMs + built->descriptorsMs) * 1000.0);
+        const auto other = std::max(0.0, us[PhaseResources] - (built->bindingsMs + built->imageResolveMs + built->uploadMs + built->descriptorsMs) * 1000.0);
         profile.otherUs += other;
         if (outcome.addressBased) {
             profile.addressOtherUs += other;
@@ -1143,7 +1145,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     for (std::size_t i = 0; i < PhaseCount && room(); ++i) {
         if (profile.totalsUs[i] <= 0) continue;
         n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " %s=%.1fms", DrawPhaseNames[i], profile.totalsUs[i] / 1000.0);
-        if (i == PhaseResources && room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " (bindings %.1f, upload %.1f, descriptors %.1f, other %.1f of which %.1f in %llu address-based builds)", profile.bindingsUs / 1000.0, profile.uploadUs / 1000.0, profile.descriptorsUs / 1000.0, profile.otherUs / 1000.0, profile.addressOtherUs / 1000.0, static_cast<unsigned long long>(profile.addressBuilds));
+        if (i == PhaseResources && room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " (resource plan %.1f, image resolution %.1f, upload %.1f, descriptor work %.1f, other %.1f of which %.1f in %llu address-based builds)", profile.bindingsUs / 1000.0, profile.imageResolveUs / 1000.0, profile.uploadUs / 1000.0, profile.descriptorsUs / 1000.0, profile.otherUs / 1000.0, profile.addressOtherUs / 1000.0, static_cast<unsigned long long>(profile.addressBuilds));
         if (i == PhaseReadTarget && room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " (%llu resident lookups, %llu of them >= 1 ms = %.1f; target lookups: full-scissor %llu / partial %llu / pages walked %llu / %.0f us)", static_cast<unsigned long long>(profile.targetLookups), static_cast<unsigned long long>(profile.slowLookups), profile.slowLookupUs / 1000.0, static_cast<unsigned long long>(profile.fullScissorLookups), static_cast<unsigned long long>(profile.partialLookups), static_cast<unsigned long long>(profile.pagesWalked), profile.lookupUs);
     }
     if (room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), "; per kind (avg us, count):");

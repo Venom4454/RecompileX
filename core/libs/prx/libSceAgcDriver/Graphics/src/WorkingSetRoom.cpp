@@ -39,6 +39,17 @@ bool WorkingSetRoom::EmergencyPollDue(Clock::time_point now) noexcept {
     return true;
 }
 
+bool WorkingSetRoom::EmergencyReclaimDue(std::optional<std::uint64_t> available, Clock::time_point now) noexcept {
+    if (!available) return false;
+    if (*available > EmergencyRearmAvailable) {
+        nextEmergencyReclaim = {};
+        return false;
+    }
+    if (!EmergencyPressure(available) || now < nextEmergencyReclaim) return false;
+    nextEmergencyReclaim = now + EmergencyReclaimInterval;
+    return true;
+}
+
 void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps, bool emergency) {
     if (working || (!emergency && !Due(now))) return;
     working = true;

@@ -1223,6 +1223,35 @@ void IdleDeviceReclaim() {
     Expect(mock.liveBytes == 0 && mock.liveBuffers.empty(), "idle device reclaim leaked an allocation");
 }
 
+void TargetedRetainedRelease() {
+    mock = MockDevice{};
+    {
+        auto context = mockContext();
+        VkBuffer oldest = VK_NULL_HANDLE;
+        VkBuffer middle = VK_NULL_HANDLE;
+        VkBuffer newest = VK_NULL_HANDLE;
+        {
+            Buffer buffer(context, 2 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            oldest = buffer.Handle();
+        }
+        auto& pool = *context.bufferPool;
+        {
+            Buffer buffer(context, 4 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            middle = buffer.Handle();
+        }
+        {
+            Buffer buffer(context, 3 * MiB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            newest = buffer.Handle();
+        }
+        const auto released = pool.ReleaseRetained(2 * MiB);
+        Expect(released == 2 * MiB && !mock.liveBuffers.contains(oldest), "targeted pressure did not release the oldest retained allocation");
+        Expect(mock.liveBuffers.contains(middle) && mock.liveBuffers.contains(newest) && mock.liveBytes == 7 * MiB,
+            "targeted pressure emptied the reusable pool instead of preserving newer allocations");
+        Expect(pool.ReleaseRetained(0) == 0 && mock.liveBytes == 7 * MiB, "zero-target pressure changed retained allocations");
+    }
+    Expect(mock.liveBytes == 0 && mock.liveBuffers.empty(), "targeted retained release leaked an allocation");
+}
+
 void IdleRelease() {
     using namespace std::chrono_literals;
     mock = MockDevice{};
@@ -1269,7 +1298,7 @@ void IdleRelease() {
         hold(32 * MiB, 4);
         Expect(mock.liveBytes == 131 * MiB, "finished buffers were not kept with enough memory left");
         AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(512ull * MiB);
-        Expect(trim.ReleaseIdle(context, start + 70s) == 128 * MiB, "kept buffers were not released although memory was almost gone");
+        Expect(trim.ReleaseIdle(context, start + 70s) == 64 * MiB, "critical memory did not release one bounded retained-buffer target");
         hold(32 * MiB, 4);
         Expect(mock.liveBytes == 67 * MiB, "more than 64 MiB of finished buffers were kept although memory was almost gone");
         AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(4096ull * MiB);
@@ -1982,6 +2011,7 @@ int main(int argc, char** argv) {
         HostPlacement();
         HostSlotBeforeCacheRelease();
         RefusedDevicePlacement();
+        TargetedRetainedRelease();
         IdleRelease();
         IdleReclaimSkipsHostPlaced();
         StagingHeadroom();

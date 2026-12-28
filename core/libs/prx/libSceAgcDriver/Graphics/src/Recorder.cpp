@@ -2864,6 +2864,9 @@ struct StampedTotals { std::uint64_t batches = 0; std::uint64_t nanoseconds = 0;
 AgcDriver::Mutex stampedMutex;
 StampedTotals stampedTotals;
 std::atomic<std::uint64_t> timingDropped{0};
+std::atomic<std::uint64_t> timingPoolCreateSuccesses{0};
+std::atomic<std::uint64_t> timingPoolCreateFailures{0};
+std::atomic<std::uint64_t> timingPoolCreateDeferred{0};
 struct TimingTotals { std::uint64_t count = 0; double ms = 0; std::uint64_t bytes = 0; };
 AgcDriver::Mutex timingMutex;
 std::map<std::uint64_t, TimingTotals> timingByKey;
@@ -2902,6 +2905,7 @@ void reportBarriers() {
         mergedLine += text;
     }
     AgcDriver::ProfilePrint_nid_no_patch("[barriers] %llu recorded (10 s) by class:%s; merged %llu:%s", static_cast<unsigned long long>(total), line.c_str(), static_cast<unsigned long long>(merged), mergedLine.c_str());
+    AgcDriver::ProfilePrint_nid_no_patch("[gpu-query-pools] %llu creates succeeded, %llu failed, %llu deferred by retry backoff over 10 s\n", static_cast<unsigned long long>(timingPoolCreateSuccesses.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(timingPoolCreateFailures.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(timingPoolCreateDeferred.exchange(0, std::memory_order_relaxed)));
     if (Recorder::BarrierValidate()) {
         std::uint64_t emitted = 0, skipped = 0;
         std::string classes, kinds;
@@ -3151,19 +3155,24 @@ VkQueryPool Recorder::timingPool() {
         return pool;
     }
     const auto now = std::chrono::steady_clock::now();
-    if (!timingPoolRetry.Ready(now)) return VK_NULL_HANDLE;
+    if (!timingPoolRetry.Ready(now)) {
+        timingPoolCreateDeferred.fetch_add(1, std::memory_order_relaxed);
+        return VK_NULL_HANDLE;
+    }
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType = VK_QUERY_TYPE_TIMESTAMP;
     info.queryCount = GpuTimingEnabled() ? MaxTimedRanges * 2 : 2;
     VkQueryPool pool = VK_NULL_HANDLE;
     const auto result = context.Function<PFN_vkCreateQueryPool>("vkCreateQueryPool")(context.device, &info, nullptr, &pool);
     if (result != VK_SUCCESS) {
+        timingPoolCreateFailures.fetch_add(1, std::memory_order_relaxed);
         const auto failure = timingPoolRetry.Failed(now);
         if (failure.report) std::fprintf(stderr, "[gpu] timestamp query-pool allocation failed (%d); timing is skipped for this batch and retried after %lld ms (failure %u)\n", static_cast<int>(result), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(failure.delay).count()), failure.count);
         return VK_NULL_HANDLE;
     }
     timingPoolRetry.Succeeded();
     ++timingPoolsCreated;
+    timingPoolCreateSuccesses.fetch_add(1, std::memory_order_relaxed);
     return pool;
 }
 
@@ -4410,15 +4419,16 @@ void Recorder::finishInFlight(const std::function<bool()>& more, std::uint64_t& 
 void Recorder::keepWorkingSetRoom() {
     const auto now = WorkingSetRoom::Clock::now();
     bool emergency = false;
-    if (!room.Due(now) && room.EmergencyPollDue(now)) emergency = WorkingSetRoom::EmergencyPressure(ProcessMemoryLeft());
+    if (!room.Due(now) && room.EmergencyPollDue(now)) emergency = room.EmergencyReclaimDue(ProcessMemoryLeft(), now);
     if (!room.Due(now) && !emergency) return;
     bool finished = false;
     room.Keep(now, {
         [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
         [&](std::uint64_t missing) {
             static_cast<void>(BdaResources::ReleaseIdleFaultSlots(context.device));
-            const std::uint64_t retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained() : 0u;
-            if (retained < missing) static_cast<void>(finished ? ReleaseTextureCaches(missing - retained) : ReleaseOldTextures(missing - retained));
+            const auto target = missing;
+            const auto retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained(target) : 0u;
+            if (retained < target) static_cast<void>(finished ? ReleaseTextureCaches(target - retained) : ReleaseOldTextures(target - retained));
             DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
         },
         [&] {

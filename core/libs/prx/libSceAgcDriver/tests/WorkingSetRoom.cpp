@@ -132,6 +132,16 @@ void KeepTests() {
     critical.Keep(true);
     Expect(critical.waits == waitsBeforeEmergency + 1, "critical memory did not bypass the adaptive cooldown");
 
+    WorkingSetRoom emergencyGate;
+    const auto pressureStart = critical.now;
+    Expect(emergencyGate.EmergencyReclaimDue(WorkingSetRoom::EmergencyAvailable, pressureStart), "first emergency pressure episode did not release");
+    Expect(!emergencyGate.EmergencyReclaimDue(WorkingSetRoom::EmergencyAvailable, pressureStart + 999ms) &&
+        emergencyGate.EmergencyReclaimDue(WorkingSetRoom::EmergencyAvailable, pressureStart + 1s), "emergency reclamation was not bounded to one pass per second");
+    Expect(!emergencyGate.EmergencyReclaimDue(WorkingSetRoom::EmergencyAvailable + 1u, pressureStart + 2s), "memory above the critical threshold triggered emergency reclamation");
+    Expect(!emergencyGate.EmergencyReclaimDue(WorkingSetRoom::EmergencyRearmAvailable, pressureStart + 2s), "memory in the recovered range triggered an emergency pass");
+    Expect(emergencyGate.EmergencyReclaimDue(WorkingSetRoom::EmergencyAvailable, pressureStart + 2s), "recovered memory did not rearm a new pressure episode");
+    Expect(!emergencyGate.EmergencyReclaimDue(std::nullopt, pressureStart + 3s), "unknown process memory triggered emergency reclamation");
+
     Gpu criticalRelief;
     criticalRelief.held = 4000 * MiB;
     criticalRelief.unused = 128 * MiB;

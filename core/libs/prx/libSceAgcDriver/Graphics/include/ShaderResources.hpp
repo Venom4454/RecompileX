@@ -520,13 +520,10 @@ public:
     // Why a Pending failure was left to the full walk instead of the own-object refresh (T1, see
     // refreshOwnObjects); Count: it was not.
     enum class OwnRefreshFallback : std::size_t { Disabled, Snapshot, Keys, ForeignView, SurfaceKey, NotImported, Uncached, Rerun, Count };
-    // APS5_PROFILE_DRAW: the build's sub-phases ([resources] totals) and their times in
-    // milliseconds (zero when not profiling), so the draw path can total them separately from
-    // dispatches. bindingsMs covers the binding plan (stage A) and the image lookups (stage B);
-    // prepareMs/completeMs are the two stages' totals.
     enum class BuildPhase : std::size_t { Bindings, Precollect, Upload, Descriptors, StageA, Images, Bda, StageB, Count };
     struct BuildTiming {
         double bindingsMs = 0;
+        double imageResolveMs = 0;
         double uploadMs = 0;
         double descriptorsMs = 0;
         double prepareMs = 0;

@@ -1,6 +1,24 @@
 # RecompileX development status
 
-## PRAGMATA graphics performance follow-up
+## PRAGMATA graphics performance follow-up — source changes awaiting player validation
+
+**Current P0:** improve PRAGMATA rendering performance while preserving shader caches, converted game libraries, saves, StopReport, and existing Dreaming Sarah/Mortal Kombat behavior.
+
+The latest physical report after revision 70f840c7 measured 36.1 FPS in the opening, 3–6 FPS at the title screen, and about 0.1–1.5 FPS during gameplay. One interval reported 19,358 MiB cumulatively reclaimed over 152 GPU completion waits. This sum is cumulative work, not simultaneous memory use. The same report listed 4,037 MiB of guest memory imports, 338 MiB of detached images, 9,982 ms attributed to resource binding in a nominal 10-second interval, and 276 MoltenVK timestamp allocation failures with emulated fallback. StopReport remains enabled.
+
+Source review found the emergency low-process-memory check was bypassing the normal cooldown and calling BufferPool::ReleaseRetained() with no target, which fully trims reusable buffer and image pools. It now has a one-second per-pressure-episode gate (emergency threshold 768 MiB; rearm above 1 GiB) and when there is no measured GPU deficit, requests the existing 64 MiB margin; with a measured deficit it requests that deficit plus the same margin. The new targeted overload evicts oldest free, non-slab allocations first, at most 64 slots and no more than a further 64 MiB beyond its target; active allocations and reusable slabs remain untouched. If a measured GPU shortage persists after that release, WorkingSetRoom may invoke the callback again after its required GPU completion. The critical idle trim path also returns at most 64 MiB of retained buffers per pass. A real Vulkan working-set deficit still requests enough release for the measured shortage and can use the existing queue-safe completion path if pressure remains. These changes target idle-pool churn; they do not remove required GPU waits or establish a frame-rate improvement.
+
+The 9,982 ms number is not just vkCmdBindDescriptorSets. ShaderResources stage A accounts for content-key/address/descriptor planning; stage B performs deferred sampled/storage image resolution and image-table lookups. Draw reporting now separates resource plan, image resolution, upload, descriptor work, and remaining work. This is an instrumentation clarification, not a suppression of descriptor commands. The next same-scene trace can identify whether planning, image lookup/allocation, uploads, or descriptor updates dominate.
+
+GuestBufferMemory records both current tracked live bytes and process-lifetime successful-import bytes. The user-reported 4,037 MiB cannot be classified as simultaneous live memory without the exact source log field. Detached image diagnostics already expose byte totals and ownership/last-present information. Images still held by recording or in-flight commands cannot safely be released just because they appear detached from a cache; the existing recorder lifetime and completion rules remain in force. The earlier array-image supersession correction continues to retire clean smaller arrays when a larger compatible array replaces them.
+
+The application retry path sees failures returned directly by vkCreateQueryPool; it cannot catch an internal MoltenVK allocation fallback that occurs after the Vulkan call succeeds. The periodic gpu-query-pools report now distinguishes application-visible query-pool create successes, failures, and requests deferred by retry backoff; it is emitted with the existing draw/barrier diagnostics even if timestamp reads did not complete. Timestamp pool capacity and detailed sampling limits are unchanged. The exact MoltenVK warning path and whether its fallback is caused by this application's query demand still require a physical trace. This instrumentation does not change guest shaders, shader-cache inputs, or runtime rendering.
+
+The existing indirect-draw path remains conservative. Imported argument and count ranges proven to have no pending GPU writer already skip the broad completion wait. CPU-side record handling remains for unresolved or pending writes and mesh cases whose current single-record shader argument ABI cannot safely represent multi-record indirect draws. No unsafe bypass was added. The current counters should be compared with the next physical trace before changing this path further.
+
+Focused WorkingSetRoom tests pass with strict GCC warnings and ASan/UBSan (LeakSanitizer disabled in this sandbox). A source-fragment harness checks the bounded LRU release algorithm. Full AGC/Vulkan integration compilation, same-GPU validation-layer comparisons, and physical performance measurements are unavailable here. No shader-cache input, player, game library, save, or game data changed. No build was started. Dreaming Sarah and Mortal Kombat's prior 60 FPS compatibility is preserved in source but not re-measured by these changes.
+
+## Earlier PRAGMATA graphics performance baseline (historical)
 
 The user-reported baseline for one PRAGMATA reporting interval was 14.9 GiB
 cumulative reclamation, 220 working-set rounds and 217 GPU completion waits.
@@ -65,7 +83,7 @@ When a larger array image is created for the same validated base and storage lay
 
 Four focused tests exercise these conditions, including emergency idle release when the GPU budget is comfortable; the existing GPU timestamp retry regression also passed. No guest shader, shader-cache identity, cache directory, player, compiled game library, save, or game data changed. The focused host tests have no physical GPU validation in this workspace. No player build was started; StopReport remains required. Dreaming Sarah and Mortal Kombat performance remains un-revalidated.
 
-**Current P0: reduce PRAGMATA graphics memory churn and CPU/GPU synchronization without changing shader-cache inputs**
+**Historical P0 at 3de26b8e: reduce PRAGMATA graphics memory churn and CPU/GPU synchronization without changing shader-cache inputs**
 
 ## Preview 4 physical milestone and current objectives
 

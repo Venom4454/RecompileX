@@ -63,7 +63,7 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     const auto presents = idlePresents(left);
     const auto images = ReleaseIdleStorageImages(presents) + ReleaseIdleDepthPlaneCopies(presents) + ReleaseIdleSampledTextures(presents);
     std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds) + BdaResources::ReleaseIdleFaultSlots(context.device);
-    if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
+    if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained(WorthReturning) : context.bufferPool->ReleaseIdle(BufferIdle, now);
     returnEmpty(now);
     setTexturesAside(now);
     imageBytes += images;

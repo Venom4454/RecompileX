@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -714,6 +715,63 @@ VkDeviceSize BufferPool::ReleaseIdle(std::chrono::steady_clock::duration idle, s
     }
     VkDeviceSize released = 0;
     for (const auto& allocation : evicted) released += destroy(allocation, true);
+    return released;
+}
+
+VkDeviceSize BufferPool::ReleaseRetained(VkDeviceSize target) {
+    if (target == 0) return 0;
+    constexpr VkDeviceSize Overshoot = VkDeviceSize{64} << 20u;
+    constexpr std::size_t MaxEvictions = 64;
+    std::array<BufferAllocation, MaxEvictions> evicted{};
+    std::size_t count = 0;
+    VkDeviceSize selectedBytes = 0;
+    const auto maximum = std::numeric_limits<VkDeviceSize>::max();
+    const auto limit = target + std::min(Overshoot, maximum - target);
+    {
+        std::lock_guard lock(mutex);
+        while (count < evicted.size() && selectedBytes < target) {
+            Tier* selectedTier = nullptr;
+            decltype(deviceTier.free)::iterator selectedList{};
+            std::deque<Slot>::iterator selectedSlot{};
+            for (auto* tier : {&smallTier, &largeTier, &deviceTier, &smallDeviceTier, &hostImageTier}) {
+                for (auto list = tier->free.begin(); list != tier->free.end(); ++list) {
+                    for (auto slot = list->second.begin(); slot != list->second.end(); ++slot) {
+                        const auto& allocation = slot->allocation;
+                        if (allocation.slab || allocation.allocationBytes == 0 || allocation.allocationBytes > limit - selectedBytes) continue;
+                        if (selectedTier != nullptr && slot->lastUse >= selectedSlot->lastUse) continue;
+                        selectedTier = tier;
+                        selectedList = list;
+                        selectedSlot = slot;
+                    }
+                }
+            }
+            if (selectedTier == nullptr) break;
+            const auto allocation = selectedSlot->allocation;
+            if (allocation.buffer == VK_NULL_HANDLE) {
+                if (selectedTier == &hostImageTier) {
+                    hostImageOrder.erase(selectedSlot->order);
+                } else {
+                    imageOrder.erase(selectedSlot->order);
+                    imageBytes -= allocation.allocationBytes;
+                    --imageSlots;
+                    ++imageEvictions;
+                }
+            }
+            selectedTier->retainedBytes -= allocation.allocationBytes;
+            --selectedTier->slots;
+            ++selectedTier->evictions;
+            auto& slots = selectedList->second;
+            slots.erase(selectedSlot);
+            if (slots.empty()) selectedTier->free.erase(selectedList);
+            evicted[count++] = allocation;
+            selectedBytes += allocation.allocationBytes;
+        }
+    }
+    VkDeviceSize released = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto bytes = destroy(evicted[index], true);
+        released += std::min(bytes, maximum - released);
+    }
     return released;
 }
 

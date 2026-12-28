@@ -2,6 +2,25 @@
 
 ## PRAGMATA graphics performance follow-up
 
+**Current P0:** improve PRAGMATA rendering performance while preserving shader caches, converted game libraries, saves, StopReport, and existing Dreaming Sarah/Mortal Kombat behavior.
+
+The latest physical report after revision 70f840c7 measured 36.1 FPS in the opening, 3–6 FPS at the title screen, and about 0.1–1.5 FPS during gameplay. One interval reported 19,358 MiB cumulatively reclaimed over 152 GPU completion waits, plus 4,037 MiB guest imports, 338 MiB detached images, 9,982 ms of resource-binding attribution in a nominal 10-second interval, and 276 MoltenVK timestamp allocation failures with fallback. StopReport remains enabled. The reclaim total is cumulative, not simultaneous memory.
+
+The emergency path previously bypassed the normal cooldown and called the full retained-pool trim. It now admits one bounded emergency pass per second while process-available memory remains at or below 768 MiB, and rearms after availability exceeds 1 GiB. Without a measured GPU deficit, emergency release requests the existing 64 MiB margin; with a deficit, it requests the measured shortfall plus that margin. The targeted overload evicts oldest free, non-slab allocations, capped at 64 evictions and at most a further 64 MiB beyond the requested target; live allocations and reusable slabs are preserved. A remaining GPU deficit can trigger another bounded callback after required completion. Critical idle trimming uses the same 64 MiB incremental target. When Vulkan reports a real working-set shortage, the existing measured shortage handling and queue-safe wait remain available.
+
+Draw resource reporting now splits resource-plan construction from deferred image resolution and image-table lookup. Upload, descriptor update, and other time remain separately reported. The reported 9,982 ms is not assumed to be time inside Vulkan descriptor-bind calls. The next physical trace should compare these phases alongside live/ever import bytes, detached-image ownership counts, working-set waits and frame rate.
+
+Guest imports have separate current-live and process-lifetime successful-import counters; the reported 4,037 MiB cannot be labeled live or cumulative without the exact report field. Detached images still referenced by recorded/in-flight commands are retained for correctness. The earlier compatible array supersession path remains; this work does not release unsafe in-flight resources.
+
+The periodic gpu-query-pools report now shows query-pool create success, direct failure and backoff-deferred counts, even if timestamp reads did not complete. MoltenVK's internal allocation fallback may happen after vkCreateQueryPool returns success, so those counters cannot prove or catch an internal driver fallback. Timestamp pool capacity and detailed sampling limits remain unchanged; excess ranges continue to use the existing dropped-range counter. The new counters are instrumentation only and do not change shader-cache inputs.
+
+The existing indirect path skips broad completion only when imported argument and count ranges are proven settled. Other CPU record-reading paths remain where writes are unresolved or mesh multi-record semantics cannot be expressed by the current argument shader ABI. Do not remove those checks without a validated per-record design.
+
+Strict GCC WorkingSetRoom tests and ASan/UBSan pass with LeakSanitizer disabled; a source-fragment harness checks targeted pool eviction. Full Vulkan/AGC build, same-GPU validation-layer test, and physical performance validation remain pending. No player build, workflow, cache change, shader change, game-library change, or save change was made. Preserve StopReport and retest Dreaming Sarah/Mortal Kombat frame rates before making compatibility claims.
+
+## Earlier PRAGMATA graphics follow-up at 81db2bb/3de26b8 (historical)
+
+
 The user reports one PRAGMATA graphics interval with 14.9 GiB cumulatively
 reclaimed across 220 working-set rounds, 217 of which called the GPU completion
 path. This is cumulative work, not simultaneous memory use. The user also
@@ -420,7 +439,7 @@ reset or discard unique commits or edits to recover repository access.
   integrated `rxprobe-toolchain-ipa` build, then PRAGMATA conversion journal
   through native compile/link. Linux validation is not Apple SDK or physical
   acceptance. Preserve the LLVM pin and do not initiate a provider build.
-- **Current P0 — recover the completed PRAGMATA conversion without recompiling validated objects.**
+- **Completed PRAGMATA conversion recovery milestone (historical).**
   The latest user report for installed revision `799a2775790c162f12b1b87c0709e74cf144f603`
   says 839 compiler jobs completed over 84,258.5 seconds (about 23 h 24 min),
   producing 1,298,573,720 bytes of object data; linking then completed in 1.2 s.
@@ -441,7 +460,7 @@ reset or discard unique commits or edits to recover repository access.
   again. Recovery is host-tested; no linked PRAGMATA binary was available here
   to exercise its actual size.
 - **Physical preservation-stage interruption (user-reported on the integrated build at `6cbfb6ef95f56034d9a7ea962a9f56afbe7580f8`).** Cache preflight reported 838 verified object hits, one expected assembly miss and zero uncached C++ bytes. Translation took 51.8 s, compilation 21.1 s and linking 1.2 s. The app then force-closed at `preserve linked output…`; `Documents/RecompileX-Linked` was absent. The journal recovered the newest interrupted attempt. This confirms the existing cache identity worked for 838 objects. It does not establish the exact preservation failure or library size. Source review found a second `InspectBase` after linking and before `PersistLinkedGame` creates the recovery directory. The base already passed the same inspection before conversion. The fix reuses only its framework-name list, reports the checked 64-bit linked size before recovery work, and checkpoints validation, hashing, copying, manifest writing and publication durably. `InspectGameLibrary` reads bounded headers/load commands/export metadata and streams the hash; it does not load the whole library. A 1 GiB+1 sparse synthetic library test injects an interruption after 256 MiB of copy, then succeeds in a fresh attempt with digest and manifest validation. Compiler diagnostics now identify the assembly input as `Image.s`/assembly instead of the `-I` option. The precise physical cause remains unconfirmed; physical retest is pending.
-- **P0 — cache preflight and restart recovery.** Before compiler jobs, validate
+- **Completed cache preflight and restart-recovery implementation (historical).** Before compiler jobs, validate
   each existing object and digest sidecar against the unchanged `recompilex-object-cache 1`
   cache key inputs; report verified hits and each miss reason without deleting
   or rewriting any old cache entry. Ask for explicit in-app authorization when
@@ -459,7 +478,7 @@ reset or discard unique commits or edits to recover repository access.
   this exact stage resumption. Packaging is independently retryable from the
   retained verified library. Compiler performance work and compiler argument
   changes remain separate so the 799a277 cache is not invalidated.
-- **P1 — investigate the nearly 24-hour compile separately.** The latest run
+- **Deferred compilation-time investigation (historical priority).** The latest run
   completed all 839 jobs and linking, but the report does not identify per-job
   durations, cache state or exact linked-library size. Keep the existing LLVM
   pin, source partitioning, optimization and cache identity unchanged for the
