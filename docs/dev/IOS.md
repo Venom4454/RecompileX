@@ -42,19 +42,38 @@ instructions.
 
 The user reports one PRAGMATA report interval with 14.9 GiB of cumulative
 reclamation, 220 working-set rounds and 217 GPU completion waits. The user also
-reports CPU-side indirect mesh draws, repeated binding overhead and timestamp
-pool allocation failures. StopReport remains enabled.
+reports CPU-side indirect mesh draws, repeated binding overhead, duplicate
+storage-array shadow allocations and timestamp-pool allocation failures.
+StopReport remains enabled.
 
-The source follow-up adds adaptive cooldown after working-set drains,
-rate-limited timestamp-pool retry backoff and suppression of exact duplicate
-descriptor-set bind commands within a command-state lifetime. Existing memory
-budgets, required pending-write synchronization and guest shader code are
-unchanged. Multi-record indirect mesh draws remain on the existing conservative
-path because the guest mesh argument ABI currently supplies one record address.
-No GPU result or performance improvement has been measured; no player build or
-physical validation occurred. The changes do not modify shader caches. Dreaming
-Sarah and Mortal Kombat's previously reported 60 FPS results are not newly
-revalidated.
+The post-drain cooldown checks iOS process-available memory at most every 50 ms.
+At or below 768 MiB, it bypasses the delay and requests the existing 64 MiB idle
+release target when the Vulkan working-set budget is comfortable or GPU
+telemetry is unavailable. Unavailable process-memory data does not trigger this
+path. Existing queue-safe resource retirement and GPU-wait behavior remain in
+force when the Vulkan budget is still short.
+
+Descriptor memoization follows `CommandState::Begin(..., suppress)`: with
+suppression off, descriptor binds are emitted and that bind point's memo is
+invalidated to prevent stale reuse if suppression later resumes; with it on,
+only exact bind-point/layout/set-index/descriptor matches are suppressed. Direct graphics
+bind calls are used only without a recording CommandState. Indirect argument and
+count ranges proven settled by pending-writer tracking skip the broad
+`FinishLeaseWrites` completion. CPU record/count reads remain on conservative
+mesh paths; pending and unresolved writer paths retain synchronization.
+
+Clean, smaller cached storage arrays are retired when a strictly larger
+compatible array for the same backing identity appears. Dirty and in-flight
+resources are retained safely. This addresses superseded array allocations;
+cropped multisample depth shadows remain distinct. Existing timestamp allocation
+retry backoff is preserved. No guest shader or shader-cache input changed.
+
+Four changed-behavior portable tests and the existing GPU timestamp retry regression passed with strict GCC warnings and ASan/UBSan.
+WorkingSetRoom used a type-only Vulkan header shim. There was no Apple/Vulkan
+build, validation-layer run, GPU trace, player build or physical test, so no
+reclamation, wait-count or frame-rate improvement has been measured. StopReport
+remains enabled; Dreaming Sarah and Mortal Kombat's prior 60 FPS observations
+have not been revalidated.
 
 ### Separate compilation, recovery and packaging reports
 

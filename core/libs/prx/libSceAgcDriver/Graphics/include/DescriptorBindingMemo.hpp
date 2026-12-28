@@ -11,6 +11,14 @@ namespace AgcDriver::Graphics {
 template<typename TLayout, typename TSet>
 class DescriptorBindingMemo {
 public:
+    bool NeedsBind(bool suppress, std::uint32_t bindPoint, TLayout layout, std::uint32_t setIndex, TSet set) noexcept {
+        if (!suppress) {
+            InvalidatePoint(bindPoint);
+            return true;
+        }
+        return NeedsBind(bindPoint, layout, setIndex, set);
+    }
+
     bool NeedsBind(std::uint32_t bindPoint, TLayout layout, std::uint32_t setIndex, TSet set) noexcept {
         bool foundPoint = false;
         bool changedLayout = false;

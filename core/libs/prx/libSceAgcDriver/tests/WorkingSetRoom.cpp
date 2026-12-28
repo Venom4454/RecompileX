@@ -33,7 +33,7 @@ struct Gpu {
 
     std::uint64_t Used() const { return held + unused + pending; }
 
-    void Keep() {
+    void Keep(bool emergency = false) {
         room.Keep(now, {
             [&]() -> std::optional<GpuWorkingSet> {
                 ++reads;
@@ -52,7 +52,7 @@ struct Gpu {
                 unused += pending;
                 pending = 0;
             },
-        });
+        }, emergency);
     }
 
     void Later(std::chrono::milliseconds time) { now = std::max(now, WorkingSetRoom::Clock::now()) + time; }
@@ -116,6 +116,47 @@ void KeepTests() {
     pending.Later(210ms);
     pending.Keep();
     Expect(!pending.room.Due(pending.now + 19ms) && pending.room.Due(pending.now + 21ms), "a recovered working set did not return to its normal polling interval");
+
+    Gpu critical;
+    critical.held = 7100 * MiB;
+    critical.pending = 1100 * MiB;
+    critical.Keep();
+    const auto emergencyPoll = critical.now + 10ms;
+    Expect(critical.room.EmergencyPollDue(emergencyPoll), "the cooldown did not schedule an emergency memory check");
+    Expect(!critical.room.EmergencyPollDue(emergencyPoll + 49ms) && critical.room.EmergencyPollDue(emergencyPoll + 50ms), "emergency memory checks were not throttled to 50 ms");
+    Expect(WorkingSetRoom::EmergencyPressure(WorkingSetRoom::EmergencyAvailable) && !WorkingSetRoom::EmergencyPressure(WorkingSetRoom::EmergencyAvailable + 1u) && !WorkingSetRoom::EmergencyPressure(std::nullopt), "critical or unavailable process memory was classified incorrectly");
+    critical.held = 8150 * MiB;
+    critical.pending = 100 * MiB;
+    critical.now = emergencyPoll + 50ms;
+    const auto waitsBeforeEmergency = critical.waits;
+    critical.Keep(true);
+    Expect(critical.waits == waitsBeforeEmergency + 1, "critical memory did not bypass the adaptive cooldown");
+
+    Gpu criticalRelief;
+    criticalRelief.held = 4000 * MiB;
+    criticalRelief.unused = 128 * MiB;
+    criticalRelief.now = emergencyPoll + 50ms;
+    criticalRelief.room.Keep(criticalRelief.now, {
+        [&]() -> std::optional<GpuWorkingSet> {
+            ++criticalRelief.reads;
+            return GpuWorkingSet{criticalRelief.Used(), criticalRelief.limit, criticalRelief.deviceFree};
+        },
+        [&](std::uint64_t missing) {
+            ++criticalRelief.releases;
+            const auto released = std::min(criticalRelief.unused, missing);
+            criticalRelief.unused -= released;
+        },
+        [&] { ++criticalRelief.waits; },
+    }, true);
+    Expect(criticalRelief.releases == 1 && criticalRelief.waits == 0 && criticalRelief.unused < 128 * MiB,
+        "critical process memory did not release idle resources when the GPU budget was otherwise comfortable");
+
+    Gpu criticalUnknown;
+    criticalUnknown.known = false;
+    criticalUnknown.now = emergencyPoll + 50ms;
+    criticalUnknown.Keep(true);
+    Expect(criticalUnknown.releases == 1 && criticalUnknown.waits == 0,
+        "critical process memory did not request idle cleanup when GPU telemetry was unavailable");
 
     Gpu full;
     full.held = 8150 * MiB;

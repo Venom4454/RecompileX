@@ -13,6 +13,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/PlaceholderImages.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DescriptorValidation.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/StorageArrayReplacement.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
@@ -2102,8 +2103,14 @@ void retireStorage(std::span<const std::shared_ptr<StorageTexture>> evicted) {
 }
 
 bool ReplacedByLarger(const GuestTextureResource& held, const GuestTextureResource& larger) {
-    const bool array = larger.dimension == TextureDimension::k2DArray && larger.baseArray == 0u && (held.dimension == TextureDimension::k2DArray || held.dimension == TextureDimension::k2D);
-    return array && held.baseArray == 0u && held.depthOrLastArray < larger.depthOrLastArray && held.baseAddress == larger.baseAddress && held.pipeBankXor == larger.pipeBankXor && held.width == larger.width && held.height == larger.height && held.tileMode == larger.tileMode && held.format == larger.format && held.mipCount == larger.mipCount && held.dccAddress == larger.dccAddress;
+    const auto describe = [](const GuestTextureResource& resource) {
+        const bool array = resource.dimension == TextureDimension::k2DArray;
+        const bool arrayOr2D = array || resource.dimension == TextureDimension::k2D;
+        return StorageArrayExtent{array, arrayOr2D, resource.baseAddress, resource.baseArray, resource.depthOrLastArray,
+            resource.pipeBankXor, resource.width, resource.height, static_cast<std::uint32_t>(resource.tileMode),
+            resource.format, resource.mipCount, resource.dccAddress};
+    };
+    return StorageArraySupersedes(describe(held), describe(larger));
 }
 
 // `guestBytes` is the surface size when the caller described the surface already (0: described here).
@@ -2202,12 +2209,10 @@ std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std
             if (!configuredCap) decayStoragePeak(cache, present);
             const auto cap = configuredCap.value_or(std::min(allocations, std::max(StorageEntriesFloor, cache.peak + cache.peak / 4u)));
             std::size_t capped = 0;
-            if (cache.bytes + entry.accounted > budget) {
-                for (auto it = cache.entries.begin(); it != cache.entries.end();) {
-                    const auto held = it++;
-                    if (held->texture->Dirty() || !ReplacedByLarger(held->texture->Descriptor(), entry.texture->Descriptor())) continue;
-                    evicted.push_back(evictStorage(cache, held, true, "larger array"));
-                }
+            for (auto it = cache.entries.begin(); it != cache.entries.end();) {
+                const auto held = it++;
+                if (held->texture->Dirty() || !ReplacedByLarger(held->texture->Descriptor(), entry.texture->Descriptor())) continue;
+                evicted.push_back(evictStorage(cache, held, true, "larger array"));
             }
             while (!cache.entries.empty()) {
                 const bool overBudget = cache.bytes + entry.accounted > budget;

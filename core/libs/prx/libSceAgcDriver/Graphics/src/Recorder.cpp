@@ -1854,7 +1854,7 @@ void CommandState::ExecuteCommands(const Context& context, std::uint32_t count, 
 }
 
 void CommandState::BindDescriptorSet(const Context& context, VkPipelineBindPoint bindPoint, VkPipelineLayout layout, std::uint32_t setIndex, VkDescriptorSet set) {
-    if (set == VK_NULL_HANDLE || !descriptorBindings.NeedsBind(static_cast<std::uint32_t>(bindPoint), layout, setIndex, set)) return;
+    if (set == VK_NULL_HANDLE || !descriptorBindings.NeedsBind(trackable != 0, static_cast<std::uint32_t>(bindPoint), layout, setIndex, set)) return;
     context.tracked(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, setIndex, 1, &set, 0, nullptr);
 }
 
@@ -4409,7 +4409,9 @@ void Recorder::finishInFlight(const std::function<bool()>& more, std::uint64_t& 
 
 void Recorder::keepWorkingSetRoom() {
     const auto now = WorkingSetRoom::Clock::now();
-    if (!room.Due(now)) return;
+    bool emergency = false;
+    if (!room.Due(now) && room.EmergencyPollDue(now)) emergency = WorkingSetRoom::EmergencyPressure(ProcessMemoryLeft());
+    if (!room.Due(now) && !emergency) return;
     bool finished = false;
     room.Keep(now, {
         [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
@@ -4426,7 +4428,7 @@ void Recorder::keepWorkingSetRoom() {
             finishInFlight([] { return true; }, waited);
             if (DeferredBytes() != 0) DestroyDeferred(TakeDeferred(), false);
         },
-    });
+    }, emergency);
 }
 
 void Recorder::reportLost() {

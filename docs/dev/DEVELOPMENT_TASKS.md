@@ -32,15 +32,28 @@ shader-cache-affecting change is included. Pending storage-image writes still
 use their required synchronization. No measured PRAGMATA performance result is
 available for these source changes.
 
-The three focused host tests passed with strict GCC warnings and under
-ASan/UBSan. The working-set host test used a type-only Vulkan header shim because
-the Vulkan SDK headers are not present in this workspace. No full AGC build,
-Vulkan validation-layer test, GPU comparison or player build was possible here.
-Dreaming Sarah and Mortal Kombat 60 FPS compatibility is not newly validated.
-The next player validation must keep StopReport enabled and compare the same
-scene, workload and reporting interval, including working-set rounds/waits,
-indirect path counts, binding time, timestamp-pool failures and the existing
-gameplay frame-rate checks.
+Four focused host tests cover working-set cooldown and emergency cleanup,
+descriptor binding memo behavior, indirect lease-finish decisions and storage
+array replacement identity. They passed strict GCC warnings and ASan/UBSan.
+WorkingSetRoom uses a type-only Vulkan header shim because Vulkan SDK headers
+are unavailable here. No full AGC build, Vulkan validation-layer test, GPU
+comparison or player build was possible. Dreaming Sarah and Mortal Kombat 60 FPS
+compatibility is not newly validated. The next player validation must keep
+StopReport enabled and compare the same scene, workload and reporting interval,
+including working-set rounds/waits, indirect path counts, binding time,
+timestamp-pool failures and gameplay frame-rate checks.
+
+#### Follow-up source review at 3de26b8e
+
+The cooldown now checks iOS process-available memory at most once every 50 ms while a post-drain cooldown is active. At or below the existing 768 MiB process reserve, the pass bypasses the adaptive delay and requests the existing 64 MiB idle-release target even if Vulkan reports no working-set shortage or GPU telemetry is unavailable; unavailable process-memory data never triggers the override. If Vulkan budget remains short, the existing ordered release and queue-safe completion path still applies.
+
+Descriptor memoization now follows the existing `CommandState::Begin(..., suppress)` setting: when suppression is disabled, every non-null descriptor set is bound and memo state for that bind point is invalidated. With suppression enabled, exact bind-point/layout/set-index/set matching remains in effect. The audit found direct graphics binds only in no-recording-state fallback paths; command begin, invalidation, secondary command execution and pipeline-layout transitions clear the tracked state.
+
+For imported indirect argument and count ranges that `Recorder::PendingWriteSettled` proves have no pending GPU writer, CPU record/count reads no longer call the broader `FinishLeaseWrites` completion path. Count ranges are now checked even when the argument range is already settled. Pending image, label/copy, unimported and unsettled paths keep their existing synchronization and conservative behavior. CPU reads remain where draw semantics need per-record mesh handling; this change removes a redundant global wait, not the record data dependency.
+
+A cached, clean, smaller array image is now retired when a strictly larger image for the same base, layout and DCC identity is created, even when the cache remains under budget. Dirty entries remain protected. In-flight references still follow recorder retention and queue completion. This addresses superseded array allocations without touching shader code, shader cache keys or cache directories. Cropped multisample depth shadows remain separately keyed by extent because those images may still be referenced by recorded commands; no unsafe shared-shadow reuse was introduced.
+
+Added host tests cover the emergency threshold, unknown memory, 50 ms throttling, cooldown bypass and idle-release request without a Vulkan shortage; descriptor suppression disabled/enabled transitions; settled argument/count completion decisions; and exact storage-array supersession identity. Focused GCC strict-warning and sanitizer tests are run locally. Full AGC compilation, Vulkan validation-layer testing, GPU comparisons and physical performance validation are unavailable here. StopReport remains enabled; a player build is still required before any frame-time, reclamation or 60 FPS claim.
 
 
 The Game Troubleshooting and Development ChatGPT project maintains the routine

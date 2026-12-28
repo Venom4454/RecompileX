@@ -11,8 +11,12 @@ int main() {
         std::fprintf(stderr, "FAIL: %s\n", text);
         ok = false;
     };
-    expect(memo.NeedsBind(0, 1, 0, 11), "first binding was skipped");
-    expect(!memo.NeedsBind(0, 1, 0, 11), "identical binding was not suppressed");
+    expect(memo.NeedsBind(false, 0, 1, 0, 11), "unsuppressed binding was skipped");
+    expect(memo.NeedsBind(true, 0, 1, 0, 11), "enabled suppression did not bind after an unsuppressed bind");
+    expect(!memo.NeedsBind(true, 0, 1, 0, 11), "enabled suppression did not memoize an identical binding");
+    expect(memo.NeedsBind(false, 0, 1, 0, 12), "suppression-disabled bind was skipped");
+    expect(memo.NeedsBind(true, 0, 1, 0, 11), "suppression-disabled bind left stale descriptor memo state");
+    expect(!memo.NeedsBind(true, 0, 1, 0, 11), "rebound descriptor was not memoized");
     expect(memo.NeedsBind(0, 1, 1, 12), "a distinct set index was not bound");
     expect(!memo.NeedsBind(0, 1, 0, 11), "another set index invalidated a compatible binding");
     expect(memo.NeedsBind(0, 1, 0, 13), "changed descriptor set was not rebound");

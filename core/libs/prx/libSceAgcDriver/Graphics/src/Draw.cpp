@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/IndirectReadSafety.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libc/include/RunReport.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
@@ -5223,10 +5224,12 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
         else if (!gpuIndirectDraws) indirect.path = IndirectDrawPath::Disabled;
         else if (inputs.listRestartPrimitive != 0) indirect.path = IndirectDrawPath::FeatureGap;
         else indirect.path = decide(args->arguments, static_cast<std::size_t>(rangeBytes), indirect.argumentImport);
-        if (indirect.path == IndirectDrawPath::Gpu && args->countIndirect) {
+        bool countSettled = !args->countIndirect;
+        if ((indirect.path == IndirectDrawPath::Gpu || indirect.path == IndirectDrawPath::Settled) && args->countIndirect) {
             Require(context.drawIndirectCount, "indirect draw count without VK_KHR_draw_indirect_count must be resolved by the driver");
             const auto countPath = decide(args->countAddress, 4, indirect.countImport);
-            if (countPath != IndirectDrawPath::Settled) indirect.path = countPath;
+            countSettled = countPath == IndirectDrawPath::Settled;
+            if (indirect.path == IndirectDrawPath::Gpu && !countSettled) indirect.path = countPath;
         }
         if (!shaders.empty() && shaders.front().program != nullptr) {
             const bool writerPending = indirect.path == IndirectDrawPath::PendingImage || indirect.path == IndirectDrawPath::PendingLabelOrCopy;
@@ -5236,7 +5239,7 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
             // The reads wait for the producing batch through the flush hook, as the driver's
             // resolve did for every indirect dispatch before its GPU path.
             const auto readStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            FinishLeaseWrites();
+            if (IndirectReadNeedsLeaseFinish(indirect.path == IndirectDrawPath::Settled, args->countIndirect, countSettled)) FinishLeaseWrites();
             const auto count = std::min(args->countIndirect ? Pm4::ReadDrawCount(*args) : args->count, args->count);
             records.reserve(count);
             for (std::uint32_t record = 0; record < count; ++record) records.push_back(Pm4::ReadDrawArguments(*args, record));

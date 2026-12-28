@@ -39,7 +39,19 @@ workspace. No claim of reduced PRAGMATA GPU waits, improved frame rate or
 preserved 60 FPS compatibility can be made until the same scene and report are
 measured on a player build. StopReport remains enabled.
 
-**Current P0: resolve PRAGMATA startup compatibility after successful native conversion and installation**
+### PRAGMATA graphics follow-up at 3de26b8e — source-only, unbuilt
+
+The WorkingSetRoom cooldown has a throttled emergency check: while the cooldown is active, process-available memory is sampled at most every 50 ms, and availability at or below 768 MiB bypasses the delay. This pass now requests the existing 64 MiB idle-release target when Vulkan reports no working-set shortage or GPU telemetry is unavailable. Missing/unsupported process-memory measurements do not activate it. If GPU budget remains short, cleanup uses the existing cache-release and queue-safe deferred-retirement path.
+
+Descriptor set memoization now honors `CommandState::Begin(..., suppress)`; suppression-off binds every non-null set and invalidates the bind point's memo to prevent stale reuse if suppression later resumes. The direct graphics-bind audit found untracked binds only on fallback paths where no recording CommandState is available. Begin, invalidation, secondary-command execution and layout changes reset the memo.
+
+Indirect count and argument ranges are checked separately. When both ranges are imported and have no pending writes, CPU record interpretation skips the global `FinishLeaseWrites` completion. Other paths retain their existing synchronization. This removes a redundant wait, while CPU record/count reads needed for conservative mesh handling remain.
+
+When a larger array image is created for the same validated base and storage layout, clean smaller cached array images are retired immediately rather than waiting for the total cache to exceed budget. Dirty entries are preserved, and in-flight resources remain recorder-owned until safe completion. This targets superseded storage-array shadow allocations; distinct cropped depth shadows are not shared because recorded commands can still reference each image.
+
+Four focused tests exercise these conditions, including emergency idle release when the GPU budget is comfortable; the existing GPU timestamp retry regression also passed. No guest shader, shader-cache identity, cache directory, player, compiled game library, save, or game data changed. The focused host tests have no physical GPU validation in this workspace. No player build was started; StopReport remains required. Dreaming Sarah and Mortal Kombat performance remains un-revalidated.
+
+**Current P0: reduce PRAGMATA graphics memory churn and CPU/GPU synchronization without changing shader-cache inputs**
 
 ## Preview 4 physical milestone and current objectives
 
