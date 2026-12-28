@@ -158,7 +158,7 @@ reset or discard unique commits or edits to recover repository access.
   The cause is known: `ClassifyIndirectDraw` sends the draws of a mesh program to the processor (`non-vertex path`,
   1,000 to 5,600 of 4,000 to 8,800 draws in ten seconds) unless there is one record and no count (`meshGpuSide`). Extend that case:
   write the mesh arguments of each record with a compute program, zero for records past the count, and draw indirectly.
-  Another 1.5 to 1.8 seconds go into `bindings` in `[draws]`, and 6.8 to 9 seconds in the new game's scene.
+  Another 1.3 to 2 seconds go into `bindings` in `[draws]`, and mostly 4 to 11 seconds a window in the new game's scene.
 - **P0 — PRAGMATA: depth metadata read back.** `storeBackClearedHtile` waits for the GPU when a program that is not
   recognized wrote the metadata. Log that program.
 - **P0 — PRAGMATA: do frames of the game and of the GPU overlap?** In the opening they do not. Count the title's polls of the flip
