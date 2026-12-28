@@ -39,6 +39,20 @@ workspace. No claim of reduced PRAGMATA GPU waits, improved frame rate or
 preserved 60 FPS compatibility can be made until the same scene and report are
 measured on a player build. StopReport remains enabled.
 
+### Player compile error correction — source-only
+
+Review of the failed player build at `a7ef98ef` confirmed that
+`Context::tracked` takes a `TrackedFunction<T>` member pointer, but
+`DeviceFunctions::cmdBindDescriptorSets` is a plain
+`PFN_vkCmdBindDescriptorSets`. `CommandState::BindDescriptorSet` now calls
+`Context::Resolved` for this entry point. An audit of the other modified
+`context.tracked` calls found their members declared as `TrackedFunction`;
+modified descriptor binds in Draw and ShaderResources use `Resolved`.
+
+Focused host checks remain green, but they do not compile Recorder.cpp against
+the full Vulkan/AGC build. Apple-targeted compilation is still required. No
+build or workflow was started.
+
 ### PRAGMATA graphics follow-up at 3de26b8e — source-only, unbuilt
 
 The WorkingSetRoom cooldown has a throttled emergency check: while the cooldown is active, process-available memory is sampled at most every 50 ms, and availability at or below 768 MiB bypasses the delay. This pass now requests the existing 64 MiB idle-release target when Vulkan reports no working-set shortage or GPU telemetry is unavailable. Missing/unsupported process-memory measurements do not activate it. If GPU budget remains short, cleanup uses the existing cache-release and queue-safe deferred-retirement path.

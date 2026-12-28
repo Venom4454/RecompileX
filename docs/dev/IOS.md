@@ -38,6 +38,16 @@ release claim. Existing development records and the user's current report
 corroborate 328,655 discovered functions and 32,036,061 translated
 instructions.
 
+### Player compilation correction
+
+The player build error at source revision `a7ef98ef` was a Vulkan function
+pointer wrapper mismatch in `CommandState::BindDescriptorSet`.
+`cmdBindDescriptorSets` is a plain member of `DeviceFunctions`, not a
+`TrackedFunction`; the call now uses `Context::Resolved`. The remaining
+modified tracked Vulkan calls use members declared as `TrackedFunction`, while
+the direct descriptor-bind paths already use `Resolved`. This correction has
+not yet been compiled in the full iOS player target.
+
 ### Graphics performance follow-up — source changes awaiting a player build
 
 The user reports one PRAGMATA report interval with 14.9 GiB of cumulative

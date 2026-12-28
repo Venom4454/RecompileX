@@ -43,6 +43,22 @@ StopReport enabled and compare the same scene, workload and reporting interval,
 including working-set rounds/waits, indirect path counts, binding time,
 timestamp-pool failures and gameplay frame-rate checks.
 
+#### Player-build compile fix review at a7ef98ef
+
+The user-reported Xcode compile error was in `CommandState::BindDescriptorSet`:
+`DeviceFunctions::cmdBindDescriptorSets` is declared as a plain Vulkan
+function pointer, while `Context::tracked` accepts only `TrackedFunction`
+members. The call now uses `Context::Resolved`, which supports the plain pointer
+and the existing per-call resolver fallback. Other modified tracked calls were
+matched against `Context.hpp`; the remaining `context.tracked` calls refer to
+`TrackedFunction` members. Draw and ShaderResources direct descriptor calls
+already use `Resolved`.
+
+The focused host regressions and strict warnings remain passing; this workspace
+cannot compile the full AGC target or run an Apple SDK build. No player build or
+workflow was started. The source correction is awaiting independent review and
+local Mac mini compilation.
+
 #### Follow-up source review at 3de26b8e
 
 The cooldown now checks iOS process-available memory at most once every 50 ms while a post-drain cooldown is active. At or below the existing 768 MiB process reserve, the pass bypasses the adaptive delay and requests the existing 64 MiB idle-release target even if Vulkan reports no working-set shortage or GPU telemetry is unavailable; unavailable process-memory data never triggers the override. If Vulkan budget remains short, the existing ordered release and queue-safe completion path still applies.

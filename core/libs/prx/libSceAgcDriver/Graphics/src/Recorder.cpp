@@ -1855,7 +1855,7 @@ void CommandState::ExecuteCommands(const Context& context, std::uint32_t count, 
 
 void CommandState::BindDescriptorSet(const Context& context, VkPipelineBindPoint bindPoint, VkPipelineLayout layout, std::uint32_t setIndex, VkDescriptorSet set) {
     if (set == VK_NULL_HANDLE || !descriptorBindings.NeedsBind(trackable != 0, static_cast<std::uint32_t>(bindPoint), layout, setIndex, set)) return;
-    context.tracked(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, setIndex, 1, &set, 0, nullptr);
+    context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, setIndex, 1, &set, 0, nullptr);
 }
 
 void CommandState::SetDepthBias(const Context& context, float constant, float clamp, float slope) {
