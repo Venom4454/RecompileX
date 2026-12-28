@@ -1,4 +1,10 @@
 if(BUILD_TESTING)
+    add_test_executable(agc_draw_resource_phase_totals_tests tests/DrawResourcePhaseTotals.cpp)
+    target_include_directories(agc_draw_resource_phase_totals_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    configure_windows_unwind(agc_draw_resource_phase_totals_tests)
+    add_test(NAME agc_draw_resource_phase_totals COMMAND agc_draw_resource_phase_totals_tests)
+    set_tests_properties(agc_draw_resource_phase_totals PROPERTIES TIMEOUT 20)
+
     add_test_executable(agc_preparation_inputs_tests
             tests/PreparationInputs.cpp
             Execution/src/Driver/Shaders/ShaderDiagnostics.cpp

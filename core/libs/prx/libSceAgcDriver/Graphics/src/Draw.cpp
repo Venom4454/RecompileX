@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DrawResourcePhaseTotals.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/IndirectReadSafety.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libc/include/RunReport.hpp"
@@ -967,12 +968,7 @@ struct DrawProfile {
     // theirs in the [resources] line. `other` is the rest of the build (prepareAddressBindings:
     // the registry lease and snapshots of an address-based build, the BDA table, the layout
     // lookup), and how much of it address-based builds account for.
-    double bindingsUs = 0;
-    double imageResolveUs = 0;
-    double uploadUs = 0;
-    double descriptorsUs = 0;
-    double otherUs = 0;
-    double addressOtherUs = 0;
+    DrawResourcePhaseTotals resourcePhases;
     std::uint64_t addressBuilds = 0;
     std::uint64_t draws = 0;
     std::uint64_t recorded = 0;
@@ -1082,14 +1078,14 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     profile.maxHookWaitUs = std::max(profile.maxHookWaitUs, outcome.hookWaitUs);
     profile.ownSyncUs += outcome.ownSyncUs;
     if (built != nullptr) {
-        profile.bindingsUs += built->bindingsMs * 1000.0;
-        profile.imageResolveUs += built->imageResolveMs * 1000.0;
-        profile.uploadUs += built->uploadMs * 1000.0;
-        profile.descriptorsUs += built->descriptorsMs * 1000.0;
+        profile.resourcePhases.bindingsUs += built->bindingsMs * 1000.0;
+        profile.resourcePhases.imageResolveUs += built->imageResolveMs * 1000.0;
+        profile.resourcePhases.uploadUs += built->uploadMs * 1000.0;
+        profile.resourcePhases.descriptorsUs += built->descriptorsMs * 1000.0;
         const auto other = std::max(0.0, us[PhaseResources] - (built->bindingsMs + built->imageResolveMs + built->uploadMs + built->descriptorsMs) * 1000.0);
-        profile.otherUs += other;
+        profile.resourcePhases.otherUs += other;
         if (outcome.addressBased) {
-            profile.addressOtherUs += other;
+            profile.resourcePhases.addressOtherUs += other;
             ++profile.addressBuilds;
         }
     }
@@ -1145,7 +1141,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     for (std::size_t i = 0; i < PhaseCount && room(); ++i) {
         if (profile.totalsUs[i] <= 0) continue;
         n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " %s=%.1fms", DrawPhaseNames[i], profile.totalsUs[i] / 1000.0);
-        if (i == PhaseResources && room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " (resource plan %.1f, image resolution %.1f, upload %.1f, descriptor work %.1f, other %.1f of which %.1f in %llu address-based builds)", profile.bindingsUs / 1000.0, profile.imageResolveUs / 1000.0, profile.uploadUs / 1000.0, profile.descriptorsUs / 1000.0, profile.otherUs / 1000.0, profile.addressOtherUs / 1000.0, static_cast<unsigned long long>(profile.addressBuilds));
+        if (i == PhaseResources && room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " (resource plan %.1f, image resolution %.1f, upload %.1f, descriptor work %.1f, other %.1f of which %.1f in %llu address-based builds)", profile.resourcePhases.bindingsUs / 1000.0, profile.resourcePhases.imageResolveUs / 1000.0, profile.resourcePhases.uploadUs / 1000.0, profile.resourcePhases.descriptorsUs / 1000.0, profile.resourcePhases.otherUs / 1000.0, profile.resourcePhases.addressOtherUs / 1000.0, static_cast<unsigned long long>(profile.addressBuilds));
         if (i == PhaseReadTarget && room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " (%llu resident lookups, %llu of them >= 1 ms = %.1f; target lookups: full-scissor %llu / partial %llu / pages walked %llu / %.0f us)", static_cast<unsigned long long>(profile.targetLookups), static_cast<unsigned long long>(profile.slowLookups), profile.slowLookupUs / 1000.0, static_cast<unsigned long long>(profile.fullScissorLookups), static_cast<unsigned long long>(profile.partialLookups), static_cast<unsigned long long>(profile.pagesWalked), profile.lookupUs);
     }
     if (room()) n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), "; per kind (avg us, count):");
@@ -1195,7 +1191,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     profile.totalsUs.fill(0);
     profile.maxUs.fill(0);
     profile.maxDrawUs = profile.hookWaitUs = profile.maxHookWaitUs = profile.ownSyncUs = 0;
-    profile.bindingsUs = profile.uploadUs = profile.descriptorsUs = profile.otherUs = profile.addressOtherUs = 0;
+    profile.resourcePhases.Reset();
     profile.addressBuilds = 0;
     profile.draws = profile.recorded = profile.waited = profile.completion = 0;
     profile.passesBegun = profile.passesContinued = 0;
