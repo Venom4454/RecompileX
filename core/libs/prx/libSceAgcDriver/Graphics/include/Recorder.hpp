@@ -6,6 +6,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/GpuPace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GpuTimestampRetry.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DescriptorBindingMemo.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include <unordered_map>
@@ -78,6 +80,7 @@ public:
     bool Known(Slot slot) const { return (valid & Mask(slot)) != 0; }
     VkPipeline BoundPipeline() const { return pipelineKnown ? pipeline : VK_NULL_HANDLE; }
     void BindPipeline(const Context& context, VkPipeline pipeline, std::uint32_t dynamicSlots);
+    void BindDescriptorSet(const Context& context, VkPipelineBindPoint bindPoint, VkPipelineLayout layout, std::uint32_t setIndex, VkDescriptorSet set);
     void ExecuteCommands(const Context& context, std::uint32_t count, const VkCommandBuffer* buffers);
     void SetViewport(const Context& context, const VkViewport& viewport);
     void SetScissor(const Context& context, const VkRect2D& scissor);
@@ -123,6 +126,7 @@ private:
     std::uint32_t dynamicSlots = 0;
     VkPipeline pipeline = VK_NULL_HANDLE;
     bool pipelineKnown = false;
+    DescriptorBindingMemo<VkPipelineLayout, VkDescriptorSet> descriptorBindings;
     VkViewport viewport{};
     VkRect2D scissor{};
     std::array<float, 3> depthBias{};
@@ -928,6 +932,7 @@ private:
         std::chrono::steady_clock::time_point submittedAt{};
         VkQueryPool queries = VK_NULL_HANDLE;
         std::vector<VkQueryPool> morePools;
+        bool timingPoolUnavailable = false;
         VkQueryPool samples = VK_NULL_HANDLE;
         std::shared_ptr<void> samplePool;
         std::vector<VkQueryPool> endedSamples;
@@ -1262,6 +1267,7 @@ private:
     std::vector<VkFence> spare;
     std::vector<VkQueryPool> sparePools;
     std::uint64_t timingPoolsCreated = 0;
+    GpuTimestampRetry timingPoolRetry;
     mutable AgcDriver::Mutex completedMutex;
     std::array<Completed, CompletedRingSize> completed;
     std::uint64_t newestSubmitted = 0;

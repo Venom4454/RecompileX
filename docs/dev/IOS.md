@@ -38,6 +38,24 @@ release claim. Existing development records and the user's current report
 corroborate 328,655 discovered functions and 32,036,061 translated
 instructions.
 
+### Graphics performance follow-up — source changes awaiting a player build
+
+The user reports one PRAGMATA report interval with 14.9 GiB of cumulative
+reclamation, 220 working-set rounds and 217 GPU completion waits. The user also
+reports CPU-side indirect mesh draws, repeated binding overhead and timestamp
+pool allocation failures. StopReport remains enabled.
+
+The source follow-up adds adaptive cooldown after working-set drains,
+rate-limited timestamp-pool retry backoff and suppression of exact duplicate
+descriptor-set bind commands within a command-state lifetime. Existing memory
+budgets, required pending-write synchronization and guest shader code are
+unchanged. Multi-record indirect mesh draws remain on the existing conservative
+path because the guest mesh argument ABI currently supplies one record address.
+No GPU result or performance improvement has been measured; no player build or
+physical validation occurred. The changes do not modify shader caches. Dreaming
+Sarah and Mortal Kombat's previously reported 60 FPS results are not newly
+revalidated.
+
 ### Separate compilation, recovery and packaging reports
 
 The first complete PRAGMATA compilation on revision

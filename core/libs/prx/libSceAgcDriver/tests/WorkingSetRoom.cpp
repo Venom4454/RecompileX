@@ -106,6 +106,16 @@ void KeepTests() {
     pending.pending = 1100 * MiB;
     pending.Keep();
     Expect(pending.releases == 2 && pending.waits == 1 && pending.Used() <= 7424 * MiB, "memory of finished GPU work was not released");
+    const auto afterWait = WorkingSetRoom::Clock::now();
+    Expect(!pending.room.Due(afterWait + 99ms) && pending.room.Due(afterWait + 110ms), "a successful GPU wait did not apply a cooldown");
+    pending.Later(110ms);
+    pending.Keep();
+    const auto afterCooldownCheck = pending.now;
+    Expect(pending.waits == 1 && !pending.room.Due(afterCooldownCheck + 199ms) && pending.room.Due(afterCooldownCheck + 210ms), "a near-limit working set did not back off its next forced drain");
+    pending.held = 6000 * MiB;
+    pending.Later(210ms);
+    pending.Keep();
+    Expect(!pending.room.Due(pending.now + 19ms) && pending.room.Due(pending.now + 21ms), "a recovered working set did not return to its normal polling interval");
 
     Gpu full;
     full.held = 8150 * MiB;
@@ -120,12 +130,16 @@ void KeepTests() {
         full.Later(gap);
     }
     Expect(full.room.Totals().without == 8 && gap >= WorkingSetRoom::LongestPause - 10ms && gap <= WorkingSetRoom::LongestPause + 200ms, "a full working set is retried too often: " + std::to_string(gap.count()) + " ms");
-    full.held = 7000 * MiB;
+    full.held = 6000 * MiB;
+    auto recoveryGap = 0ms;
+    while (!full.room.Due(full.now + recoveryGap)) recoveryGap += 1ms;
+    full.Later(recoveryGap);
     full.Keep();
+    Expect(!full.room.Due(full.now + 19ms) && full.room.Due(full.now + 21ms), "a recovered working set did not return to normal polling");
     full.held = 8150 * MiB;
-    full.Later(20ms);
+    full.Later(21ms);
     full.Keep();
-    Expect(!full.room.Due(full.now + 90ms) && full.room.Due(full.now + 400ms), "the pause did not start again after there was room");
+    Expect(!full.room.Due(full.now + 99ms) && full.room.Due(full.now + 101ms), "the cooldown did not restart after pressure returned");
 
     Gpu unknown;
     unknown.known = false;

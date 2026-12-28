@@ -204,7 +204,7 @@ std::shared_ptr<void> RecordMultisampleColorUpload(const Context& context, VkCom
             const VkRect2D rect{{0, static_cast<std::int32_t>(row)}, {extent.width, static_cast<std::uint32_t>(lastRow - row)}};
             const std::array<std::uint32_t, 4> push{extent.width, samples, static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(count)};
             recording.SetScissor(context, rect);
-            context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, upload->layout, 0, 1, &sets[i], 0, nullptr);
+            recording.BindDescriptorSet(context, VK_PIPELINE_BIND_POINT_GRAPHICS, upload->layout, 0, sets[i]);
             context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, upload->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push.data());
             context.Resolved(&DeviceFunctions::cmdDraw, "vkCmdDraw")(commands, 3, 1, 0, 0);
         }

@@ -1,5 +1,48 @@
 # Development tasks
 
+## PRAGMATA graphics performance follow-up
+
+The user reports one PRAGMATA graphics interval with 14.9 GiB cumulatively
+reclaimed across 220 working-set rounds, 217 of which called the GPU completion
+path. This is cumulative work, not simultaneous memory use. The user also
+reports CPU-side indirect mesh draw work, repeated binding overhead and failed
+GPU timestamp-pool allocations. StopReport remains enabled because PRAGMATA
+force-closes early without it.
+
+Source review at `81db2bb275305c69782d7cc6abde750a32cf583e` found that
+WorkingSetRoom could run a second full GPU drain shortly after a prior drain
+had restored room. It now applies a bounded adaptive cooldown after a drain
+while usage stays near the existing budget, and returns to the normal polling
+interval after the working set is comfortably below that threshold. Memory
+limits and resource-release ordering are unchanged.
+
+Timestamp query-pool allocation failures now use a 100 ms exponential retry
+backoff capped at 3.2 s, rate-limited diagnostics, and at most one failed pool
+allocation attempt per batch. Descriptor-set binds through the draw command
+state are memoized only for the exact same bind point, pipeline layout, set
+index and descriptor-set handle; command-state invalidation and layout changes
+clear the affected memo state. This avoids redundant bind commands, but does
+not establish that duplicate resource objects are being removed.
+
+The indirect mesh path remains conservative: multi-record and count-buffer
+mesh draws can require CPU-side handling because the current guest mesh-argument
+ABI supplies one argument address to the shader. Reworking this needs a
+correct per-record shader/argument design and validation; no such change or
+shader-cache-affecting change is included. Pending storage-image writes still
+use their required synchronization. No measured PRAGMATA performance result is
+available for these source changes.
+
+The three focused host tests passed with strict GCC warnings and under
+ASan/UBSan. The working-set host test used a type-only Vulkan header shim because
+the Vulkan SDK headers are not present in this workspace. No full AGC build,
+Vulkan validation-layer test, GPU comparison or player build was possible here.
+Dreaming Sarah and Mortal Kombat 60 FPS compatibility is not newly validated.
+The next player validation must keep StopReport enabled and compare the same
+scene, workload and reporting interval, including working-set rounds/waits,
+indirect path counts, binding time, timestamp-pool failures and the existing
+gameplay frame-rate checks.
+
+
 The Game Troubleshooting and Development ChatGPT project maintains the routine
 development instructions in this file on `icbto09/RecompileX` main. Before
 starting work, Codex reads the latest published version and this file.

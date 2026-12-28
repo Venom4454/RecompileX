@@ -1792,6 +1792,7 @@ void CommandState::Invalidate() noexcept {
     dynamicSlots = 0;
     pipeline = VK_NULL_HANDLE;
     pipelineKnown = false;
+    descriptorBindings.Invalidate();
 }
 
 template<typename TValue, typename TEqual, typename TEmit>
@@ -1850,6 +1851,11 @@ void CommandState::SetViewports(const Context& context, std::span<const VkViewpo
 void CommandState::ExecuteCommands(const Context& context, std::uint32_t count, const VkCommandBuffer* buffers) {
     context.tracked(&DeviceFunctions::cmdExecuteCommands, "vkCmdExecuteCommands")(commands, count, buffers);
     Invalidate();
+}
+
+void CommandState::BindDescriptorSet(const Context& context, VkPipelineBindPoint bindPoint, VkPipelineLayout layout, std::uint32_t setIndex, VkDescriptorSet set) {
+    if (set == VK_NULL_HANDLE || !descriptorBindings.NeedsBind(static_cast<std::uint32_t>(bindPoint), layout, setIndex, set)) return;
+    context.tracked(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, setIndex, 1, &set, 0, nullptr);
 }
 
 void CommandState::SetDepthBias(const Context& context, float constant, float clamp, float slope) {
@@ -3141,13 +3147,22 @@ VkQueryPool Recorder::timingPool() {
     if (!sparePools.empty()) {
         const auto pool = sparePools.back();
         sparePools.pop_back();
+        timingPoolRetry.Succeeded();
         return pool;
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (!timingPoolRetry.Ready(now)) return VK_NULL_HANDLE;
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType = VK_QUERY_TYPE_TIMESTAMP;
     info.queryCount = GpuTimingEnabled() ? MaxTimedRanges * 2 : 2;
     VkQueryPool pool = VK_NULL_HANDLE;
-    if (context.Function<PFN_vkCreateQueryPool>("vkCreateQueryPool")(context.device, &info, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+    const auto result = context.Function<PFN_vkCreateQueryPool>("vkCreateQueryPool")(context.device, &info, nullptr, &pool);
+    if (result != VK_SUCCESS) {
+        const auto failure = timingPoolRetry.Failed(now);
+        if (failure.report) std::fprintf(stderr, "[gpu] timestamp query-pool allocation failed (%d); timing is skipped for this batch and retried after %lld ms (failure %u)\n", static_cast<int>(result), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(failure.delay).count()), failure.count);
+        return VK_NULL_HANDLE;
+    }
+    timingPoolRetry.Succeeded();
     ++timingPoolsCreated;
     return pool;
 }
@@ -3163,17 +3178,22 @@ std::uint32_t Recorder::beginTiming(std::uint64_t key, bool insidePass) {
     if (!full && !(key == BatchTimingKey && BatchStampsEnabled())) return NoTiming;
     const auto commands = open->commands;
     if (open->queries == VK_NULL_HANDLE) {
+        if (open->timingPoolUnavailable) return NoTiming;
         open->queries = timingPool();
-        if (open->queries == VK_NULL_HANDLE) return NoTiming;
+        if (open->queries == VK_NULL_HANDLE) {
+            open->timingPoolUnavailable = true;
+            return NoTiming;
+        }
         function(cmdResetQueryPool, "vkCmdResetQueryPool")(commands, open->queries, 0, full ? MaxTimedRanges * 2 : 2);
     }
     const auto used = open->timedKeys.size();
     auto capacity = full ? (open->morePools.size() + 1) * MaxTimedRanges : std::size_t{1};
-    if (full && !insidePass && !open->renderPass.open && used + TimingHeadroom >= capacity && open->morePools.size() + 1 < MaxTimingPools) {
+    if (full && !open->timingPoolUnavailable && !insidePass && !open->renderPass.open && used + TimingHeadroom >= capacity && open->morePools.size() + 1 < MaxTimingPools) {
         open->morePools.reserve(open->morePools.size() + 1);
         open->morePools.push_back(timingPool());
         if (open->morePools.back() == VK_NULL_HANDLE) {
             open->morePools.pop_back();
+            open->timingPoolUnavailable = true;
         } else {
             function(cmdResetQueryPool, "vkCmdResetQueryPool")(commands, open->morePools.back(), 0, MaxTimedRanges * 2);
             capacity += MaxTimedRanges;

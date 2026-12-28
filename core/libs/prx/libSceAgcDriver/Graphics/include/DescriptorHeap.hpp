@@ -12,6 +12,8 @@
 
 namespace AgcDriver::Graphics {
 
+class CommandState;
+
 class DescriptorHeap {
 public:
     static constexpr std::uint32_t MaxViews = 16u;
@@ -54,7 +56,7 @@ public:
     bool Live(Array array, std::uint32_t slot) const;
     std::uint32_t LiveSlots(Array array) const;
     std::uint32_t PendingReleases() const;
-    void Bind(VkCommandBuffer commands, VkPipelineBindPoint bindPoint, VkPipelineLayout pipelineLayout, VkShaderStageFlags stages);
+    void Bind(VkCommandBuffer commands, VkPipelineBindPoint bindPoint, VkPipelineLayout pipelineLayout, VkShaderStageFlags stages, CommandState* recording = nullptr);
 
 private:
     struct View {

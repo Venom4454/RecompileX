@@ -261,7 +261,7 @@ std::shared_ptr<void> FirstSampleCopy::record(Recorder* recorder, VkCommandBuffe
         begin.renderArea = {{0, 0}, extent};
         context.Resolved(&DeviceFunctions::cmdBeginRenderPass, "vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         recording.BindPipeline(context, pipeline, 0);
-        context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+        recording.BindDescriptorSet(context, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, set);
         context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3, 1, 0, 0);
         context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
     };

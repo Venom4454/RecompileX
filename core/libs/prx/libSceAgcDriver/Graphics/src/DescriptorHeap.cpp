@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/DescriptorHeap.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "BindlessImageAbi.hpp"
 #include "RuntimeAbi.hpp"
 #include <algorithm>
@@ -297,9 +298,10 @@ std::uint32_t DescriptorHeap::PendingReleases() const {
     return static_cast<std::uint32_t>(pending);
 }
 
-void DescriptorHeap::Bind(VkCommandBuffer commands, VkPipelineBindPoint bindPoint, VkPipelineLayout pipelineLayout, VkShaderStageFlags stages) {
+void DescriptorHeap::Bind(VkCommandBuffer commands, VkPipelineBindPoint bindPoint, VkPipelineLayout pipelineLayout, VkShaderStageFlags stages, CommandState* recording) {
     const auto set = Set(stages);
-    context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, pipelineLayout, Abi::HeapDescriptorSet, 1, &set, 0, nullptr);
+    if (recording != nullptr) recording->BindDescriptorSet(context, bindPoint, pipelineLayout, Abi::HeapDescriptorSet, set);
+    else context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, pipelineLayout, Abi::HeapDescriptorSet, 1, &set, 0, nullptr);
 }
 
 }

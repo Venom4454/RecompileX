@@ -51,6 +51,7 @@ private:
 
     Clock::time_point next{};
     Clock::duration pause = ShortestPause;
+    bool waitedRecently = false;
     std::optional<Clock::time_point> reported;
     Counts totals;
     Counts told;

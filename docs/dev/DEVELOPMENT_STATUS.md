@@ -1,5 +1,44 @@
 # RecompileX development status
 
+## PRAGMATA graphics performance follow-up
+
+The user-reported baseline for one PRAGMATA reporting interval was 14.9 GiB
+cumulative reclamation, 220 working-set rounds and 217 GPU completion waits.
+This is not a peak or simultaneous-memory measurement. CPU-side indirect mesh
+draws, repeated graphics binding cost, duplicate resources and GPU timestamp
+allocation failures were also reported. StopReport must remain enabled.
+
+At source revision `81db2bb275305c69782d7cc6abde750a32cf583e`, the working-set
+controller could schedule another full GPU completion shortly after a wait
+freed enough memory. Source changes now impose a 100 ms starting cooldown with
+exponential growth up to 1.6 s while use remains close to the existing limit;
+when usage becomes comfortably lower, normal polling resumes. Existing limits,
+release order and required synchronization barriers are retained.
+
+Timestamp-pool allocation failure now backs off from 100 ms to a 3.2 s maximum,
+limits retries to once per batch and emits rate-limited failure diagnostics.
+A fixed-size descriptor memo suppresses only repeated exact binds within the
+same command-state lifetime and is cleared on invalidation or layout changes.
+This targets redundant Vulkan binding calls; it does not prove or remove
+duplicate resource allocations.
+
+Multi-record indirect mesh draws remain unchanged. The current mesh argument
+shader/ABI consumes one record address, so safe GPU multi-draw support needs a
+per-record argument design and dedicated shader correctness validation. No
+guest shader source, shader cache key or cache directory was changed. The
+storage-image visibility synchronization before CPU-reading pending indirect
+arguments remains in place.
+
+The focused WorkingSetRoom, timestamp-retry and descriptor-memo tests each
+passed with GCC `-Wall -Wextra -Wconversion -Wsign-conversion -Werror` and
+ASan/UBSan (LeakSanitizer disabled). WorkingSetRoom was compiled with a temporary
+type-only Vulkan header shim; that verifies its tested logic but not Vulkan SDK
+integration. The complete repository suite, AGC build, Vulkan validation-layer
+suite, GPU trace comparison and device measurements were unavailable in this
+workspace. No claim of reduced PRAGMATA GPU waits, improved frame rate or
+preserved 60 FPS compatibility can be made until the same scene and report are
+measured on a player build. StopReport remains enabled.
+
 **Current P0: resolve PRAGMATA startup compatibility after successful native conversion and installation**
 
 ## Preview 4 physical milestone and current objectives
