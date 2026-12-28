@@ -776,7 +776,7 @@ IrProgram InstructionTranslator::Translate(const RdnaProgram& decoded, const Con
     };
     const auto regionsOf = [&](const BasicBlock& source) {
         std::vector<SpeculationRegion> regions;
-        if (!speculation.enabled || NanSpeculationSuppressed(options.shaderHash) || UsesTessellationLanes(options.stage) || ((speculation.stageMask >> static_cast<std::uint32_t>(options.stage)) & 1u) == 0u || source.terminator.loopHeader || relativeBlocks.contains(source.id)) return regions;
+        if (!speculation.enabled || options.hostMath || NanSpeculationSuppressed(options.shaderHash) || UsesTessellationLanes(options.stage) || ((speculation.stageMask >> static_cast<std::uint32_t>(options.stage)) & 1u) == 0u || source.terminator.loopHeader || relativeBlocks.contains(source.id)) return regions;
         std::uint32_t index = source.instructionBegin;
         while (index < source.instructionEnd) {
             if (!pureVector(decoded.instructions[index])) {
@@ -878,6 +878,7 @@ IrProgram InstructionTranslator::Translate(const RdnaProgram& decoded, const Con
         context.SetFloatMode(options.floatMode);
         context.SetNativeFloat16(options.nativeFloat16, options.nativeFloat16Fma, options.float16HostNans);
         context.SetNativeInteger16(options.nativeInteger16);
+        context.SetHostMath(options.hostMath);
         context.SetFloat32DenormPreserve(options.float32DenormPreserve);
         context.SetFloat32FlushToZero(options.float32FlushToZero);
         context.SetFloat32FlushDeclared(options.float32FlushDeclared);

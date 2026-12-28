@@ -27,6 +27,10 @@ std::uint32_t EmitSMin16x2(SpirvEmitterState& state, std::uint32_t arg0, std::ui
 std::uint32_t EmitSMax16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t EmitUMin16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t EmitUMax16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1);
+bool HostHalfMath(const SpirvEmitterState& state);
+std::uint32_t EmitPackLanes16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1, const IrValue* control);
+std::uint32_t EmitHostFloat16x2(SpirvValueEmitContext& ctx, const IrValue& inst);
+std::uint32_t EmitHostHalfToF32(SpirvEmitterState& state, std::uint32_t arg0, const IrValue* lane);
 std::uint32_t EmitFPSaturate32(SpirvValueEmitContext& ctx, const IrValue& inst);
 std::uint32_t EmitIAdd64(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t EmitISub64(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1);

@@ -34,6 +34,7 @@ IrU32 TranslationContext::convertF32ToI32Saturated(IrF32 value, float lowerBound
 }
 
 IrU32 TranslationContext::packU16Lanes(IrU32 low, IrU32 high) {
+    if (hostMath) return packLanes(low, false, high, false);
     const IrU32 maskedLow(ir.BitwiseAnd(low.Value(), ir.Constant(0xffffu)));
     const IrU32 maskedHigh(ir.BitwiseAnd(high.Value(), ir.Constant(0xffffu)));
     return IrU32(ir.BitwiseOr(maskedLow.Value(), ir.ShiftLeftLogical(maskedHigh.Value(), ir.Constant(16u))));
@@ -119,7 +120,7 @@ void TranslationContext::vCvtF16F32(const RdnaInstruction& inst) {
 
 void TranslationContext::vCvtF32F16(const RdnaInstruction& inst) {
     const IrF32 value = flushF16InputValue(readF16AsF32(sourceAt(inst, 0u)));
-    if (!ieeeMode) {
+    if (!ieeeMode || hostMath) {
         writeOperand(inst.destination, &value.Value());
         return;
     }
@@ -242,6 +243,13 @@ void TranslationContext::vCvtPkU8F32(const RdnaInstruction& inst) {
 }
 
 void TranslationContext::vPackB32F16(const RdnaInstruction& inst) {
+    const auto plain = [&](std::uint32_t index) { return !sourceAt(inst, index).absolute && !sourceAt(inst, index).negate; };
+    if (hostMath && nativeFloat16Mode() && plain(0u) && plain(1u)) {
+        const auto [low, lowLane] = halfWord(sourceAt(inst, 0u), sourceAt(inst, 0u).opSel);
+        const auto [high, highLane] = halfWord(sourceAt(inst, 1u), sourceAt(inst, 1u).opSel);
+        writeOperand(inst.destination, &packLanes(low, lowLane, high, highLane).Value());
+        return;
+    }
     const auto half = [&](std::uint32_t index) {
         const IrU32 bits = flushF16Input(readF16Bits(sourceAt(inst, index)));
         const IrU1 nan(ir.UGreaterThan(ir.BitwiseAnd(bits.Value(), ir.Constant(0x7fffu)), ir.Constant(0x7c00u)));

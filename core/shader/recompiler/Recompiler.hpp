@@ -411,6 +411,7 @@ struct SpirvTarget {
     bool spannedUnreachableVerify = false;
     bool bindlessImages = false;
     bool twoLaneSpanReadInline = false;
+    bool hostShaderMath = false;
 };
 
 struct BindingLayout {
@@ -1098,6 +1099,7 @@ void SetDebugProbeActive(bool active);
 [[nodiscard]] bool RayTracingStrict();
 [[nodiscard]] bool RayTracingMiss();
 [[nodiscard]] bool ExactF32Arithmetic();
+[[nodiscard]] bool HostShaderMath();
 struct NanSpeculationConfig {
     bool enabled = false;
     std::uint32_t stageMask = 0x7u;

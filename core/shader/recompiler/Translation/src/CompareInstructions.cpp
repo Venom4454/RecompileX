@@ -132,6 +132,10 @@ void TranslationContext::emitFloatCompare(const RdnaInstruction& inst, IrOpcode 
             emitCompareResult(inst, floatCompareWithConstant(oriented, IrU32(lhsConstant.has_value() ? *rhsBits : *lhsBits), lhsConstant.has_value() ? *lhsConstant : *rhsConstant), false, cmpx);
             return;
         }
+        if (hostMath) {
+            emitCompareResult(inst, IrU1(ir.Emit(opcode, IrType::U1, {&ir.BitCastF32(*lhsBits), &ir.BitCastF32(*rhsBits)})), false, cmpx);
+            return;
+        }
         if ((f32DenormalFlush & 1u) == 0u) {
             emitCompareResult(inst, floatCompareKeepingDenormals(opcode, IrU32(*lhsBits), IrU32(*rhsBits)), false, cmpx);
             return;
@@ -202,6 +206,12 @@ void TranslationContext::emitFloatOrderedCompare(const RdnaInstruction& inst, bo
 
 void TranslationContext::emitFloatClassCompare(const RdnaInstruction& inst, bool cmpx) {
     IrValue* value = readOperand(sourceAt(inst, 0u), IrType::F32);
+    if (const auto classes = hostMath ? constantClassMask(sourceAt(inst, 1u), sourceAt(inst, 0u), sourceAt(inst, 0u).negate) : std::nullopt) {
+        IrValue& bits = ir.BitCastU32(*value);
+        const IrU1 negative(ir.INotEqual(ir.BitwiseAnd(bits, ir.Constant(0x80000000u)), ir.Constant(0u)));
+        emitCompareResult(inst, classMatch(IrU32(ir.BitwiseAnd(bits, ir.Constant(0x7fffffffu))), negative, {0x00800000u, 0x7f800000u, 0x7fc00000u}, *classes), false, cmpx);
+        return;
+    }
     IrValue* mask = readOperand(sourceAt(inst, 1u), IrType::U32);
     emitCompareResult(inst, IrU1(ir.Emit(IrOpcode::FPCmpClass32, IrType::U1, {value, mask})), false, cmpx);
 }

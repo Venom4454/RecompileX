@@ -484,6 +484,9 @@ void EmitDirectInstruction(SpirvValueEmitContext& ctx, const IrValue& inst) {
         case IrOpcode::SMax16x2: return Invoke(EmitSMax16x2, ctx, inst);
         case IrOpcode::UMin16x2: return Invoke(EmitUMin16x2, ctx, inst);
         case IrOpcode::UMax16x2: return Invoke(EmitUMax16x2, ctx, inst);
+        case IrOpcode::PackLanes16x2: return Invoke(EmitPackLanes16x2, ctx, inst);
+        case IrOpcode::HostFloat16x2: return Invoke(EmitHostFloat16x2, ctx, inst);
+        case IrOpcode::HostHalfToF32: return Invoke(EmitHostHalfToF32, ctx, inst);
         case IrOpcode::FPAbs32: return Invoke(EmitFPAbs32, ctx, inst);
         case IrOpcode::FPNeg32: return Invoke(EmitFPNeg32, ctx, inst);
         case IrOpcode::FPSaturate32: return Invoke(EmitFPSaturate32, ctx, inst);

@@ -63,6 +63,7 @@ constexpr std::uint32_t SlabWord = 0x5ad0beefu;
 
 alignas(256) constexpr std::array<std::uint32_t, 11> StoreImageCode{0x7e000280u, 0x7e020280u, 0x7e0402ffu, Stored, 0xf0200108u, 0x00010200u, 0x7e0202ffu, 0x00000064u, 0xf0200108u, 0x00010200u, 0xbf810000u};
 alignas(256) constexpr std::array<std::uint32_t, 11> RestoreImageCode{0x7e000280u, 0x7e020280u, 0x7e0402ffu, Restored, 0xf0200108u, 0x00010200u, 0x7e0202ffu, 0x00000064u, 0xf0200108u, 0x00010200u, 0xbf810000u};
+alignas(256) constexpr std::array<std::uint32_t, 8> CopyWordCode{0x7e020280u, 0xe0301000u, 0x80000201u, 0xbf8c3f70u, 0xe0701000u, 0x80010201u, 0xbf810000u, 0xbf810000u};
 alignas(256) constexpr std::array<std::uint32_t, 7> StoreGlobalCode{0x7e000208u, 0x7e020209u, 0x7e0402ffu, Overwritten, 0xdc708100u, 0x007d0200u, 0xbf810000u};
 
 class GuestBlock {
@@ -183,13 +184,13 @@ void RunWriterOutsideLayers(AgcDriver::VulkanDevice& device, const GuestBlock& g
     Require(words[(ImageBytes + FillPast) / 4u] == Filled, what + "the fill's bytes did not land");
 }
 
-void RunWriterInsideLayer(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset) {
-    const std::string what = "storage flush ordering, writer inside the image's pending layer: ";
+void RunWriterInsideLayer(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset, bool inOrder) {
+    const std::string what = std::string("storage flush ordering, writer inside the image's pending layer") + (inOrder ? ", stored in the GPU's order: " : ": ");
     const auto* words = guest.Words() + offset / 4u;
     const auto image = StoreImage(device, guest, offset);
     const auto fill = image + OverwrittenDword * 4u;
     Fill(device, fill, 16u, what);
-    Require(AgcDriver::Graphics::StorageTexture::FlushPending(image, ImageBytes, nullptr, "test"), what + "the image store left no results pending");
+    Require(inOrder ? AgcDriver::Graphics::StorageTexture::FlushPendingInOrder(image, ImageBytes, "test") : AgcDriver::Graphics::StorageTexture::FlushPending(image, ImageBytes, nullptr, "test"), what + "the image store left no results pending");
     device.WaitIdle();
     Require(words[OverwrittenDword] == Filled, what + "the pending image's store put its older texels over a newer fill");
     Require(words[FarDword] == Stored, what + "the pending image's texel away from the newer fill was not stored");
@@ -425,6 +426,35 @@ void RunOwnResultsUnderOtherImage(AgcDriver::VulkanDevice& device, const GuestBl
     Require(kept[0] + 1 == unitWords && (filled ? counted(1, Pattern) : kept[1]) + 2 == unitWords && kept[2] + 1 == unitWords, what + "bytes that nobody stored changed");
 }
 
+void RunBufferReadInPlace(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset) {
+    const std::string what = "storage flush ordering, buffer read in place over a pending image and another writer: ";
+    const auto image = StoreImage(device, guest, offset);
+    const auto output = image + ImageBytes + FillPast;
+    std::vector<std::uint32_t> userData(8, 0u);
+    const auto describe = [&](std::size_t at, std::uint64_t address, std::uint32_t bytes) {
+        userData[at] = static_cast<std::uint32_t>(address);
+        userData[at + 1u] = static_cast<std::uint32_t>((address >> 32u) & 0xffffu);
+        userData[at + 2u] = bytes;
+        userData[at + 3u] = 0x31016facu;
+    };
+    describe(0u, image, ImageBytes);
+    describe(4u, output, 256u);
+    const auto copy = Compile(CopyWordCode, userData, device.Target());
+    const auto* words = guest.Words() + offset / 4u;
+    for (const std::uint32_t round : {0u, 1u}) {
+        if (round != 0u) static_cast<void>(StoreImage(device, guest, offset));
+        Fill(device, image + OverwrittenDword * 4u, 16u, what);
+        const bool imported = AgcDriver::Graphics::ExistingHostImportFor(AgcDriver::VulkanDeviceTestAccess::ContextOf(device), image, ImageBytes) != nullptr;
+        const auto open = OpenSerial();
+        device.Dispatch(copy, 1u, 1u, 1u, {}, reinterpret_cast<std::uintptr_t>(CopyWordCode.data()));
+        if (round != 0u && imported) Require(OpenSerial() == open, what + "the dispatch waited for the GPU although the copy into the import keeps the GPU's order");
+        device.WaitIdle();
+        Require(words[FarDword] == Stored && words[OverwrittenDword] == Filled, what + "the image's texels or the fill did not land");
+        Require(words[(ImageBytes + FillPast) / 4u] == words[0], what + "the buffer read did not see the memory behind the image's store");
+        guest.Words()[offset / 4u + (ImageBytes + FillPast) / 4u] = 0u;
+    }
+}
+
 void RunStoredAloneAfterJoint(AgcDriver::VulkanDevice& device, const GuestBlock& guest, std::size_t offset) {
     const auto first = guest.Address() + offset;
     const auto target = device.Target();
@@ -468,6 +498,8 @@ int main(int argc, char** argv) {
             }
             RunOwnResultsUnderOtherImage(*device, guest, 0, false);
             RunOwnResultsUnderOtherImage(*device, guest, BlockBytes / 2u, true);
+            GuestBlock read(watched);
+            RunBufferReadInPlace(*device, read, 0u);
             std::puts("storage flush ordering own-results tests passed");
             return 0;
         }
@@ -488,7 +520,8 @@ int main(int argc, char** argv) {
         RunStoredAgain(*device, guest, BlockBytes / 8u * 3u, 1, true);
         RunStoredAloneAfterJoint(*device, guest, BlockBytes / 8u * 5u);
         RunWriterOutsideLayers(*device, guest, BlockBytes / 4u);
-        RunWriterInsideLayer(*device, guest, 3u * BlockBytes / 4u);
+        RunWriterInsideLayer(*device, guest, 3u * BlockBytes / 4u, false);
+        RunWriterInsideLayer(*device, guest, 3u * BlockBytes / 4u, true);
         GuestBlock shadowed(watched);
         RunShadowedUnitUnderWriter(*device, shadowed);
         GuestBlock partly(watched);

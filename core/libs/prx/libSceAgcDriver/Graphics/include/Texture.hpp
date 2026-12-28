@@ -393,6 +393,7 @@ public:
     // with a pending unit inside the range are stored (APS5_NO_FLUSH_PRETEST=1 lists every
     // overlapping pending image, as before).
     static bool FlushPendingInOrder(std::uint64_t address, std::size_t bytes, const char* reason);
+    static bool FlushPendingForGpuRead(std::uint64_t address, std::size_t bytes, const char* reason);
     static bool FlushPending(std::uint64_t address, std::size_t bytes, const StorageTexture* except = nullptr, const char* reason = "memory access", PublishScope scope = PublishScope::Whole, bool* published = nullptr, bool waited = false, VkDevice device = VK_NULL_HANDLE);
     static void FlushAllPending(const char* reason, VkDevice device = VK_NULL_HANDLE);
     static bool FlushAllPendingUntil(const char* reason, const std::function<bool()>& stop, VkDevice device = VK_NULL_HANDLE);
@@ -774,6 +775,7 @@ private:
     void releaseReadTraps(bool sharingPages);
     void storeTrappedOverlaps(const char* reason);
     void storeLayers(const std::vector<bool>& layers);
+    bool pendingWritesKeepOrder(std::uint64_t address, std::size_t bytes, const Recorder& recorder, std::span<const std::uint64_t> ownNotes, bool everyWrite) const;
     bool unchangedSinceBaseline(std::uint32_t unit, std::uint64_t from, std::uint64_t to) const;
     bool cpuLeftUnchanged(std::uint32_t layer, std::uint64_t from, std::uint64_t to, bool edge) const;
     void saveBeforeUnwatch(std::uint64_t address, std::size_t bytes);
@@ -1049,6 +1051,7 @@ private:
     std::vector<std::uint64_t> layerGeneration;
     std::vector<std::uint64_t> layerPendingSince;
     std::vector<std::uint64_t> layerRecorded;
+    std::vector<std::uint64_t> layerRecordedNote;
     std::vector<std::uint64_t> gpuWrittenAt;
     std::vector<std::byte> pendingSnapshot;
     std::vector<bool> pendingSnapshotHeld;

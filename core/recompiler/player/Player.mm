@@ -684,8 +684,7 @@ BOOL AttachWindow(UIWindow* window) {
     const BOOL enabled = [RxShaderMath enabled];
     Report(enabled ? @"shaders use the phone's own rules for numbers" : @"shaders imitate the console's rules for numbers");
     if (!enabled) return;
-    setenv("APS5_FAST_F32", "1", 0);
-    setenv("APS5_HOST_F16_NANS", "1", 0);
+    setenv("APS5_HOST_SHADER_MATH", "1", 0);
     setenv("APS5_SHADER_CACHE_NO_PRUNE", "1", 0);
 }
 

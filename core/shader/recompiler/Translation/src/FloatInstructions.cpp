@@ -7,6 +7,7 @@
 namespace ShaderRecompiler {
 
 bool TranslationContext::packedFloat16(const RdnaInstruction& inst, IrOpcode opcode, bool accumulator, bool quietSnan) {
+    if (hostFloat16Applies(inst)) return hostFloat16(inst, opcode, accumulator, true);
     if (opcode != IrOpcode::FPAdd32 && opcode != IrOpcode::FPMul32 && opcode != IrOpcode::FPFma32 && opcode != IrOpcode::FPMin32 && opcode != IrOpcode::FPMax32 && floatMode.has_value() && (floatMode->floatMode & 0x0cu) != 0u) {
         throw std::runtime_error("packed f16 at pc " + std::to_string(inst.programCounter) + " in FLOAT_MODE " + std::to_string(floatMode->floatMode) + " (f16 rounding not to nearest even) is not implemented");
     }
@@ -139,6 +140,7 @@ bool TranslationContext::packedFloat16(const RdnaInstruction& inst, IrOpcode opc
 }
 
 bool TranslationContext::float16Unary(const RdnaInstruction& inst, IrOpcode opcode) {
+    if (hostFloat16Applies(inst)) return hostFloat16Unary(inst, opcode);
     const RdnaOperand& operand = sourceAt(inst, 0u);
     const IrF32 argument = flushF16InputValue(readF16AsF32(operand, true));
     const auto [result, invalid] = unaryFloatSpecials(opcode, argument, IrF32(ir.Emit(opcode, IrType::F32, {&argument.Value()})));
@@ -310,6 +312,7 @@ IrF32 TranslationContext::directedF16Result(IrOpcode opcode, const IrF32& lhs, c
 }
 
 bool TranslationContext::float16Binary(const RdnaInstruction& inst, IrOpcode opcode, bool reverse) {
+    if (hostFloat16Applies(inst)) return hostFloat16(inst, opcode, false, false, reverse);
     if (nativeFloat16Mode()) return float16Native(inst, opcode, sourceAt(inst, reverse ? 1u : 0u), sourceAt(inst, reverse ? 0u : 1u));
     const bool measured = floatMode.has_value();
     const auto read = [&](const RdnaOperand& operand) {
@@ -343,6 +346,7 @@ IrU32 TranslationContext::float16BinaryNan(const RdnaInstruction& inst, IrOpcode
 }
 
 bool TranslationContext::float16Ternary(const RdnaInstruction& inst, IrOpcode opcode, bool accumulator, bool mix) {
+    if (opcode == IrOpcode::FPFma32 && hostFloat16Applies(inst)) return mix ? hostFloat16Mix(inst, accumulator) : hostFloat16(inst, opcode, accumulator, false);
     if (opcode == IrOpcode::FPFma32 && !mix && nativeFloat16Fma && nativeFloat16Mode()) return float16NativeFma(inst, accumulator);
     const bool measured = opcode == IrOpcode::FPFma32 && !mix && floatMode.has_value();
     std::array<IrValue*, 3> args{};
@@ -632,9 +636,13 @@ bool TranslationContext::vMullitF32(const RdnaInstruction& inst) {
 
 void TranslationContext::emitFloat16ClassCompare(const RdnaInstruction& inst, bool cmpx) {
     const IrU32 bits = readF16Bits(sourceAt(inst, 0u));
-    const IrU32 mask = readU32(sourceAt(inst, 1u));
     const IrU32 magnitude(ir.BitwiseAnd(bits.Value(), ir.Constant(0x7fffu)));
     const IrU1 negative(ir.INotEqual(ir.BitwiseAnd(bits.Value(), ir.Constant(0x8000u)), ir.Constant(0u)));
+    if (const auto classes = hostMath ? constantClassMask(sourceAt(inst, 1u), sourceAt(inst, 0u), sourceAt(inst, 0u).negate) : std::nullopt) {
+        emitCompareResult(inst, classMatch(magnitude, negative, {0x400u, 0x7c00u, 0x7e00u}, *classes), false, cmpx);
+        return;
+    }
+    const IrU32 mask = readU32(sourceAt(inst, 1u));
     const auto pick = [&](std::uint32_t negativeClass, std::uint32_t positiveClass) {
         return IrU32(ir.Select(negative.Value(), ir.Constant(negativeClass), ir.Constant(positiveClass)));
     };
@@ -759,6 +767,10 @@ bool TranslationContext::vDivFixupF32(const RdnaInstruction& inst) {
 }
 
 IrF32 TranslationContext::floatUnaryValue(const RdnaInstruction& inst, IrOpcode opcode) {
+    if (hostMath) {
+        IrValue& argument = *readOperand(sourceAt(inst, 0u), IrType::F32);
+        return IrF32(ir.Emit(opcode, IrType::F32, {&argument}));
+    }
     const IrU32 bits = flushF32Denormal(readU32(sourceAt(inst, 0u)));
     const IrF32 argument(ir.BitCastF32(bits.Value()));
     const auto [result, invalid] = unaryFloatSpecials(opcode, argument, IrF32(ir.Emit(opcode, IrType::F32, {&argument.Value()})));
@@ -826,8 +838,20 @@ bool TranslationContext::floatTernary(const RdnaInstruction& inst, IrOpcode opco
         const IrType type = IrOpcodeArgumentType(opcode, index);
         args[index] = type == IrType::F32 && mix ? &readMixF32(operand).Value() : readOperand(operand, type);
     }
+    if (hostMath && opcode == IrOpcode::FPMedTri32) {
+        for (std::uint32_t index = 0u; index < 2u; ++index) {
+            if (constantOperand(sourceAt(inst, 2u)) && !constantOperand(sourceAt(inst, index))) {
+                std::swap(args[index], args[2]);
+                break;
+            }
+        }
+    }
     const bool flushSeparateMad = opcode == IrOpcode::FPMad32 && (f32DenormalFlush & 2u) != 0u;
     IrValue* result = nullptr;
+    if (hostMath && opcode == IrOpcode::FPFma32) {
+        writeOperand(inst.destination, &ir.Emit(opcode, IrType::F32, {args[0], args[1], args[2]}));
+        return true;
+    }
     if (flushSeparateMad) {
         IrValue* product = &flushTinyProduct(args[0], args[1], &ir.Emit(IrOpcode::FPMul32, IrType::F32, {args[0], args[1]})).Value();
         result = &ir.Emit(IrOpcode::FPAdd32, IrType::F32, {product, args[2]});
@@ -838,7 +862,7 @@ bool TranslationContext::floatTernary(const RdnaInstruction& inst, IrOpcode opco
     const bool f32Sources = !mix || !(sourceAt(inst, 0u).opSelHi || sourceAt(inst, 1u).opSelHi || (!accumulator && sourceAt(inst, 2u).opSelHi));
     if (opcode == IrOpcode::FPFma32 && !f32Sources && nanFast) {
         noteNan(ir.Emit(IrOpcode::FPIsNan32, IrType::U1, {result}), *result, NanCheckWord);
-    } else if (opcode == IrOpcode::FPFma32 && !f32Sources && !ExactF32Arithmetic()) {
+    } else if (opcode == IrOpcode::FPFma32 && !f32Sources && !hostMath && !ExactF32Arithmetic()) {
         IrValue& bits = ir.BitCastU32(*result);
         IrValue& nan = ir.UGreaterThan(ir.BitwiseAnd(bits, ir.Constant(0x7fffffffu)), ir.Constant(0x7f800000u));
         IrValue& invalid = invalidOperationF32({args[0], args[1], args[2]}, invalidProductF32(args[0], args[1]));
@@ -863,6 +887,7 @@ bool TranslationContext::floatTernary(const RdnaInstruction& inst, IrOpcode opco
 
 bool TranslationContext::ieeeMinMaxF32(const RdnaInstruction& inst, IrOpcode opcode) {
     const bool ternary = opcode == IrOpcode::FPMinTri32 || opcode == IrOpcode::FPMaxTri32 || opcode == IrOpcode::FPMedTri32;
+    if (hostMath) return ternary ? floatTernary(inst, opcode, false, false) : floatBinary(inst, opcode, false);
     std::array<IrValue*, 3> args{};
     for (std::uint32_t index = 0u; index < (ternary ? 3u : 2u); ++index) args[index] = readOperand(sourceAt(inst, index), IrType::F32);
     const auto signaling = [&](IrValue* value) {
@@ -904,6 +929,7 @@ IrU32 TranslationContext::minMaxF16Bits(bool maxValue, IrU32 lhs, IrU32 rhs) {
 }
 
 bool TranslationContext::minMaxF16(const RdnaInstruction& inst, IrOpcode opcode) {
+    if (hostFloat16Applies(inst)) return hostFloat16(inst, opcode, false, false);
     const bool ternary = opcode == IrOpcode::FPMinTri32 || opcode == IrOpcode::FPMaxTri32 || opcode == IrOpcode::FPMedTri32;
     const auto isNan = [&](const IrU32& bits) {
         return IrU1(ir.UGreaterThan(ir.BitwiseAnd(bits.Value(), ir.Constant(0x7fffu)), ir.Constant(0x7c00u)));

@@ -54,6 +54,9 @@ bool Recomputable(IrOpcode opcode) {
         case IrOpcode::SMax16x2:
         case IrOpcode::UMin16x2:
         case IrOpcode::UMax16x2:
+        case IrOpcode::PackLanes16x2:
+        case IrOpcode::HostFloat16x2:
+        case IrOpcode::HostHalfToF32:
         case IrOpcode::BitFieldInsert:
         case IrOpcode::BitFieldUExtract:
         case IrOpcode::BitFieldSExtract:

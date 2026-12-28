@@ -2,6 +2,7 @@
 #include "SpirvBackend/SpirvAnalysis.hpp"
 #include "PipelineSpecialization.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvSubgroup.hpp"
+#include "IntermediateRepresentation/HostFloat16.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
 #include "IntermediateRepresentation/IrValue.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
@@ -1359,6 +1360,7 @@ std::uint32_t EmitCompositeExtractU64(SpirvEmitterState& state, std::uint32_t ar
 }
 
 static bool NativeF16Rte(const SpirvEmitterState& state);
+static std::uint32_t HostHalves(SpirvEmitterState& state, std::uint32_t low, std::uint32_t high, bool towardZero);
 
 static std::uint32_t EmitF32ToF16BitsTowardZero(SpirvEmitterState& state, std::uint32_t value) {
     if (!state.float16NarrowNans || !NativeF16Rte(state)) return EmitF32ToF16RtzBits(state, value);
@@ -1375,6 +1377,7 @@ static std::uint32_t EmitF32ToF16BitsTowardZero(SpirvEmitterState& state, std::u
 }
 
 std::uint32_t EmitPackFloat2x16Rtz(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1) {
+    if (HostHalfMath(state)) return HostHalves(state, arg0, arg1, true);
     const auto low = EmitF32ToF16BitsTowardZero(state, arg0);
     const auto high = Binary(state, spv::OpShiftLeftLogical, TypeU32(state), EmitF32ToF16BitsTowardZero(state, arg1), ConstantU32(state, 16u));
     return Binary(state, spv::OpBitwiseOr, TypeU32(state), low, high);
@@ -1382,6 +1385,7 @@ std::uint32_t EmitPackFloat2x16Rtz(SpirvEmitterState& state, std::uint32_t arg0,
 
 std::uint32_t EmitFPSaturate32(SpirvValueEmitContext& ctx, const IrValue& inst) {
     auto& state = ctx.state;
+    if (state.hostMath) return EmitGlsl<GLSLstd450NClamp, IrType::F32>(state, ctx.Arg(inst, 0), ConstantF32(state, 0u), ConstantF32(state, 0x3f800000u));
     const auto uncast = [](const IrValue* value) {
         value = value->Resolve();
         while (value->Flags<std::uint64_t>() == 0u && (value->Opcode() == IrOpcode::BitCastU32F32 || value->Opcode() == IrOpcode::BitCastF32U32)) value = value->Argument(0)->Resolve();
@@ -1591,6 +1595,13 @@ std::uint32_t EmitFPMaxTri32(SpirvEmitterState& state, std::uint32_t arg0, std::
 }
 
 std::uint32_t EmitFPMedTri32(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    if (state.hostMath) {
+        const std::uint32_t zero = ConstantF32(state, 0u);
+        const std::uint32_t one = ConstantF32(state, 0x3f800000u);
+        if ((arg0 == zero && arg1 == one) || (arg0 == one && arg1 == zero)) return EmitGlsl<GLSLstd450NClamp, IrType::F32>(state, arg2, zero, one);
+        const auto pick = [&](std::uint32_t lhs, std::uint32_t rhs, bool maxValue) { return EmitMinMaxF32Value(state, lhs, rhs, maxValue); };
+        return pick(pick(arg0, arg1, true), pick(pick(arg0, arg1, false), arg2, true), false);
+    }
     const auto u32 = TypeU32(state);
     const auto boolean = TypeBool(state);
     const auto bits = [&](std::uint32_t value) { return Unary(state, spv::OpBitcast, u32, value); };
@@ -1639,6 +1650,7 @@ std::uint32_t Log2SeriesNearOne(SpirvEmitterState& state, std::uint32_t differen
 
 std::uint32_t EmitFPLog2(SpirvEmitterState& state, std::uint32_t arg0) {
     const auto value = EmitExt(state, TypeF32(state), GLSLstd450Log2, {arg0});
+    if (state.hostMath) return value;
     const auto difference = ExactSub(state, arg0, ConstantF32(state, 0x3f800000u));
     const auto near = Binary(state, spv::OpFOrdLessThanEqual, TypeBool(state), EmitExt(state, TypeF32(state), GLSLstd450FAbs, {difference}), ConstantF32(state, 0x3e000000u));
     return EmitValueOrDefaultIfCondition(state, near, TypeF32(state), value, [&] {
@@ -1683,7 +1695,13 @@ std::uint32_t TrigLinearNearZero(SpirvEmitterState& state, std::uint32_t value, 
     return Select(state, TypeF32(state), near, linear, value);
 }
 
+static std::uint32_t HostTurns(SpirvEmitterState& state, std::uint32_t opcode, std::uint32_t turns) {
+    const auto reduced = EmitTrigCycleF32(state, turns, false);
+    return EmitExt(state, TypeF32(state), opcode, {Binary(state, spv::OpFMul, TypeF32(state), reduced, ConstantF32(state, 0x40c90fdbu))});
+}
+
 std::uint32_t EmitFPSin(SpirvEmitterState& state, std::uint32_t arg0) {
+    if (state.hostMath) return HostTurns(state, GLSLstd450Sin, arg0);
     const auto cycle = EmitTrigCycleF32(state, arg0, true);
     const auto absolute = EmitExt(state, TypeF32(state), GLSLstd450FAbs, {cycle});
     const auto signBits = Binary(state, spv::OpBitwiseAnd, TypeU32(state), Unary(state, spv::OpBitcast, TypeU32(state), cycle), ConstantU32(state, 0x80000000u));
@@ -1714,6 +1732,7 @@ std::uint32_t EmitFPSin(SpirvEmitterState& state, std::uint32_t arg0) {
 }
 
 std::uint32_t EmitFPCos(SpirvEmitterState& state, std::uint32_t arg0) {
+    if (state.hostMath) return HostTurns(state, GLSLstd450Cos, arg0);
     const auto cycle = EmitTrigCycleF32(state, arg0, false);
     const auto absolute = EmitExt(state, TypeF32(state), GLSLstd450FAbs, {cycle});
     const auto distance = ExactSub(state, ConstantF32(state, 0x3e800000u), absolute);
@@ -2213,6 +2232,11 @@ std::uint32_t EmitBitFieldInsert(SpirvEmitterState& state, std::uint32_t arg0, s
 }
 
 std::uint32_t EmitBitFieldUExtract(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    if (state.hostMath) {
+        const auto sixteen = ConstantU32(state, 16u);
+        if (arg2 == sixteen && arg1 == sixteen) return Binary(state, spv::OpShiftRightLogical, TypeU32(state), arg0, sixteen);
+        if (arg2 == sixteen && arg1 == ConstantU32(state, 0u)) return Binary(state, spv::OpBitwiseAnd, TypeU32(state), arg0, ConstantU32(state, 0xffffu));
+    }
     return EmitNative<spv::OpBitFieldUExtract, IrType::U32>(state, arg0, arg1, arg2);
 }
 
@@ -2353,6 +2377,7 @@ std::uint32_t EmitFPUnordEqual32(SpirvEmitterState& state, std::uint32_t arg0, s
 }
 
 static std::uint32_t BothOrderedBits32(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1) {
+    if (state.hostMath) return ConstantBool(state, true);
     const auto ordered = [&](std::uint32_t value) {
         const auto magnitude = EmitNative<spv::OpBitwiseAnd, IrType::U32>(state, EmitNative<spv::OpBitcast, IrType::U32>(state, value), ConstantU32(state, 0x7fffffffu));
         return EmitNative<spv::OpULessThanEqual, IrType::U1>(state, magnitude, ConstantU32(state, 0x7f800000u));
@@ -2470,6 +2495,10 @@ static bool NativeF16Rte(const SpirvEmitterState& state) {
     return supported(spv::CapabilityFloat16) && supported(spv::CapabilityRoundingModeRTE) && supported(spv::CapabilityDenormPreserve);
 }
 
+bool HostHalfMath(const SpirvEmitterState& state) {
+    return state.hostMath && NativeF16Rte(state);
+}
+
 static void EmitNativeF16Modes(SpirvEmitterState& state) {
     state.module.EmitCapability(spv::CapabilityFloat16);
     state.module.EmitCapability(spv::CapabilityRoundingModeRTE);
@@ -2482,7 +2511,39 @@ static void EmitNativeF16Modes(SpirvEmitterState& state) {
     }
 }
 
+static std::uint32_t HostHalves(SpirvEmitterState& state, std::uint32_t low, std::uint32_t high, bool towardZero) {
+    EmitNativeF16Modes(state);
+    const auto f16 = state.module.Type(spv::OpTypeFloat, 16u);
+    const auto half = [&](std::uint32_t value) {
+        if (value == ConstantF32(state, 0u)) return state.module.Constant(spv::OpConstant, f16, 0u);
+        const auto nearest = Unary(state, spv::OpFConvert, f16, value);
+        if (!towardZero) return nearest;
+        const auto f32 = TypeF32(state);
+        const auto away = Binary(state, spv::OpFOrdGreaterThan, TypeBool(state), EmitExt(state, f32, GLSLstd450FAbs, {Unary(state, spv::OpFConvert, f32, nearest)}), EmitExt(state, f32, GLSLstd450FAbs, {value}));
+        const bool integers = std::find(state.supportedCapabilities.begin(), state.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityInt16)) != state.supportedCapabilities.end();
+        if (integers) {
+            state.module.EmitCapability(spv::CapabilityInt16);
+            const auto u16 = state.module.Type(spv::OpTypeInt, 16u, 0u);
+            const auto below = Binary(state, spv::OpISub, u16, Unary(state, spv::OpBitcast, u16, nearest), state.module.Constant(spv::OpConstant, u16, 1u));
+            return Select(state, f16, away, Unary(state, spv::OpBitcast, f16, below), nearest);
+        }
+        const auto f16x2 = state.module.Type(spv::OpTypeVector, f16, 2u);
+        const auto pair = state.module.AllocateId();
+        state.module.AddFunction(spv::OpCompositeConstruct, f16x2, pair, nearest, state.module.Constant(spv::OpConstant, f16, 0u));
+        const auto below = Unary(state, spv::OpBitcast, f16x2, Binary(state, spv::OpISub, TypeU32(state), Unary(state, spv::OpBitcast, TypeU32(state), pair), ConstantU32(state, 1u)));
+        const auto belowLane = state.module.AllocateId();
+        state.module.AddFunction(spv::OpCompositeExtract, f16, belowLane, below, 0u);
+        return Select(state, f16, away, belowLane, nearest);
+    };
+    const auto lowHalf = half(low);
+    const auto highHalf = half(high);
+    const auto pair = state.module.AllocateId();
+    state.module.AddFunction(spv::OpCompositeConstruct, state.module.Type(spv::OpTypeVector, f16, 2u), pair, lowHalf, highHalf);
+    return Unary(state, spv::OpBitcast, TypeU32(state), pair);
+}
+
 static std::uint32_t EmitNativeF32ToF16BitsRte(SpirvEmitterState& state, std::uint32_t value, bool nanPayloadUnused = false) {
+    if (state.hostMath) return HostHalves(state, value, ConstantF32(state, 0u), false);
     EmitNativeF16Modes(state);
     const auto u32 = TypeU32(state);
     const auto f16 = state.module.Type(spv::OpTypeFloat, 16u);
@@ -2607,6 +2668,84 @@ std::uint32_t EmitUMin16x2(SpirvEmitterState& state, std::uint32_t arg0, std::ui
     return EmitMinMax16x2(state, GLSLstd450UMin, arg0, arg1);
 }
 
+static std::uint32_t HalfLane(SpirvEmitterState& state, std::uint32_t word, bool high) {
+    EmitNativeF16Modes(state);
+    const auto f16 = state.module.Type(spv::OpTypeFloat, 16u);
+    const auto lane = state.module.AllocateId();
+    state.module.AddFunction(spv::OpCompositeExtract, f16, lane, Unary(state, spv::OpBitcast, state.module.Type(spv::OpTypeVector, f16, 2u), word), high ? 1u : 0u);
+    return lane;
+}
+
+std::uint32_t EmitHostHalfToF32(SpirvEmitterState& state, std::uint32_t arg0, const IrValue* lane) {
+    return Unary(state, spv::OpFConvert, TypeF32(state), HalfLane(state, arg0, lane->Resolve()->ImmediateU32() != 0u));
+}
+
+std::uint32_t EmitPackLanes16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1, const IrValue* control) {
+    const auto lanes = PackLanesControl::Decode(control->Resolve()->ImmediateU32());
+    const auto supported = [&](spv::Capability capability) { return std::find(state.supportedCapabilities.begin(), state.supportedCapabilities.end(), static_cast<std::uint32_t>(capability)) != state.supportedCapabilities.end(); };
+    if (!supported(spv::CapabilityInt16)) {
+        const auto u32 = TypeU32(state);
+        const auto low = lanes.lowTakesHigh ? Binary(state, spv::OpShiftRightLogical, u32, arg0, ConstantU32(state, 16u)) : Binary(state, spv::OpBitwiseAnd, u32, arg0, ConstantU32(state, 0xffffu));
+        const auto high = lanes.highTakesHigh ? Binary(state, spv::OpBitwiseAnd, u32, arg1, ConstantU32(state, 0xffff0000u)) : Binary(state, spv::OpShiftLeftLogical, u32, arg1, ConstantU32(state, 16u));
+        return Binary(state, spv::OpBitwiseOr, u32, low, high);
+    }
+    const auto type = TypeU16x2(state);
+    const auto low = Unary(state, spv::OpBitcast, type, arg0);
+    const auto high = arg0 == arg1 ? low : Unary(state, spv::OpBitcast, type, arg1);
+    const auto packed = state.module.AllocateId();
+    state.module.AddFunction(spv::OpVectorShuffle, type, packed, low, high, lanes.lowTakesHigh ? 1u : 0u, lanes.highTakesHigh ? 3u : 2u);
+    return Unary(state, spv::OpBitcast, TypeU32(state), packed);
+}
+
+std::uint32_t EmitHostFloat16x2(SpirvValueEmitContext& ctx, const IrValue& inst) {
+    auto& state = ctx.state;
+    if (!NativeF16Rte(state)) FailEmit("host f16 math needs Float16, RoundingModeRTE and DenormPreserve");
+    EmitNativeF16Modes(state);
+    const auto control = HostFloat16Control::Decode(inst.Argument(3)->Resolve()->ImmediateU32());
+    const auto f16 = state.module.Type(spv::OpTypeFloat, 16u);
+    const auto constant = [&](std::uint32_t bits) { return state.module.Constant(spv::OpConstant, f16, bits); };
+    const auto ext = [&](std::uint32_t opcode, std::initializer_list<std::uint32_t> args) { return EmitExt(state, f16, opcode, args); };
+    const std::uint32_t count = control.SourceCount();
+    const auto immediate = [&](std::uint32_t index, std::uint32_t lane) -> std::optional<std::uint32_t> {
+        const auto* word = inst.Argument(index)->Resolve();
+        if (!word->HasImmediate()) return std::nullopt;
+        const auto& source = control.sources[index][lane];
+        std::uint32_t bits = (word->ImmediateU32() >> (source.high ? 16u : 0u)) & 0xffffu;
+        if (source.absolute) bits &= 0x7fffu;
+        return source.negate ? bits ^ 0x8000u : bits;
+    };
+    const auto operand = [&](std::uint32_t index, std::uint32_t lane) {
+        if (const auto bits = immediate(index, lane)) return constant(*bits);
+        const auto& source = control.sources[index][lane];
+        auto value = HalfLane(state, ctx.Arg(inst, index), source.high);
+        if (source.absolute) value = ext(GLSLstd450FAbs, {value});
+        return source.negate ? Unary(state, spv::OpFNegate, f16, value) : value;
+    };
+    const auto compute = [&](std::uint32_t lane) {
+        std::array<std::uint32_t, 3> args{};
+        for (std::uint32_t index = 0u; index < count; ++index) args[index] = operand(index, lane);
+        switch (control.operation) {
+            case HostFloat16Operation::Add: return Exact(state, Binary(state, spv::OpFAdd, f16, args[0], args[1]));
+            case HostFloat16Operation::Mul: return Exact(state, Binary(state, spv::OpFMul, f16, args[0], args[1]));
+            case HostFloat16Operation::Fma: return Exact(state, ext(GLSLstd450Fma, {args[0], args[1], args[2]}));
+            case HostFloat16Operation::Min: return ext(GLSLstd450NMin, {args[0], args[1]});
+            case HostFloat16Operation::Max: return ext(GLSLstd450NMax, {args[0], args[1]});
+            case HostFloat16Operation::MinTri: return ext(GLSLstd450NMin, {ext(GLSLstd450NMin, {args[0], args[1]}), args[2]});
+            case HostFloat16Operation::MaxTri: return ext(GLSLstd450NMax, {ext(GLSLstd450NMax, {args[0], args[1]}), args[2]});
+            case HostFloat16Operation::MedTri: break;
+        }
+        const auto lower = ext(GLSLstd450NMin, {args[0], args[1]});
+        const auto upper = ext(GLSLstd450NMax, {args[0], args[1]});
+        return ext(GLSLstd450NMin, {upper, ext(GLSLstd450NMax, {lower, args[2]})});
+    };
+    const auto finish = [&](std::uint32_t value) { return control.saturate ? ext(GLSLstd450NClamp, {value, constant(0u), constant(0x3c00u)}) : value; };
+    const auto low = finish(compute(0u));
+    const auto high = control.bothLanes ? finish(compute(1u)) : constant(0u);
+    const auto pair = state.module.AllocateId();
+    state.module.AddFunction(spv::OpCompositeConstruct, state.module.Type(spv::OpTypeVector, f16, 2u), pair, low, high);
+    return Unary(state, spv::OpBitcast, TypeU32(state), pair);
+}
+
 std::uint32_t EmitUMax16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1) {
     return EmitMinMax16x2(state, GLSLstd450UMax, arg0, arg1);
 }
@@ -2643,6 +2782,16 @@ std::uint32_t EmitF32ToF16BitsRte(SpirvEmitterState& state, std::uint32_t value)
 }
 
 static std::uint32_t PackHalf2x16(SpirvEmitterState& state, std::uint32_t arg0, bool nanPayloadUnused) {
+    if (HostHalfMath(state)) {
+        const auto lane = [&](std::uint32_t index) {
+            const auto value = state.module.AllocateId();
+            state.module.AddFunction(spv::OpCompositeExtract, TypeF32(state), value, arg0, index);
+            return value;
+        };
+        const auto low = lane(0u);
+        const auto high = lane(1u);
+        return HostHalves(state, low, high, false);
+    }
     const auto component = [&](std::uint32_t index) {
         const auto value = state.module.AllocateId();
         state.module.AddFunction(spv::OpCompositeExtract, TypeF32(state), value, arg0, index);
@@ -2685,6 +2834,7 @@ std::uint32_t EmitFPTrunc32(SpirvEmitterState& state, std::uint32_t arg0) {
 }
 
 std::uint32_t EmitFPFract32(SpirvEmitterState& state, std::uint32_t arg0) {
+    if (state.hostMath) return EmitGlsl<GLSLstd450Fract, IrType::F32>(state, arg0);
     const auto magnitude = EmitGlsl<GLSLstd450FAbs, IrType::F32>(state, arg0);
     const auto fraction = EmitGlsl<GLSLstd450Fract, IrType::F32>(state, magnitude);
     const auto complement = EmitFPSub32(state, ConstantF32(state, 0x3f800000u), fraction);

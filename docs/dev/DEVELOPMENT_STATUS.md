@@ -191,6 +191,33 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA: which programs fill the opening frame, and shaders in the GPU's own math (December 27, 2026, from the 21:15
+log).** The run used `c3617ce77e2` with *Faster shader math* off. The user saw no difference.
+
+- *Correction.* Inlined additions and multiplications, the change of the run before, were not the main cost. The opening
+  screens show 92 to 111 pictures in ten seconds (111 to 137 before), with the GPU busy for 65 to 78 ms of a frame.
+- *Confirmed.* On the title screen the GPU works 35 to 100 ms per frame, against about 130 ms before. The picture rate stays at
+  2.6 to 3.6 a second, because waiting grew to 100 to 250 ms. The display is held at its highest rate. Metal compiled 1,364 shaders
+  again at the start in 128.6 s, and none failed.
+- *Finding.* `[gpu-costs]` names the opening frame's 74 ms: the upscaler takes 25 to 31 ms, and three other small programs 13 to
+  20 ms together. Their exact translation is about twenty times as long as their own code. It picks the console's NaN bits,
+  orders zeros, flushes denormals and imitates unorm and logarithm results for every pixel.
+- *Change.* `APS5_HOST_SHADER_MATH` translates float instructions to the GPU's plain operations, half precision included.
+  *Faster shader math* in the player, off by default, now sets it instead of `APS5_FAST_F32` and `APS5_HOST_F16_NANS`.
+  Operations per thread of the four programs: 22,360 to 3,305, 7,077 to 1,201, 8,793 to 618 and 2,050 to 485.
+- *Finding.* In the opening the draw thread waited 10 to 14 ms per frame for the GPU, before a program read an image's memory
+  as a buffer.
+- *Change.* The image is now stored in the GPU's order there, without the wait, when all pending writes over it are
+  known. `APS5_NO_BUFFER_FLUSH_GPU_ORDERED` restores the wait.
+- *Change.* An ordered store took a block for untouched when a fill over it was recorded but had not run, and put the older
+  image over it. A newer pending write now counts as written. This also concerns the ordered stores that existed before.
+- *Checked on Linux.* Pictures of three of the programs in both modes: 86 to 99.6 % of the pixels are bit-identical, and the others
+  differ by one step of the 11- or 10-bit format. A new test compares 94,683 results of 64 instructions in both modes. All 62
+  driver tests give the results of before in three configurations. Nothing ran on an Apple GPU.
+- *Effect.* The first start translates and compiles the saved shaders of every game once more, in both settings of the
+  switch. Games, saves, converted libraries and the object cache stay.
+- *Next.* The title screen and the level wait for the GPU about five times per frame to read the draw counts of indirect draws.
+
 **Why the GPU is so slow: every exact addition and multiplication was a function call (December 27, 2026, from the 20:16
 log).** The run used `035d2699014`. The user saw a little less freezing, about 16 frames a second after the grey screen, 2 to 4
 in the menus, and a stop in the new game's scene. Dreaming Sarah and Mortal Kombat run at 60.

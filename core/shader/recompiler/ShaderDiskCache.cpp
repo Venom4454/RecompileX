@@ -2080,11 +2080,12 @@ DiskStore& store() {
 }
 
 std::uint64_t SourceVersion() {
-    return SourceVersionFor(NanSpeculation(), ExactF32Arithmetic());
+    return SourceVersionFor(NanSpeculation(), ExactF32Arithmetic(), HostShaderMath());
 }
 
-std::uint64_t SourceVersionFor(const NanSpeculationConfig& speculation, bool exactF32) {
+std::uint64_t SourceVersionFor(const NanSpeculationConfig& speculation, bool exactF32, bool hostMath) {
     auto version = exactF32 ? Generated::SourceVersion : Generated::SourceVersion ^ 0x9e3779b97f4a7c15ull;
+    if (hostMath) version ^= 0xbb67ae8584caa73bull;
     if (!speculation.enabled) return version;
     const auto mix = [&](std::uint64_t value) {
         version = (version ^ value) * 0x9e3779b97f4a7c15ull;

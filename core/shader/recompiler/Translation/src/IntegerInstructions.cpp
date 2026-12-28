@@ -38,7 +38,9 @@ bool TranslationContext::vMulLoU16(const RdnaInstruction& inst) {
 IrU32 TranslationContext::readPackedU16Source(const RdnaOperand& operand) {
     const IrU32 raw = applyBitSourceModifiers(operand, readRawU32(operand));
     IrU32 packed = raw;
-    if (operand.opSel && !operand.opSelHi) {
+    if (hostMath) {
+        if (operand.opSel || !operand.opSelHi) packed = packLanes(raw, operand.opSel, raw, operand.opSelHi);
+    } else if (operand.opSel && !operand.opSelHi) {
         packed = IrU32(ir.Emit(IrOpcode::BitFieldInsert, IrType::U32, {&ir.ShiftRightLogical(raw.Value(), ir.Constant(16u)), &raw.Value(), &ir.Constant(16u), &ir.Constant(16u)}));
     } else if (!operand.opSel && !operand.opSelHi) {
         packed = IrU32(ir.Emit(IrOpcode::SplatLowU16x2, IrType::U32, {&raw.Value()}));

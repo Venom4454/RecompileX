@@ -5131,6 +5131,19 @@ std::uint64_t Recorder::NewestStoreNote(std::uint64_t address, std::size_t bytes
     return newestNote(address, bytes, false);
 }
 
+bool Recorder::StorePendingAfter(std::uint64_t address, std::size_t bytes, std::uint64_t after, std::span<const std::uint64_t> exceptNotes) const {
+    if (bytes == 0) return false;
+    const auto end = address + bytes;
+    const auto stores = [&](const Batch& batch) {
+        for (std::size_t i = 0; i < batch.writes.size(); ++i) {
+            if (batch.writeNotes[i] <= after || batch.writeValues[i] == ReachValue || address >= batch.writes[i].second || batch.writes[i].first >= end) continue;
+            if (std::ranges::find(exceptNotes, batch.writeNotes[i]) == exceptNotes.end()) return true;
+        }
+        return false;
+    };
+    return (open != nullptr && stores(*open)) || std::ranges::any_of(inFlight, [&](const auto& batch) { return stores(*batch); });
+}
+
 std::uint64_t Recorder::newestNote(std::uint64_t address, std::size_t bytes, bool reach) const {
     if (bytes == 0) return 0;
     const auto end = address + bytes;
@@ -5154,6 +5167,20 @@ bool Recorder::PendingWritesStamped(std::uint64_t address, std::size_t bytes) co
         return true;
     };
     return (open == nullptr || stamped(*open)) && std::ranges::all_of(inFlight, [&](const auto& batch) { return stamped(*batch); });
+}
+
+bool Recorder::UnstampedWritePending(std::uint64_t address, std::size_t bytes, std::span<const std::uint64_t> exceptNotes, std::uint64_t after, bool reach) const {
+    if (bytes == 0) return false;
+    const auto end = address + bytes;
+    const auto unstamped = [&](const Batch& batch) {
+        for (std::size_t i = 0; i < batch.writes.size(); ++i) {
+            if (address >= batch.writes[i].second || batch.writes[i].first >= end || batch.writeNotes[i] <= after) continue;
+            if (!reach && batch.writeValues[i] == ReachValue) continue;
+            if (!std::ranges::binary_search(batch.stampedNotes, batch.writeNotes[i]) && std::ranges::find(exceptNotes, batch.writeNotes[i]) == exceptNotes.end()) return true;
+        }
+        return false;
+    };
+    return (open != nullptr && unstamped(*open)) || std::ranges::any_of(inFlight, [&](const auto& batch) { return unstamped(*batch); });
 }
 
 std::vector<Recorder::PendingWrite> Recorder::PendingWritesOver(std::uint64_t address, std::size_t bytes) const {

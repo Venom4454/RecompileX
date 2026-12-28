@@ -957,6 +957,7 @@ void verifyKeySensitivity() {
     changes("spanned waves kept past an OpUnreachable", [](SampleRequest& sample) { sample.request.target.spannedUnreachableStays = true; });
     changes("the check of spanned waves kept past an OpUnreachable", [](SampleRequest& sample) { sample.request.target.spannedUnreachableVerify = true; });
     changes("inlined span reads in two-lane modules", [](SampleRequest& sample) { sample.request.target.twoLaneSpanReadInline = true; });
+    changes("the host's own shader math", [](SampleRequest& sample) { sample.request.target.hostShaderMath = true; });
     changes("the workgroup size limit", [](SampleRequest& sample) { sample.request.target.maxWorkgroupSize[2] = 128; });
     changes("the invocation limit", [](SampleRequest& sample) { sample.request.target.maxWorkgroupInvocations = 512; });
     changes("the shared memory limit", [](SampleRequest& sample) { sample.request.target.maxWorkgroupSharedMemoryBytes = 32768; });
@@ -3205,6 +3206,7 @@ void verifyNanSpeculationKey() {
     require(version(narrow) != version(floor), "a lower and an upper region bound share a cache version");
     NanSpeculationConfig off;
     require(ShaderDiskCache::SourceVersionFor(off, true) != version(base), "enabling speculation does not change the cache version");
+    require(ShaderDiskCache::SourceVersionFor(off, false, true) != ShaderDiskCache::SourceVersionFor(off, false) && ShaderDiskCache::SourceVersionFor(off, false, true) != ShaderDiskCache::SourceVersionFor(off, true), "the host's own shader math shares a cache version with another mode");
 }
 
 int main(int argc, char** argv) {

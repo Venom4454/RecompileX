@@ -68,6 +68,7 @@ void TranslationContext::writeU32Pair(const RdnaOperand& operand, const std::arr
 
 IrF32 TranslationContext::readF16LaneAsF32(const RdnaOperand& operand, bool highLane, bool packed, bool nanPayloadUnused) {
     const bool selectHigh = packed ? (highLane ? operand.opSelHi : operand.opSel) : highLane;
+    if (hostMath && nativeFloat16) return hostHalfAsF32(operand, selectHigh, packed && highLane ? operand.negateHi : operand.negate);
     const IrU32 source = readF16SourceBits(operand);
     const IrU32 raw(ir.Emit(IrOpcode::BitFieldUExtract, IrType::U32, {&source.Value(), &ir.Constant(selectHigh ? 16u : 0u), &ir.Constant(16u)}));
     const IrU16 bits(ir.Emit(IrOpcode::ConvertU16U32, IrType::U16, {&raw.Value()}));
@@ -105,6 +106,7 @@ IrU32 TranslationContext::readF16SourceBits(const RdnaOperand& operand) {
 }
 
 IrF32 TranslationContext::readF16AsF32(const RdnaOperand& operand, bool nanPayloadUnused) {
+    if (hostMath && nativeFloat16) return hostHalfAsF32(operand, operand.opSel, operand.negate);
     const IrU32 source = readF16SourceBits(operand);
     IrU32 raw = operand.opSel ? IrU32(ir.Emit(IrOpcode::BitFieldUExtract, IrType::U32, {&source.Value(), &ir.Constant(16u), &ir.Constant(16u)})) : source;
     if (operand.absolute) raw = IrU32(ir.BitwiseAnd(raw.Value(), ir.Constant(0x7fffu)));
@@ -182,8 +184,12 @@ void TranslationContext::write16Bits(const RdnaOperand& operand, IrU32 value) {
         writeRawU32(operand, value);
         return;
     }
-    const IrU32 masked(ir.BitwiseAnd(value.Value(), ir.Constant(0xffffu)));
     const IrU32 old = readRawU32(plainOperand(operand));
+    if (hostMath) {
+        writeRawU32(operand, packLanes(value, false, old, true));
+        return;
+    }
+    const IrU32 masked(ir.BitwiseAnd(value.Value(), ir.Constant(0xffffu)));
     const IrU32 cleared(ir.BitwiseAnd(old.Value(), ir.Constant(0xffff0000u)));
     writeRawU32(operand, IrU32(ir.BitwiseOr(cleared.Value(), masked.Value())));
 }

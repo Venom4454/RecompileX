@@ -3,10 +3,12 @@
 
 #include "Translation/InstructionTranslator.hpp"
 #include "Translation/RoundingMode.hpp"
+#include "IntermediateRepresentation/HostFloat16.hpp"
 #include <array>
 #include <bitset>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <utility>
 
 namespace ShaderRecompiler {
@@ -33,6 +35,7 @@ public:
     void SetEntryRounding(const RoundingState& state) { setRounding(state); }
     void SetNativeFloat16(bool enabled, bool fma, bool hostNans) { nativeFloat16 = enabled; nativeFloat16Fma = enabled && fma; float16HostNans = enabled && hostNans; }
     void SetNativeInteger16(bool enabled) { nativeInteger16 = enabled; }
+    void SetHostMath(bool enabled) { hostMath = enabled; }
     void SetNanFast(bool enabled) { nanFast = enabled; }
     [[nodiscard]] IrValue* TakeNanSeen() {
         IrValue* seen = nanSeen;
@@ -105,6 +108,22 @@ private:
     bool fp16Overflow() const { return floatMode.has_value() && floatMode->fp16Overflow; }
     bool nativeFloat16Mode() const { return nativeFloat16 && (!floatMode.has_value() || (floatMode->floatMode & 0xccu) == 0xc0u); }
     bool hostFloat16Nans(const RdnaInstruction& inst, std::uint32_t count, bool accumulator);
+    struct FloatClassLimits {
+        std::uint32_t normal;
+        std::uint32_t infinity;
+        std::uint32_t quietNan;
+    };
+    static bool constantOperand(const RdnaOperand& operand);
+    IrU32 packLanes(const IrU32& low, bool lowTakesHigh, const IrU32& high, bool highTakesHigh);
+    std::pair<IrU32, bool> halfWord(const RdnaOperand& operand, bool high);
+    IrF32 hostHalfAsF32(const RdnaOperand& operand, bool high, bool negate);
+    bool hostFloat16Applies(const RdnaInstruction& inst) const;
+    bool hostFloat16(const RdnaInstruction& inst, IrOpcode opcode, bool accumulator, bool packed, bool reverse = false);
+    bool hostFloat16Unary(const RdnaInstruction& inst, IrOpcode opcode);
+    bool hostFloat16Mix(const RdnaInstruction& inst, bool accumulator);
+    void writeHostHalf(const RdnaOperand& destination, IrF32 value);
+    IrU1 classMatch(IrU32 magnitude, IrU1 negative, const FloatClassLimits& limits, std::uint32_t mask);
+    std::optional<std::uint32_t> constantClassMask(const RdnaOperand& mask, const RdnaOperand& value, bool negate);
     IrF32 clampF16Overflow(IrF32 value, std::initializer_list<IrValue*> sources);
     IrU32 clampF16Bits(const RdnaOperand& operand, IrU32 bits, bool followsRoundMode = true);
     void writeOperand(const RdnaOperand& operand, IrValue* value);
@@ -452,6 +471,7 @@ private:
     bool nativeFloat16Fma = false;
     bool float16HostNans = false;
     bool nativeInteger16 = false;
+    bool hostMath = false;
     IrBuilder ir;
     IrBlock& block;
     IrU1 instructionBranchCondition;

@@ -15,8 +15,18 @@ namespace ShaderRecompiler
 {
 namespace {
 
+    std::uint32_t HostSnorm(SpirvEmitterState& state, std::uint32_t raw, std::uint32_t maximum) {
+        const auto f32 = TypeF32(state);
+        const auto value = Unary(state, spv::OpConvertSToF, f32, EmitTBufferBitcastU32ToI32(state, raw));
+        const auto scaled = Binary(state, spv::OpFMul, f32, value, ConstantF32Value(state, 1.0f / static_cast<float>(maximum)));
+        const auto limited = state.module.AllocateId();
+        state.module.AddFunction(spv::OpExtInst, f32, limited, GlslStd450(state), GLSLstd450NMax, scaled, ConstantF32Value(state, -1.0f));
+        return limited;
+    }
+
     std::uint32_t UnormToF32Bits(SpirvEmitterState& state, std::uint32_t value, std::uint32_t bits) {
         const std::uint32_t maximum = (1u << bits) - 1u;
+        if (state.hostMath && bits <= 16u) return EmitBitcastF32ToU32(state, Binary(state, spv::OpFMul, TypeF32(state), Unary(state, spv::OpConvertUToF, TypeF32(state), value), ConstantF32Value(state, 1.0f / static_cast<float>(maximum))));
         const auto zero = EmitCompareU32Constant(state, spv::OpIEqual, value, 0u);
         const auto safe = EmitSelectValueU32(state, zero, ConstantU32(state, 1u), value);
         const auto msb = state.module.AllocateId();
@@ -37,6 +47,7 @@ namespace {
 
     std::uint32_t UnormWidthToF32Bits(SpirvEmitterState& state, std::uint32_t value, std::uint32_t bits) {
         const auto maximum = EmitBinaryU32(state, spv::OpISub, EmitBinaryU32(state, spv::OpShiftLeftLogical, ConstantU32(state, 1u), bits), ConstantU32(state, 1u));
+        if (state.hostMath) return EmitBitcastF32ToU32(state, Binary(state, spv::OpFDiv, TypeF32(state), Unary(state, spv::OpConvertUToF, TypeF32(state), value), Unary(state, spv::OpConvertUToF, TypeF32(state), maximum)));
         const auto zero = EmitCompareU32Constant(state, spv::OpIEqual, value, 0u);
         const auto safe = EmitSelectValueU32(state, zero, ConstantU32(state, 1u), value);
         const auto msb = state.module.AllocateId();
@@ -99,6 +110,7 @@ bool IsSignedFormatComponent(SpirvFormatComponentType type) {
 
 std::uint32_t EmitUFloatToF32Bits(SpirvEmitterState& state, std::uint32_t raw, std::uint32_t bits) {
     const std::uint32_t mantissaBits = bits == 11u ? 6u : 5u;
+    if (HostHalfMath(state)) return EmitBitcastF32ToU32(state, EmitF16BitsToF32(state, EmitBinaryU32(state, spv::OpShiftLeftLogical, raw, ConstantU32(state, 10u - mantissaBits))));
     const std::uint32_t mantissaMask = (1u << mantissaBits) - 1u;
     const auto mantissa = EmitBinaryU32(state, spv::OpBitwiseAnd, raw, ConstantU32(state, mantissaMask));
     const auto exponent = EmitBinaryU32(state, spv::OpBitwiseAnd, EmitBinaryU32(state, spv::OpShiftRightLogical, raw, ConstantU32(state, mantissaBits)), ConstantU32(state, 0x1fu));
@@ -125,6 +137,7 @@ float UFloatSubnormalScale(std::uint32_t bits) {
 }
 
 std::uint32_t EmitUFloatWidthToF32Bits(SpirvEmitterState& state, std::uint32_t raw, std::uint32_t mantissaBits, std::uint32_t subnormalScale) {
+    if (HostHalfMath(state)) return EmitBitcastF32ToU32(state, EmitF16BitsToF32(state, EmitBinaryU32(state, spv::OpShiftLeftLogical, raw, EmitBinaryU32(state, spv::OpISub, ConstantU32(state, 10u), mantissaBits))));
     const auto mantissaMask = EmitBinaryU32(state, spv::OpISub, EmitBinaryU32(state, spv::OpShiftLeftLogical, ConstantU32(state, 1u), mantissaBits), ConstantU32(state, 1u));
     const auto mantissa = EmitBinaryU32(state, spv::OpBitwiseAnd, raw, mantissaMask);
     const auto exponent = EmitBinaryU32(state, spv::OpBitwiseAnd, EmitBinaryU32(state, spv::OpShiftRightLogical, raw, mantissaBits), ConstantU32(state, 0x1fu));
@@ -184,6 +197,7 @@ std::uint32_t NormalizeFormatComponent(SpirvEmitterState& state, const SpirvBuff
         return UnormToF32Bits(state, raw, bits);
     case SpirvFormatComponentType::Snorm: {
             const std::uint32_t maximum = (1u << (bits - 1u)) - 1u;
+            if (state.hostMath) return EmitBitcastF32ToU32(state, HostSnorm(state, raw, maximum));
             const auto negative = Binary(state, spv::OpSLessThan, TypeBool(state), EmitTBufferBitcastU32ToI32(state, raw), EmitTBufferBitcastU32ToI32(state, ConstantU32(state, 0u)));
             const auto magnitude = EmitSelectValueU32(state, negative, Unary(state, spv::OpSNegate, TypeU32(state), raw), raw);
             const auto clamped = state.module.AllocateId();
@@ -265,7 +279,16 @@ std::uint32_t IntegerToF16Bits(SpirvEmitterState& state, std::uint32_t value) {
     return EmitSelectValueU32(state, zero, ConstantU32(state, 0u), Ext(state, TypeU32(state), GLSLstd450UMin, bits, ConstantU32(state, 0x7bffu)));
 }
 
+std::uint32_t HalfBitsToSmallFloat(SpirvEmitterState& state, std::uint32_t half, std::uint32_t mantissaBits) {
+    const auto negative = EmitCompareU32Constant(state, spv::OpINotEqual, EmitAndConstant(state, half, 0x8000u), 0u);
+    return EmitSelectValueU32(state, negative, ConstantU32(state, 0u), EmitBinaryU32(state, spv::OpShiftRightLogical, half, ConstantU32(state, 10u - mantissaBits)));
+}
+
 std::uint32_t F32BitsToSmallFloatRtz(SpirvEmitterState& state, std::uint32_t bits, std::uint32_t mantissaBits, bool signedFormat) {
+    if (HostHalfMath(state) && (mantissaBits == 10u || !signedFormat)) {
+        const auto half = EmitPackFloat2x16Rtz(state, EmitBitcastU32ToF32(state, bits), ConstantF32Value(state, 0.0f));
+        return mantissaBits == 10u ? half : HalfBitsToSmallFloat(state, half, mantissaBits);
+    }
     const std::uint32_t infinity = 0x1fu << mantissaBits;
     const auto negative = EmitCompareU32Constant(state, spv::OpINotEqual, EmitAndConstant(state, bits, 0x80000000u), 0u);
     const auto sign = signedFormat ? EmitSelectValueU32(state, negative, ConstantU32(state, 1u << (5u + mantissaBits)), ConstantU32(state, 0u)) : ConstantU32(state, 0u);
@@ -294,8 +317,25 @@ std::uint32_t F32BitsToSmallFloatRtz(SpirvEmitterState& state, std::uint32_t bit
     return EmitOrU32(state, sign, magnitude);
 }
 
+std::uint32_t HostNormStoreBits(SpirvEmitterState& state, std::uint32_t value, std::uint32_t maximum, bool signedFormat) {
+    const auto f32 = TypeF32(state);
+    const auto ext = [&](std::uint32_t opcode, std::initializer_list<std::uint32_t> args) {
+        const auto result = state.module.AllocateId();
+        std::vector<std::uint32_t> words{spv::OpExtInst, f32, result, GlslStd450(state), opcode};
+        words.insert(words.end(), args.begin(), args.end());
+        state.module.AddFunction(words);
+        return result;
+    };
+    const auto limited = ext(GLSLstd450NClamp, {value, ConstantF32Value(state, signedFormat ? -1.0f : 0.0f), ConstantF32Value(state, 1.0f)});
+    const auto rounded = ext(GLSLstd450RoundEven, {Binary(state, spv::OpFMul, f32, limited, ConstantF32Value(state, static_cast<float>(maximum)))});
+    if (!signedFormat) return Unary(state, spv::OpConvertFToU, TypeU32(state), rounded);
+    const auto converted = Unary(state, spv::OpBitcast, TypeU32(state), Unary(state, spv::OpConvertFToS, TypeI32(state), rounded));
+    return EmitSelectValueU32(state, Binary(state, spv::OpFOrdEqual, TypeBool(state), value, value), converted, ConstantU32(state, 0u));
+}
+
 std::uint32_t NormStoreBits(SpirvEmitterState& state, std::uint32_t bits, std::uint32_t maximum, bool signedFormat) {
     const auto value = EmitBitcastU32ToF32(state, bits);
+    if (state.hostMath && maximum <= 0xffffu) return HostNormStoreBits(state, value, maximum, signedFormat);
     const auto magnitudeBits = EmitAndConstant(state, bits, 0x7fffffffu);
     const auto magnitude = EmitBitcastU32ToF32(state, magnitudeBits);
     const auto exponent = EmitAndConstant(state, EmitBinaryU32(state, spv::OpShiftRightLogical, bits, ConstantU32(state, 23u)), 0xffu);
@@ -353,6 +393,12 @@ std::uint32_t EmitD16FormatComponent(SpirvEmitterState& state, const SpirvBuffer
             return EmitAndConstant(state, Unary(state, spv::OpBitcast, TypeU32(state), limited), 0xffffu);
         }
         FailEmit("D16 conversion of a component wider than 16 bits is not supported");
+    }
+    if (HostHalfMath(state)) {
+        const auto narrow = [&](std::uint32_t value) { return EmitF32ToF16BitsRte(state, value); };
+        if (info.type == SpirvFormatComponentType::Unorm) return narrow(EmitBitcastU32ToF32(state, UnormToF32Bits(state, raw, bits)));
+        if (info.type == SpirvFormatComponentType::Snorm) return narrow(HostSnorm(state, raw, (1u << (bits - 1u)) - 1u));
+        if (info.type == SpirvFormatComponentType::Float && (bits == 11u || bits == 10u)) return EmitBinaryU32(state, spv::OpShiftLeftLogical, raw, ConstantU32(state, 15u - bits));
     }
     std::uint32_t magnitude = raw;
     switch (info.type) {
@@ -422,10 +468,12 @@ std::uint32_t EmitD16StoreComponent(SpirvEmitterState& state, const SpirvBufferF
         return EmitFormatStoreComponent(state, info, component, Unary(state, spv::OpBitcast, TypeU32(state), Binary(state, spv::OpShiftRightArithmetic, TypeI32(state), EmitTBufferBitcastU32ToI32(state, EmitBinaryU32(state, spv::OpShiftLeftLogical, half, ConstantU32(state, 16u))), EmitTBufferBitcastU32ToI32(state, ConstantU32(state, 16u)))));
     case SpirvFormatComponentType::Float:
         if (info.componentBits[component] == 16u) return half;
+        if (HostHalfMath(state) && (info.componentBits[component] == 11u || info.componentBits[component] == 10u)) return HalfBitsToSmallFloat(state, EmitAndConstant(state, half, 0xffffu), info.componentBits[component] - 5u);
         break;
     default:
         break;
     }
+    if (HostHalfMath(state)) return EmitFormatStoreComponent(state, info, component, EmitBitcastF32ToU32(state, EmitF16BitsToF32(state, half)));
     const auto sign = EmitBinaryU32(state, spv::OpShiftLeftLogical, EmitAndConstant(state, half, 0x8000u), ConstantU32(state, 16u));
     const auto exponent = EmitAndConstant(state, EmitBinaryU32(state, spv::OpShiftRightLogical, half, ConstantU32(state, 10u)), 0x1fu);
     const auto mantissa = EmitAndConstant(state, half, 0x3ffu);

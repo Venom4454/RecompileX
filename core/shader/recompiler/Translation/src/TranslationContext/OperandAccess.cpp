@@ -373,7 +373,7 @@ IrU32 TranslationContext::quietNan32(IrU32 bits) {
 }
 
 IrValue* TranslationContext::nanResultF32(std::initializer_list<IrValue*> sources, IrValue* result, IrValue* invalidProduct, bool multiplication) {
-    if (!ExactF32Arithmetic()) return result;
+    if (hostMath || !ExactF32Arithmetic()) return result;
     if (nanFast) {
         noteNan(ir.Emit(IrOpcode::FPIsNan32, IrType::U1, {result}), *result, NanCheckWord);
         return result;
@@ -410,7 +410,7 @@ IrValue* TranslationContext::nanResultF32(std::initializer_list<IrValue*> source
 }
 
 IrValue* TranslationContext::propagatedNanResultF32(std::initializer_list<IrValue*> sources, IrValue* result) {
-    if (!ExactF32Arithmetic()) return result;
+    if (hostMath || !ExactF32Arithmetic()) return result;
     if (nanFast) {
         noteNan(ir.Emit(IrOpcode::FPIsNan32, IrType::U1, {result}), *result, NanCheckWord);
         return result;
@@ -466,6 +466,7 @@ IrU32 TranslationContext::quietNan16(IrU32 bits) {
 }
 
 IrU32 TranslationContext::nanResultF16(IrU32 result, std::initializer_list<IrU32> sources) {
+    if (hostMath) return result;
     const auto isNan = [&](const IrU32& bits) { return IrU1(ir.UGreaterThan(ir.BitwiseAnd(bits.Value(), ir.Constant(0x7fffu)), ir.Constant(0x7c00u))); };
     if (nanFast) {
         noteNan(isNan(result).Value(), result.Value(), NanCheckLowHalf);
@@ -495,6 +496,7 @@ IrValue& TranslationContext::f32OverflowBits(IrValue& sign) {
 }
 
 IrF32 TranslationContext::scaleF32Result(std::uint32_t omod, IrF32 value) {
+    if (hostMath) return IrF32(ir.Emit(IrOpcode::FPMul32, IrType::F32, {&value.Value(), &ir.ConstantF32(omod == 3u ? 0.5f : omod == 1u ? 2.0f : 4.0f)}));
     IrValue& bits = ir.BitCastU32(value.Value());
     IrValue& magnitude = ir.BitwiseAnd(bits, ir.Constant(0x7fffffffu));
     IrValue& sign = ir.BitwiseAnd(bits, ir.Constant(0x80000000u));
@@ -711,7 +713,10 @@ void TranslationContext::writeRawU32(const RdnaOperand& operand, IrU32 value) {
         } else {
             throw std::runtime_error("TranslationContext::writeRawU32 invalid SDWA destination selector");
         }
-        switch (operand.sdwaDstUnused) {
+        if (hostMath && width == 16u && operand.sdwaDstUnused != 1u && operand.sdwaDstUnused < 3u) {
+            const IrU32 rest = operand.sdwaDstUnused == 2u ? readRawU32(plainOperand(operand)) : IrU32(ir.Constant(0u));
+            value = offset == 0u ? packLanes(value, false, rest, true) : packLanes(rest, false, value, false);
+        } else switch (operand.sdwaDstUnused) {
             case 0u:
                 value = IrU32(ir.Emit(IrOpcode::BitFieldInsert, IrType::U32, {&ir.Constant(0u), &value.Value(), &ir.Constant(offset), &ir.Constant(width)}));
                 break;

@@ -147,11 +147,18 @@ reset or discard unique commits or edits to recover repository access.
 - **PRAGMATA: indirect dispatches wait for the draw thread.** The queue worker stops until `draw-commit` has recorded all
   before it: `packet drains by opcode` 0x16 (indirect dispatch) 174 and 0x93 (wait for memory) 145 times in ten
   seconds, 3.5 seconds in all. Record indirect dispatches on that thread too, as direct ones are.
-- **P0, first priority — the effect of inlined precise math.** Compare `GPU busy` in `[present]`: 59 to 63 ms in the
-  opening screens and 130 to 150 ms on the title screen before. The first start compiles all shaders again, so judge the
-  second one. The user's goal is 30 frames a second from the first screens on. `[gpu-costs]` then names the
-  costliest commands of a frame. Compare *Faster shader math* on and off, and whether `[float-controls]` still finds
-  native half precision. If a picture has new faults, look at the zero sign and at programs that need exact results first.
+- **P0, first priority — the effect of the GPU's own shader math.** Turn *Faster shader math* on. The first start builds
+  all shaders again, so judge the second one, on a cool phone. Compare with the 21:15 run: 92 to 111 pictures in ten seconds
+  in the opening screens, the GPU busy for 65 to 78 ms of a frame. `[gpu-costs]` shows what the four small programs take now (about 46 of
+  74 ms). The user's goal is 30 frames a second from the first screens on. If a picture has new faults, switch it off
+  and compare; then look at programs that need exact results.
+- **P0, first priority — PRAGMATA: draw counts read back from the GPU.** On the title screen and in the level the queue worker
+  waits about five times per frame, 1.24 of ten seconds, to read the count of an indirect draw. Let the GPU read the
+  count, or prove that no pending write covers it: 223 of 228 reads found the value unchanged after the wait.
+- **P0 — PRAGMATA: depth metadata read back.** `storeBackClearedHtile` waits for the GPU when a program that is not
+  recognized wrote the metadata. Log that program.
+- **P0 — PRAGMATA: do frames of the game and of the GPU overlap?** In the opening they do not. Count the title's polls of the flip
+  status to see whether it waits for the flip or for a GPU label.
 - **P0, first priority — PRAGMATA: frame rate.** The title screen runs at 2.7 to 2.9 frames a second
   (`b89cc87c535`), at 3.0 to 3.2 with fewer dispatches a frame (`e48c2601a7e`). The title keeps its graphics option, so
   compare runs with the same count of `DISPATCH_INDIRECT` a submission on queue 0x0. In the log look at:

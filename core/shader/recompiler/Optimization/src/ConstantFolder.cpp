@@ -1,4 +1,5 @@
 #include "Optimization/ConstantFolder.hpp"
+#include "IntermediateRepresentation/HostFloat16.hpp"
 #include "IntermediateRepresentation/IrBuilder.hpp"
 #include "IntermediateRepresentation/IrMetadata/StageIO.hpp"
 
@@ -35,6 +36,86 @@ template <typename TFunction> bool foldU32(IrBuilder& builder, IrValue& inst, TF
     }
     replaceWith(inst, builder.Constant(static_cast<std::uint32_t>(function(lhs.ImmediateU32(), rhs.ImmediateU32()))));
     return true;
+}
+
+struct WordLane {
+    IrValue* word = nullptr;
+    bool high = false;
+};
+
+WordLane laneSource(IrBuilder& builder, IrValue& word, bool high) {
+    WordLane lane{&word, high};
+    for (std::uint32_t depth = 0u; depth < 32u; ++depth) {
+        IrValue& value = *lane.word;
+        if (value.HasImmediate()) return value.Type() == IrType::U32 && lane.high ? WordLane{&builder.Constant(value.ImmediateU32() >> 16u), false} : lane;
+        if (value.Opcode() == IrOpcode::PackLanes16x2) {
+            const auto control = PackLanesControl::Decode(resolveArg(value, 2).ImmediateU32());
+            lane = lane.high ? WordLane{&resolveArg(value, 1), control.highTakesHigh} : WordLane{&resolveArg(value, 0), control.lowTakesHigh};
+            continue;
+        }
+        if (value.Opcode() == IrOpcode::HostFloat16x2 && lane.high && !HostFloat16Control::Decode(resolveArg(value, 3).ImmediateU32()).bothLanes) return {&builder.Constant(0u), false};
+        if (value.Opcode() == IrOpcode::BitFieldUExtract && isImmediate(resolveArg(value, 1), IrType::U32) && isImmediate(resolveArg(value, 2), IrType::U32) && resolveArg(value, 2).ImmediateU32() == 16u) {
+            const std::uint32_t offset = resolveArg(value, 1).ImmediateU32();
+            if (lane.high) return {&builder.Constant(0u), false};
+            if (offset == 0u || offset == 16u) {
+                lane = {&resolveArg(value, 0), offset == 16u};
+                continue;
+            }
+        }
+        return lane;
+    }
+    return lane;
+}
+
+float halfToFloat(std::uint32_t half) {
+    const std::uint32_t sign = (half & 0x8000u) << 16u;
+    const std::uint32_t exponent = (half >> 10u) & 0x1fu;
+    const std::uint32_t mantissa = half & 0x3ffu;
+    if (exponent == 0u) {
+        const float magnitude = static_cast<float>(mantissa) * 0x1p-24f;
+        return sign != 0u ? -magnitude : magnitude;
+    }
+    return std::bit_cast<float>(sign | (exponent == 0x1fu ? 0x7f800000u : (exponent + 112u) << 23u) | (mantissa << 13u));
+}
+
+bool foldPackLanes(IrBuilder& builder, IrValue& value) {
+    const auto control = PackLanesControl::Decode(resolveArg(value, 2).ImmediateU32());
+    const auto low = laneSource(builder, resolveArg(value, 0), control.lowTakesHigh);
+    const auto high = laneSource(builder, resolveArg(value, 1), control.highTakesHigh);
+    if (low.word->HasImmediate() && high.word->HasImmediate()) {
+        replaceWith(value, builder.Constant((low.word->ImmediateU32() & 0xffffu) | (high.word->ImmediateU32() << 16u)));
+        return true;
+    }
+    if (low.word == high.word && !low.high && high.high) {
+        replaceWith(value, *low.word);
+        return true;
+    }
+    if (low.word != &resolveArg(value, 0)) value.ReplaceArgument(0, low.word);
+    if (high.word != &resolveArg(value, 1)) value.ReplaceArgument(1, high.word);
+    const std::uint32_t encoded = PackLanesControl{low.high, high.high}.Encode();
+    if (encoded != resolveArg(value, 2).ImmediateU32()) value.ReplaceArgument(2, &builder.Constant(encoded));
+    return false;
+}
+
+bool foldHostFloat16(IrBuilder& builder, IrValue& value) {
+    auto control = HostFloat16Control::Decode(resolveArg(value, 3).ImmediateU32());
+    for (std::uint32_t index = 0u; index < control.SourceCount(); ++index) {
+        auto& word = resolveArg(value, index);
+        const auto low = laneSource(builder, word, control.sources[index][0].high);
+        if (!control.bothLanes) {
+            if (low.word != &word) value.ReplaceArgument(index, low.word);
+            control.sources[index][0].high = low.high;
+            continue;
+        }
+        const auto high = laneSource(builder, word, control.sources[index][1].high);
+        if (low.word->HasImmediate() || high.word->HasImmediate() || low.word != high.word || low.word == &word) continue;
+        value.ReplaceArgument(index, low.word);
+        control.sources[index][0].high = low.high;
+        control.sources[index][1].high = high.high;
+    }
+    const std::uint32_t encoded = control.Encode();
+    if (encoded != resolveArg(value, 3).ImmediateU32()) value.ReplaceArgument(3, &builder.Constant(encoded));
+    return false;
 }
 
 template <typename TFunction> bool foldU16x2(IrBuilder& builder, IrValue& inst, TFunction function) {
@@ -1087,6 +1168,20 @@ bool tryFoldValue(IrProgram& program, IrValue& value, OperandFacts& facts) {
             const auto low = source.ImmediateU32() & 0xffffu;
             replaceWith(value, builder.Constant(low | (low << 16u)));
             return true;
+        }
+        case IrOpcode::PackLanes16x2: return foldPackLanes(builder, value);
+        case IrOpcode::HostFloat16x2: return foldHostFloat16(builder, value);
+        case IrOpcode::HostHalfToF32: {
+            const auto lane = laneSource(builder, resolveArg(value, 0), resolveArg(value, 1).ImmediateU32() != 0u);
+            if (lane.word->HasImmediate()) {
+                replaceWith(value, builder.ConstantF32(halfToFloat(lane.word->ImmediateU32() & 0xffffu)));
+                return true;
+            }
+            if (lane.word != &resolveArg(value, 0)) {
+                value.ReplaceArgument(0, lane.word);
+                value.ReplaceArgument(1, &builder.Constant(lane.high ? 1u : 0u));
+            }
+            return false;
         }
         case IrOpcode::IAdd16x2: return foldU16x2(builder, value, [](std::uint16_t a, std::uint16_t b) { return a + b; });
         case IrOpcode::ISub16x2: return foldU16x2(builder, value, [](std::uint16_t a, std::uint16_t b) { return a - b; });

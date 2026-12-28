@@ -267,7 +267,15 @@ bool ExactF32Arithmetic() {
         const char* text = std::getenv("APS5_FAST_F32");
         return text == nullptr || *text == '\0' || std::strcmp(text, "0") == 0;
     }();
-    return exact;
+    return exact && !HostShaderMath();
+}
+
+bool HostShaderMath() {
+    static const bool host = [] {
+        const char* text = std::getenv("APS5_HOST_SHADER_MATH");
+        return text != nullptr && *text != '\0' && std::strcmp(text, "0") != 0;
+    }();
+    return host;
 }
 
 DebugProbe DebugProbeConfig() {
