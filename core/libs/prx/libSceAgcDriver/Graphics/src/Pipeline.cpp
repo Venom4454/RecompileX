@@ -1690,6 +1690,11 @@ void Pipeline::PushConstants(VkCommandBuffer commands, VkShaderStageFlags stages
     context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, layout, stages, 0, PipelinePushSlotBytes, bytes.data());
 }
 
+void Pipeline::PushMeshArguments(VkCommandBuffer commands, VkShaderStageFlags stages, VkDeviceAddress arguments) const {
+    const std::array<std::uint32_t, 2> words{static_cast<std::uint32_t>(arguments), static_cast<std::uint32_t>(arguments >> 32u)};
+    context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, layout, dynamicRendering ? pushStagesOf(context) : stages, ShaderRecompiler::MeshDrawPushOffsetBytes + ShaderRecompiler::MeshArgumentAddressDword * sizeof(std::uint32_t), sizeof(words), words.data());
+}
+
 namespace {
 
 class KeyWriter {

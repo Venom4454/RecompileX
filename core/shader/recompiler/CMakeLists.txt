@@ -293,11 +293,14 @@ function(add_shader_recompiler target runtimeTarget)
             HashBytes
             ImageOverwriteCovers
             LayoutBarycentricEmulation
+            LimitResourcePlans
             MeshBarycentricLayoutOf
+            MeshRecordUserWord
             NanSpeculation
             NanSpeculationFallbacks
             NanSpeculationRetryScope
             NoteNanSpeculationFallback
+            PackMeshRecordWord
             RestoreNanSpeculation
             InjectNanSpeculationFailures
             NanSpeculationRetry

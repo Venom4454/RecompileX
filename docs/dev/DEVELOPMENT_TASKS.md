@@ -1,6 +1,31 @@
 # Development tasks
 
-## PRAGMATA graphics performance follow-up
+## PRAGMATA performance: next steps after the December 28 pass
+
+**P0.** Picture rate on the title screen and in gameplay. Keep StopReport, the game libraries, object
+caches, saves and the working memory limits as they are.
+
+1. The user builds the player and plays the opening, the title screen and the first gameplay scene.
+   The first run rebuilds every shader, so the second run is the one to judge.
+2. Read these lines of the next log:
+   - `[texture-cache]`: textures cached and made again per 10 seconds in gameplay. Thousands mean the
+     scene needs more texture memory than there is room for, not a wrong order.
+   - `[draws]`, part "indirect": how many draws went to the GPU side, and why the others did not.
+   - `[rescache] address-based draws not kept for reuse`: the reason that now dominates.
+   - `[address]`: spaces moved after an allocation change against rebuilds.
+   - `[gpu-query-pools]`: creates, failures and requests past the shared pools, beside any MoltenVK
+     counter buffer warning.
+   - `[gputime]`: GPU busy against idle time per picture.
+3. If the GPU becomes the limit: stop copying render targets that only share memory. The pairs with
+   the most bytes are 3840x2160 format 36 against 1920x1080 formats 66, 20 and 50 at the same base.
+   This needs a proof that the later target is fully overwritten.
+4. If the commit thread stays the limit: let address-based draws with image views across several
+   imports be reused, and hold the GPU mutex for less time in the asynchronous compute queue.
+5. Check Dreaming Sarah and Mortal Kombat: Legacy Kollection at 60 pictures per second.
+
+## PRAGMATA graphics performance follow-up at 788c62e (historical)
+
+The statement below that several mesh records need a new shader interface was settled by the pass above.
 
 **Current P0:** improve PRAGMATA rendering performance while preserving shader caches, converted game libraries, saves, StopReport, and existing Dreaming Sarah/Mortal Kombat behavior.
 

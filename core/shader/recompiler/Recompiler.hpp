@@ -450,7 +450,20 @@ struct MeshConfiguration {
     std::uint32_t esgsItemSize = 0;
     std::uint32_t outputPrimitiveSize = 3;
     std::uint32_t verticesPerPrimitive = 0;
+    std::uint32_t recordWords = 0;
 };
+
+enum class MeshRecordWord : std::uint32_t { BaseVertex, StartInstance, DrawIndex, Count };
+
+inline constexpr std::uint32_t MeshRecordWordShift = 8;
+
+constexpr std::uint32_t PackMeshRecordWord(MeshRecordWord word, std::uint32_t userWord) {
+    return (userWord + 1u) << (static_cast<std::uint32_t>(word) * MeshRecordWordShift);
+}
+
+constexpr std::uint32_t MeshRecordUserWord(std::uint32_t recordWords, MeshRecordWord word) {
+    return ((recordWords >> (static_cast<std::uint32_t>(word) * MeshRecordWordShift)) & 0xffu) - 1u;
+}
 
 struct TessellationConfiguration {
     std::uint32_t inputControlPoints;
@@ -475,7 +488,8 @@ inline constexpr std::uint32_t DepthRemapPushBytes = 8;
 inline constexpr std::uint32_t MeshArgumentAddressDword = 4;
 inline constexpr std::uint32_t MeshArgumentIndexCountDword = 3;
 inline constexpr std::uint32_t MeshArgumentFirstIndexDword = 4;
-inline constexpr std::uint32_t MeshArgumentBytes = 20;
+inline constexpr std::uint32_t MeshArgumentRecordDword = 5;
+inline constexpr std::uint32_t MeshArgumentBytes = 4 * (MeshArgumentRecordDword + static_cast<std::uint32_t>(MeshRecordWord::Count));
 inline constexpr std::uint32_t MeshIndexRestartTable = 0x100;
 inline constexpr std::uint32_t MeshLayerStrideShift = 16;
 inline constexpr std::uint32_t MeshLayerStrideLimit = 0xffff;
@@ -964,6 +978,7 @@ struct CompiledShaderArtifact {
     std::vector<std::uint32_t> parameterExports;
     std::vector<FragmentParameter> fragmentParameters;
     BarycentricEmulation barycentricEmulation;
+    std::uint32_t meshRecordWords = 0;
     std::optional<MeshBarycentricLayout> meshBarycentrics;
     std::vector<std::uint32_t> stencilReferences;
     bool stencilReplaySafe = false;
@@ -1083,6 +1098,7 @@ struct ResourcePlanCounters {
     std::uint64_t reloads = 0;
 };
 void SetResourcePlanBudget(std::uint64_t bytes);
+void LimitResourcePlans(bool limited);
 [[nodiscard]] ResourcePlanCounters ResourcePlanTotals();
 struct ResourcePlanInterval {
     std::uint64_t reloads = 0;

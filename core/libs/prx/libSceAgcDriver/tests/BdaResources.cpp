@@ -695,6 +695,90 @@ void spaceReadListTests(const Context& context) {
     ::operator delete(block, std::align_val_t{piece});
 }
 
+void movedSpaceTests(const Context& context, std::size_t pieces, std::size_t steps, std::size_t importWindow) {
+    if (!AddressSpaceCounters().enabled) return;
+    using GuestAllocations::Use;
+    constexpr std::size_t piece = 65536;
+    const auto window = std::max(importWindow, piece);
+    const auto bytes = pieces * piece;
+    auto* block = static_cast<std::uint8_t*>(::operator new(bytes, std::align_val_t{4u * window}));
+    const auto first = reinterpret_cast<std::uintptr_t>(block);
+    auto importing = context;
+    importing.hostImportAlignment = piece;
+    SetHostImportWindow(importWindow);
+    std::uint32_t seed = 0x51f15eedu;
+    const auto next = [&](std::uint32_t limit) {
+        seed ^= seed << 13u;
+        seed ^= seed >> 17u;
+        seed ^= seed << 5u;
+        return seed % limit;
+    };
+    enum class Held : std::uint8_t { None, Shared, ReadOnly, HostOnly };
+    std::vector<Held> held(pieces, Held::None);
+    const auto change = [&](std::size_t index, Held to) {
+        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
+        if (held[index] != Held::None) GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, block + index * piece);
+        if (to != Held::None) GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, block + index * piece, piece, true, to != Held::ReadOnly, to != Held::HostOnly);
+        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
+        held[index] = to;
+    };
+    for (std::size_t index = 0; index < pieces; ++index) {
+        if (next(4) != 0) change(index, Held::Shared);
+    }
+    const auto build = [&] {
+        GuestBufferMemory leased(importing);
+        leased.AcquireRegistered();
+        leased.Upload(true);
+        const auto listed = leased.AddressRanges();
+        std::vector<ShaderRecompiler::BdaAbi::Range> joined;
+        for (const auto& range : listed) {
+            if (range.end <= first || range.begin >= first + bytes) continue;
+            if (!joined.empty() && joined.back().end == range.begin && joined.back().permissions == range.permissions) joined.back().end = range.end;
+            else joined.push_back(range);
+        }
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> inPlace;
+        for (const auto& read : leased.InPlaceReads()) {
+            if (!inPlace.empty() && inPlace.back().second == read.first) inPlace.back().second = read.second;
+            else inPlace.push_back(read);
+        }
+        leased.WriteBack();
+        return std::pair{std::move(joined), std::move(inPlace)};
+    };
+    static_cast<void>(build());
+    double movedMs = 0;
+    double rebuiltMs = 0;
+    const auto before = AddressSpaceCounters();
+    for (std::size_t step = 0; step < steps; ++step) {
+        for (auto changes = 1u + next(4); changes-- != 0u;) {
+            const auto index = next(static_cast<std::uint32_t>(pieces));
+            const auto kind = next(8);
+            change(index, kind < 2 ? Held::None : kind < 6 ? Held::Shared : kind == 6 ? Held::ReadOnly : Held::HostOnly);
+        }
+        auto at = std::chrono::steady_clock::now();
+        const auto moved = build();
+        movedMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count();
+        ForgetAddressSpace();
+        at = std::chrono::steady_clock::now();
+        const auto rebuilt = build();
+        rebuiltMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count();
+        Require(moved.first.size() == rebuilt.first.size() && std::equal(moved.first.begin(), moved.first.end(), rebuilt.first.begin(), [](const auto& left, const auto& right) { return left.begin == right.begin && left.end == right.end && left.permissions == right.permissions; }), "an address space moved to step " + std::to_string(step) + " maps other ranges than a rebuilt one");
+        Require(moved.second == rebuilt.second, "an address space moved to step " + std::to_string(step) + " reads other memory in place than a rebuilt one");
+        for (std::size_t index = 0; index < pieces; ++index) {
+            const auto address = first + index * piece;
+            const bool listed = std::any_of(moved.first.begin(), moved.first.end(), [&](const auto& range) { return range.begin <= address && address + piece <= range.end; });
+            Require(listed == (held[index] == Held::Shared || held[index] == Held::ReadOnly), "an address space moved to step " + std::to_string(step) + " does not hold exactly the registered pieces");
+        }
+    }
+    const auto after = AddressSpaceCounters();
+    Require(std::getenv("APS5_NO_SPACE_MOVE") != nullptr || after.movedGeneration - before.movedGeneration > steps / 2, "registry changes rebuilt the address space instead of moving it (" + std::to_string(after.movedGeneration - before.movedGeneration) + " of " + std::to_string(steps) + ")");
+    std::cout << "address space after registry changes: " << after.movedGeneration - before.movedGeneration << " of " << steps << " moved, " << movedMs / static_cast<double>(steps) << " ms each, " << rebuiltMs / static_cast<double>(steps) << " ms rebuilt, " << pieces << " pieces\n";
+    for (std::size_t index = 0; index < pieces; ++index) {
+        if (held[index] != Held::None) change(index, Held::None);
+    }
+    SetHostImportWindow(0);
+    ::operator delete(block, std::align_val_t{4u * window});
+}
+
 void importWindowTests(const Context& context) {
     constexpr std::size_t piece = 65536;
     constexpr std::size_t window = 2 * piece;
@@ -6290,6 +6374,8 @@ void RunBdaResourceTests(const Context& context, const BdaTestAccess& access) {
     Require(!AgcDriver::GuestMemory::Watched(0x10000, 0x20000), "the unregistered heap copy range is write-watched");
     const auto heapCopies = AddressCopyOverflow({{0x10000, 0x30000, 0x18000, nullptr, true, true}, {0x40000, 0x50000, 0x10000, nullptr, true, false}}, 0x2000);
     Require(heapCopies.find("0x10000+0x20000 (0.1 MiB committed, import over the host import budget, heap not fully write-watched)") != std::string::npos && heapCopies.find("0x40000+0x10000 (0.1 MiB committed, heap not fully write-watched)") != std::string::npos, "the copy limit does not name a copied heap's reason");
+    movedSpaceTests(context, 48, 200, 0);
+    movedSpaceTests(context, 64, 200, 4 * 65536);
     ClearSnapshotCopies(context.device);
     ClearUploadCopies(context.device);
 }

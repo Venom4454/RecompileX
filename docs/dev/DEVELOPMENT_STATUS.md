@@ -1,6 +1,58 @@
 # RecompileX development status
 
-## PRAGMATA graphics performance follow-up — source changes awaiting player validation
+## PRAGMATA performance pass of December 28: source changes awaiting a player build
+
+One pass over the paths that hold PRAGMATA back, with the user's approval to discard the saved
+shaders once. The shader recompiler changed, so every translated shader is rebuilt at its first use.
+Game libraries, object caches and saves are untouched. StopReport stays on. No player was built and no
+workflow was started. None of the numbers below were measured on the phone after the change.
+
+**What the last device log showed.** On the title screen the packet thread was busy for about 8.5 of
+10 seconds and the thread that commits draws for about 7, while the GPU worked 35 to 45 ms per
+picture: the processor and the waits between the two are the limit there. In the first gameplay scene
+one draw samples a table of about 1,600 textures. The sampled cache held 1,500 to 1,750 entries, and
+3,000 textures were evicted and 3,000 made in every 10 seconds while no picture was finished. Dropping
+the least recently used texture for each new one removes exactly the one the table needs next, so one
+missing texture made the whole table again, at up to 10 seconds for one draw.
+
+**Changes**
+
+- *Texture memory.* When the GPU runs out of room, sampled textures no present used lately still go
+  first. Then the ones idle for longer than twice their longest gap between uses go, then the ones
+  whose next use is farthest by that gap. A texture made again after an eviction keeps its history. In
+  a model of the scene (1,600 textures in a table, 240 beside it, room for 1,700) 1,260 textures are
+  made over eight frames instead of 14,720. The `[texture-cache]` line counts textures made again.
+- *Indirect mesh draws.* `MeshArguments.comp` translates every record of a draw, applies the draw
+  count, and hands base vertex, start instance and draw index to the mesh shader through the record's
+  argument block. One program serves all records, and the records are no longer read on the processor
+  or drained for. Programs the scheme cannot serve keep the old path.
+- *DISPATCH_INDIRECT* on queue 0 is queued behind the draws ahead of it instead of draining them.
+- *Address space of shaders.* An allocation change replaces the ranges the change log names instead
+  of rebuilding the whole space, and threads that need the same space share one build.
+- *Address-based draws* skip the program headers, which lie outside GPU memory, when they decide
+  whether a build can be reused. A new `[rescache]` line names the reason of every refusal.
+- *Timestamps.* Batches share at most ten query pools instead of owning one each, so MoltenVK
+  allocates a bounded number of counter buffers.
+- *Caches.* The player keeps 192 MiB of resource plans and 96 MiB of results, halved while less than
+  768 MiB are left to the process. A half full dispatch cache only admits a dispatch at its second
+  sight. The draw cache gives memory back while it brings no hits. A record's changed user word is
+  forwarded to the shader instead of rebuilding its stage.
+- *Bug fixes.* Mesh draws read a 16-bit index buffer that starts between two dwords one index off.
+  Two rules of the commits since 81db2bb went too far: an array image was dropped as soon as a larger
+  one of the same memory appeared, even if the frame still used both, and an indirect draw could read
+  its records on the processor while a shader was still storing them through an address. Arrays used in
+  this or the last present now stay while there is room, and such draws take their records on the GPU.
+
+**Validation** on Linux with lavapipe: see the commit message of this change for the test runs. The
+execution test of the mesh records needs subgroups of 32 lanes, which lavapipe does not have; it passed
+there on a local build limited to 8 threads per group, in all three modes (processor path, settled
+records, records resolved on the GPU). It has not run on an Apple GPU.
+
+**Not done.** Render targets of different shapes that share memory are still copied through guest
+memory when one follows the other; the log names 150 GB of such copies in one session. That is GPU
+time, which does not limit the picture rate yet.
+
+## PRAGMATA graphics performance follow-up at 788c62e (historical)
 
 **Current P0:** improve PRAGMATA rendering performance while preserving shader caches, converted game libraries, saves, StopReport, and existing Dreaming Sarah/Mortal Kombat behavior.
 

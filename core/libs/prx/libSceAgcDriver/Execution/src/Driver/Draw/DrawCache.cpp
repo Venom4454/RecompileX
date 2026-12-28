@@ -233,11 +233,18 @@ struct EntryBackoff {
 
 }
 
+static std::atomic<bool>& drawCacheIdle() {
+    static std::atomic<bool> idle{false};
+    return idle;
+}
+
 bool Driver::drawEntriesThisDraw() {
     static std::mutex mutex;
     static EntryBackoff backoff;
     std::lock_guard lock(mutex);
-    return backoff.use(drawCacheUseful().load(std::memory_order_relaxed));
+    const bool use = backoff.use(drawCacheUseful().load(std::memory_order_relaxed));
+    drawCacheIdle().store(backoff.backingOff, std::memory_order_relaxed);
+    return use;
 }
 
 bool Driver::admitDrawKey(std::uint64_t key, std::uint64_t shape) {
@@ -348,7 +355,8 @@ void Driver::insertDrawEntry(std::uint64_t key, std::vector<std::shared_ptr<Disp
 }
 
 void Driver::trimDrawCache() {
-    while (drawCache.size() > DrawCacheEntries() || (drawCache.size() > 1 && drawCacheVariantBytes > DrawCacheBytes())) {
+    const auto byteBudget = drawCacheIdle().load(std::memory_order_relaxed) ? DrawCacheBytes() / 4u : DrawCacheBytes();
+    while (drawCache.size() > DrawCacheEntries() || (drawCache.size() > 1 && drawCacheVariantBytes > byteBudget)) {
         const bool overBytes = drawCache.size() <= DrawCacheEntries();
         const auto last = drawCache.find(drawOrder.back());
         if (traceDrawCache()) {

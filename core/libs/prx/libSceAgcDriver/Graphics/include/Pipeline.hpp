@@ -82,6 +82,7 @@ public:
     }
     VkExtent2D HostSampleLocationGrid() const { return sampleLocationGrid; }
     void PushConstants(VkCommandBuffer commands, VkShaderStageFlags stages, std::span<const std::byte, PipelinePushConstantBytes> bytes) const;
+    void PushMeshArguments(VkCommandBuffer commands, VkShaderStageFlags stages, VkDeviceAddress arguments) const;
     // Forgets the Vulkan objects without destroying them: for entries of a device that is already gone.
     void Abandon() noexcept;
 

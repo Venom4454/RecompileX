@@ -616,6 +616,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
     writer.Value(result.barycentricEmulation.smooth);
     writer.Value(result.barycentricEmulation.linear);
     writer.Value(result.barycentricEmulation.smoothOffset);
+    writer.Value(result.meshRecordWords);
     writer.Value(result.meshBarycentrics.has_value());
     if (result.meshBarycentrics) {
         writer.Value(result.meshBarycentrics->emulation.active);
@@ -688,6 +689,7 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
     reader.Value(result.barycentricEmulation.smooth);
     reader.Value(result.barycentricEmulation.linear);
     reader.Value(result.barycentricEmulation.smoothOffset);
+    reader.Value(result.meshRecordWords);
     bool hasMeshBarycentrics = false;
     reader.Value(hasMeshBarycentrics);
     result.meshBarycentrics.reset();

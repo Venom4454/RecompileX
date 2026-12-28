@@ -72,7 +72,7 @@ struct MockDevice {
     VkResult pollResult = VK_SUCCESS;
     VkResult idleResult = VK_SUCCESS;
     bool lateHandlers = false;
-    std::map<VkQueryPool, VkCommandBuffer> poolWriters;
+    std::map<std::pair<VkQueryPool, std::uint32_t>, VkCommandBuffer> queryWriters;
     std::set<VkQueryPool> occlusionPools;
     std::uint64_t poolsCreated = 0;
     std::uint64_t poolsDestroyed = 0;
@@ -97,10 +97,11 @@ void Finish(Entry& entry) {
     if (!mock.lateHandlers) RunHandlers(entry);
 }
 
-bool WriterUnhandled(VkQueryPool pool) {
-    const auto writer = mock.poolWriters.find(pool);
-    if (writer == mock.poolWriters.end()) return false;
-    return std::any_of(mock.queue.begin(), mock.queue.end(), [&](const Entry& entry) { return entry.commands == writer->second && !entry.handled; });
+bool WriterUnhandled(VkQueryPool pool, std::uint64_t first = 0, std::uint64_t count = std::uint64_t{1} << 32u) {
+    for (auto writer = mock.queryWriters.lower_bound({pool, static_cast<std::uint32_t>(first)}); writer != mock.queryWriters.end() && writer->first.first == pool && writer->first.second < first + count; ++writer) {
+        if (std::any_of(mock.queue.begin(), mock.queue.end(), [&](const Entry& entry) { return entry.commands == writer->second && !entry.handled; })) return true;
+    }
+    return false;
 }
 
 void CompleteUntil(const std::function<bool(const Entry&)>& reached) {
@@ -252,21 +253,21 @@ VKAPI_ATTR VkResult VKAPI_CALL mockDeviceWaitIdle(VkDevice) {
 
 VKAPI_ATTR void VKAPI_CALL mockCmdUpdateBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, const void*) {}
 VKAPI_ATTR void VKAPI_CALL mockCmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, std::uint32_t, const VkMemoryBarrier*, std::uint32_t, const VkBufferMemoryBarrier*, std::uint32_t, const VkImageMemoryBarrier*) {}
-VKAPI_ATTR void VKAPI_CALL mockCmdBeginQuery(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t, VkQueryControlFlags) {
+VKAPI_ATTR void VKAPI_CALL mockCmdBeginQuery(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query, VkQueryControlFlags) {
     std::lock_guard lock(mockLock);
-    mock.poolWriters[pool] = commands;
+    mock.queryWriters[{pool, query}] = commands;
 }
 
 VKAPI_ATTR void VKAPI_CALL mockCmdEndQuery(VkCommandBuffer, VkQueryPool, std::uint32_t) {}
 
-VKAPI_ATTR void VKAPI_CALL mockCmdResetQueryPool(VkCommandBuffer, VkQueryPool pool, std::uint32_t, std::uint32_t) {
+VKAPI_ATTR void VKAPI_CALL mockCmdResetQueryPool(VkCommandBuffer, VkQueryPool pool, std::uint32_t first, std::uint32_t count) {
     std::lock_guard lock(mockLock);
-    if (WriterUnhandled(pool)) ++mock.poolsFreedEarly;
+    if (WriterUnhandled(pool, first, count)) ++mock.poolsFreedEarly;
 }
 
-VKAPI_ATTR void VKAPI_CALL mockCmdWriteTimestamp(VkCommandBuffer commands, VkPipelineStageFlagBits, VkQueryPool pool, std::uint32_t) {
+VKAPI_ATTR void VKAPI_CALL mockCmdWriteTimestamp(VkCommandBuffer commands, VkPipelineStageFlagBits, VkQueryPool pool, std::uint32_t query) {
     std::lock_guard lock(mockLock);
-    mock.poolWriters[pool] = commands;
+    mock.queryWriters[{pool, query}] = commands;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL mockCreateQueryPool(VkDevice, const VkQueryPoolCreateInfo* info, const VkAllocationCallbacks*, VkQueryPool* pool) {

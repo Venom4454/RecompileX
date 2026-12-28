@@ -90,6 +90,7 @@ struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
     std::uint32_t outputPrimitiveSize = 3;
     std::uint32_t verticesPerPrimitive = 0;
     bool capturedInput = false;
+    std::uint32_t recordWords = 0;
 
     [[nodiscard]] std::uint32_t InputPrimitiveSize() const {
         return inputPrimitive == 1u ? 1u : inputPrimitive == 2u ? 2u : 3u;

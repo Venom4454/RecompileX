@@ -58,6 +58,16 @@ std::uint64_t Driver::DispatchCacheBytes() {
     return bytes;
 }
 
+bool Driver::admitDispatchKey(std::uint64_t key) {
+    static const bool always = std::getenv("APS5_DISPATCH_CACHE_ADMIT_ALL") != nullptr;
+    std::lock_guard lock(dispatchCacheMutex);
+    if (!dispatchKeySightings) dispatchKeySightings.emplace(DispatchKeySightingKeys);
+    const bool seen = dispatchKeySightings->SeenBefore(key);
+    if (always || seen || dispatchCache.contains(key) || dispatchCacheVariantBytes < DispatchCacheBytes() / 2u) return true;
+    ++entryCounters.firstSightings;
+    return false;
+}
+
 EntryCounters Driver::DispatchCacheCounters() {
     std::lock_guard lock(dispatchCacheMutex);
     return entryCounters;

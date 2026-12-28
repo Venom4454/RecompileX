@@ -14947,6 +14947,10 @@ void meshIndexBufferTests() {
     const AgcDriver::Pm4::DrawParameters indexed{0x123456789a00ull, 5, 2, 1, 0, true};
     const auto words = AgcDriver::Graphics::MeshIndexBufferDescriptor(indexed);
     Require(words[0] == 0x56789a00u && words[1] == 0x1234u && words[2] == 12u && words[3] == 0x31016facu, "an indexed mesh draw's index buffer V# changed");
+    const AgcDriver::Pm4::DrawParameters between{0x123456789a02ull, 5, 2, 1, 0, true};
+    const auto lowered = AgcDriver::Graphics::MeshIndexBufferDescriptor(between);
+    Require(lowered[0] == 0x56789a00u && lowered[1] == 0x1234u && lowered[2] == 12u && lowered[3] == 0x31016facu, "the index buffer V# of a mesh draw whose indices start between dwords does not start at the dword below");
+    Require(AgcDriver::Graphics::MeshIndexBias(between) == 1 && AgcDriver::Graphics::MeshIndexBias(indexed) == 0 && AgcDriver::Graphics::MeshIndexBias(automatic) == 0, "a mesh draw does not skip the index below an index buffer that starts between dwords");
     expectFailure([] { static_cast<void>(AgcDriver::Graphics::MeshIndexBufferDescriptor(AgcDriver::Pm4::DrawParameters{0, 3, 2, 1, 0, true})); }, "invalid mesh index buffer range");
 }
 

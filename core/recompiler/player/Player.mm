@@ -1376,9 +1376,13 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (void)limitShaderMemory {
-    setenv("APS5_RESOURCE_PLAN_MB", "96", 0);
-    setenv("APS5_RESULT_MEMO_MB", "64", 0);
+    setenv("APS5_RESOURCE_PLAN_MB", "192", 0);
+    setenv("APS5_RESULT_MEMO_MB", "96", 0);
     setenv("APS5_NO_RESULT_MEMO_GROWTH", "1", 0);
+}
+
+- (void)forwardIndirectRecordWords {
+    setenv("APS5_DRAW_CACHE_PUSH_WORD", "1", 0);
 }
 
 - (void)skipReplacedCopies {
@@ -1411,6 +1415,7 @@ BOOL AttachWindow(UIWindow* window) {
     [self keepShaderCache];
     [self limitShaderMemory];
     [self skipReplacedCopies];
+    [self forwardIndirectRecordWords];
     [self importOnlyUsedMemory];
     [self keepGameMemoryInFile];
     [RxDrawThreads apply];

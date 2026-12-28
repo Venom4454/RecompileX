@@ -281,7 +281,15 @@ void emitEntryPrologue(IrProgram& program, IrBlock& entryBlock, const TranslateO
 
     for (std::uint32_t index = 0; index < options.userDataCount; index++) {
         const auto reg = static_cast<ScalarReg>(options.userDataBaseRegister + index);
-        IrValue& value = entryIr.GetUserData(reg);
+        IrValue* recorded = nullptr;
+        if (options.stage == ShaderStageKind::Mesh) {
+            const auto recordWords = options.inputInfo.vertex->mesh.recordWords;
+            for (std::uint32_t word = 0; word < static_cast<std::uint32_t>(MeshRecordWord::Count); word++) {
+                if (MeshRecordUserWord(recordWords, static_cast<MeshRecordWord>(word)) != index) continue;
+                recorded = &entryIr.Emit(IrOpcode::MeshArgument, IrOpcodeType(IrOpcode::MeshArgument), {&entryIr.Constant(MeshArgumentRecordDword + word)});
+            }
+        }
+        IrValue& value = recorded != nullptr ? *recorded : entryIr.GetUserData(reg);
         entryIr.SetScalarReg(reg, value);
         entryIr.SetScalarMaskTag(reg, entryIr.ConstantBool(false));
     }

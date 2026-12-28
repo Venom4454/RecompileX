@@ -4,8 +4,9 @@
 layout(local_size_x = 1) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint words[]; };
 layout(push_constant) uniform Parameters {
-    Words record;
+    Words records;
     Words arguments;
+    Words countWord;
     uint indexCount;
     uint inputSize;
     uint step;
@@ -16,12 +17,31 @@ layout(push_constant) uniform Parameters {
     uint firstIgnored;
     uint maxLayers;
     uint layerStride;
+    uint recordStride;
+    uint argumentStride;
+    uint recordWords;
+    uint countIndirect;
+    uint indexBias;
+    uint reserved;
 } parameters;
 
 void main() {
-    uint count = parameters.record.words[0];
-    uint instances = parameters.record.words[1];
-    uint first = parameters.firstIgnored != 0u ? 0u : parameters.record.words[2];
+    uint draw = gl_WorkGroupID.x;
+    uint target = draw * parameters.argumentStride;
+    uint count = 0u;
+    uint instances = 0u;
+    uint start = 0u;
+    uint vertexOffset = 0u;
+    uint firstInstance = 0u;
+    if (parameters.countIndirect == 0u || draw < parameters.countWord.words[0]) {
+        uint record = draw * parameters.recordStride;
+        count = parameters.records.words[record];
+        instances = parameters.records.words[record + 1u];
+        start = parameters.records.words[record + 2u];
+        vertexOffset = parameters.firstIgnored != 0u ? start : parameters.records.words[record + 3u];
+        firstInstance = parameters.records.words[record + parameters.recordWords - 1u];
+    }
+    uint first = parameters.firstIgnored != 0u ? 0u : start;
     uint effective = first < parameters.indexCount ? min(count, parameters.indexCount - first) : 0u;
     uint groups = 0u;
     uint layers = 0u;
@@ -40,9 +60,12 @@ void main() {
             }
         }
     }
-    parameters.arguments.words[0] = groups;
-    parameters.arguments.words[1] = groups != 0u ? instances : 0u;
-    parameters.arguments.words[2] = layers;
-    parameters.arguments.words[3] = effective;
-    parameters.arguments.words[4] = first;
+    parameters.arguments.words[target] = groups;
+    parameters.arguments.words[target + 1u] = groups != 0u ? instances : 0u;
+    parameters.arguments.words[target + 2u] = layers;
+    parameters.arguments.words[target + 3u] = effective;
+    parameters.arguments.words[target + 4u] = first + parameters.indexBias;
+    parameters.arguments.words[target + 5u] = vertexOffset;
+    parameters.arguments.words[target + 6u] = firstInstance;
+    parameters.arguments.words[target + 7u] = draw;
 }

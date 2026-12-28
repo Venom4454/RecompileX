@@ -7,6 +7,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/WorkingSetRoom.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GpuTimestampRetry.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/TimestampSlots.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DescriptorBindingMemo.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
@@ -472,7 +473,19 @@ public:
     void CountSamples();
     bool CountingSamples() const { return countingSamples; }
     bool CountsSamplesInSegments() const { return segmentMode(); }
-    bool RecordMeshArguments(VkCommandBuffer commands, VkDeviceAddress record, VkDeviceAddress arguments, std::span<const std::uint32_t, 10> rules);
+    struct MeshArgumentWork {
+        VkDeviceAddress records = 0;
+        VkDeviceAddress arguments = 0;
+        VkDeviceAddress count = 0;
+        std::array<std::uint32_t, 10> rules{};
+        std::uint32_t recordStride = 0;
+        std::uint32_t argumentStride = 0;
+        std::uint32_t recordWords = 0;
+        std::uint32_t countIndirect = 0;
+        std::uint32_t indexBias = 0;
+        std::uint32_t reserved = 0;
+    };
+    bool RecordMeshArguments(VkCommandBuffer commands, const MeshArgumentWork& work, std::uint32_t recordCount);
     bool RecordChangedCopy(VkCommandBuffer commands, VkDeviceAddress result, VkDeviceAddress snapshot, VkDeviceAddress target, std::uint32_t dwords, VkDeviceAddress counter = 0);
     struct BoundWords {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -930,8 +943,7 @@ private:
         // (the [syncwait] line reports what a wait's target and the batches ahead of it were).
         std::uint32_t queue = 0xffffffffu;
         std::chrono::steady_clock::time_point submittedAt{};
-        VkQueryPool queries = VK_NULL_HANDLE;
-        std::vector<VkQueryPool> morePools;
+        std::vector<TimestampSlot> timingSlots;
         bool timingPoolUnavailable = false;
         VkQueryPool samples = VK_NULL_HANDLE;
         std::shared_ptr<void> samplePool;
@@ -1058,8 +1070,12 @@ private:
         bool overPending = false;
     };
     void readGpuTiming(Batch& batch);
-    VkQueryPool timingPool();
-    static VkQueryPool timingQueries(const Batch& batch, std::size_t index);
+    struct TimingPools {
+        TimestampSlots slots;
+        std::vector<VkQueryPool> pools;
+    };
+    bool takeTimingSlot(TimingPools& timing);
+    TimingPools& timingPoolsOf(const Batch& batch) { return batch.classTimed ? classTimingPools : batchTimingPools; }
     void beginSamples(Batch& batch);
     void readSamples(Batch& batch);
     bool gpuSampleCounter();
@@ -1265,7 +1281,13 @@ private:
     std::shared_ptr<Buffer> drawUpload;
     VkDeviceSize drawUploadUsed = 0;
     std::vector<VkFence> spare;
-    std::vector<VkQueryPool> sparePools;
+    static constexpr std::uint32_t TimedRangesPerSlot = 128;
+    static constexpr std::uint32_t TimingSlotsPerPool = 4;
+    static constexpr std::uint32_t MaxClassTimingPools = 8;
+    static constexpr std::uint32_t BatchStampsPerPool = 256;
+    static constexpr std::uint32_t MaxBatchTimingPools = 2;
+    TimingPools classTimingPools{TimestampSlots(TimedRangesPerSlot, TimingSlotsPerPool, MaxClassTimingPools), {}};
+    TimingPools batchTimingPools{TimestampSlots(1u, BatchStampsPerPool, MaxBatchTimingPools), {}};
     std::uint64_t timingPoolsCreated = 0;
     GpuTimestampRetry timingPoolRetry;
     mutable AgcDriver::Mutex completedMutex;

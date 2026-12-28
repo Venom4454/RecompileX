@@ -56,6 +56,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <new>
 #include <set>
 #include <span>
@@ -1175,6 +1176,7 @@ void reportDraw(const std::array<double, PhaseCount>& us, const ShaderResources:
     }
     AgcDriver::ProfilePrint_nid_no_patch("%s\n", line);
     AgcDriver::ProfilePrint_nid_no_patch("[rescache] draws: %llu hits, %llu misses, %llu invalidated, %llu uncacheable; validation memo %llu hits / %llu misses (which key words the misses differ in: the miss churn line)\n", static_cast<unsigned long long>(profile.cacheHits), static_cast<unsigned long long>(profile.cacheMisses), static_cast<unsigned long long>(profile.cacheInvalidated), static_cast<unsigned long long>(profile.uncacheable), static_cast<unsigned long long>(profile.validateHits), static_cast<unsigned long long>(profile.validateMisses));
+    if (const auto refusals = ShaderResources::TakeSpaceRefusals(); !refusals.empty()) AgcDriver::ProfilePrint_nid_no_patch("[rescache] address-based draws not kept for reuse (10 s), because of: %s\n", refusals.c_str());
     const auto address = AddressDrawReuseCounters();
     if (address != profile.addressSeen) {
         char reuse[512];
@@ -1510,10 +1512,15 @@ void CheckBufferAliases(std::span<const CompiledShader> shaders, const ColorTarg
 std::array<std::uint32_t, 4> MeshIndexBufferDescriptor(const Pm4::DrawParameters& draw) {
     constexpr std::uint32_t RawWord3 = 0x31016facu;
     if (!draw.indexed) return {0u, 0u, 0u, RawWord3};
-    const auto address = draw.indexAddress;
-    const auto bytes = (static_cast<std::uint64_t>(draw.indexCount) * draw.indexSize + 3u) & ~std::uint64_t{3};
+    const auto address = draw.indexAddress & ~std::uint64_t{3};
+    const auto count = static_cast<std::uint64_t>(draw.indexCount) * draw.indexSize;
+    const auto bytes = count == 0 ? 0 : (draw.indexAddress - address + count + 3u) & ~std::uint64_t{3};
     Require(address != 0 && bytes != 0 && bytes <= 0xffffffffu && (address >> 48u) == 0, "invalid mesh index buffer range");
     return {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>(address >> 32u) & 0xffffu, static_cast<std::uint32_t>(bytes), RawWord3};
+}
+
+std::uint32_t MeshIndexBias(const Pm4::DrawParameters& draw) {
+    return draw.indexed && draw.indexSize != 0 ? static_cast<std::uint32_t>(draw.indexAddress & 3u) / draw.indexSize : 0u;
 }
 
 MeshArgumentRules MeshArgumentRulesFor(const Context& context, const ShaderRecompiler::MeshConfiguration& mesh, std::uint32_t indexCount) {
@@ -1542,7 +1549,7 @@ std::optional<MeshGrid> MeshGridFor(const Context& context, std::uint32_t groups
     return MeshGrid{columns, instances, layers, layers > 1u ? columns : 0u};
 }
 
-MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshArgumentRules& rules) {
+MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshArgumentRules& rules, std::uint32_t drawIndex) {
     const auto first = rules.firstIgnored != 0u ? 0u : record.firstVertexOrIndex;
     const auto effective = first < rules.indexCount ? std::min(record.count, rules.indexCount - first) : 0u;
     std::uint32_t groups = 0;
@@ -1562,7 +1569,7 @@ MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshA
             }
         }
     }
-    return {groups, groups != 0 ? record.instances : 0u, layers, effective, first};
+    return {groups, groups != 0 ? record.instances : 0u, layers, effective, first, rules.firstIgnored != 0u ? record.firstVertexOrIndex : record.vertexOffset, record.firstInstance, drawIndex};
 }
 
 std::shared_ptr<CopiedWriters> DrawCopiedWriters() {
@@ -2954,6 +2961,7 @@ bool snapshotsInTable(std::span<const std::byte> table, std::span<const GuestMem
     std::vector<ShaderRecompiler::BdaAbi::Range> ranges(header.count);
     if (!ranges.empty()) std::memcpy(ranges.data(), table.data() + sizeof(header), ranges.size() * sizeof(ranges.front()));
     return std::ranges::all_of(snapshots, [&](const GuestMemorySnapshot& snapshot) {
+        if (snapshot.programHeader) return true;
         auto at = snapshot.address;
         const auto end = snapshot.address + snapshot.bytes.size();
         for (const auto& range : ranges) {
@@ -2965,7 +2973,7 @@ bool snapshotsInTable(std::span<const std::byte> table, std::span<const GuestMem
 }
 
 bool snapshotsEqualMemory(std::span<const GuestMemorySnapshot> snapshots) {
-    return std::ranges::all_of(snapshots, [](const GuestMemorySnapshot& snapshot) { return snapshot.bytes.empty() || std::memcmp(reinterpret_cast<const void*>(snapshot.address), snapshot.bytes.data(), snapshot.bytes.size()) == 0; });
+    return std::ranges::all_of(snapshots, [](const GuestMemorySnapshot& snapshot) { return snapshot.programHeader || snapshot.bytes.empty() || std::memcmp(reinterpret_cast<const void*>(snapshot.address), snapshot.bytes.data(), snapshot.bytes.size()) == 0; });
 }
 
 void verifyServedSpace(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, std::span<const GuestMemorySnapshot> snapshots, std::uint64_t indexBytes, const ShaderResources& served) {
@@ -3099,6 +3107,18 @@ struct IndirectRecord {
     double readMs = 0;
 };
 
+struct MeshRecordDraws {
+    std::shared_ptr<Buffer> buffer;
+    VkDeviceSize offset = 0;
+    std::uint32_t stride = 0;
+    std::vector<std::uint32_t> records;
+    const Pipeline* pipeline = nullptr;
+    VkShaderStageFlags stages = 0;
+
+    VkDeviceSize Offset(std::uint32_t record) const { return offset + static_cast<VkDeviceSize>(record) * stride; }
+    VkDeviceAddress Address(std::uint32_t record) const { return buffer->DeviceAddress() + Offset(record); }
+};
+
 struct ResolvedIndirectRecord {
     std::uint32_t count = 0;
     std::uint32_t instances = 0;
@@ -3148,7 +3168,7 @@ void CompactIndirectListRestart(const Context& context, const Pm4::DrawParameter
 
 // The draw commands of one draw: the vertex and index buffer binds, then the direct draw, the
 // GPU-side indirect draw from `argumentBuffer` or the CPU-read records with the driver's rules.
-bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
+bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt, const MeshRecordDraws* meshRecords = nullptr) {
     bool emitted = false;
     if (context.recorder != nullptr) context.recorder->NoteSampledDraw(commands);
     const auto recorded = [&](std::uint32_t index) {
@@ -3158,6 +3178,16 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
         }
     };
     const auto* args = indirect != nullptr ? indirect->args : nullptr;
+    if (state.stages.mesh && meshRecords != nullptr) {
+        for (const auto record : meshRecords->records) {
+            if (meshRecords->records.size() > 1) meshRecords->pipeline->PushMeshArguments(commands, meshRecords->stages, meshRecords->Address(record));
+            CountVkDraw(VkDrawKind::Mesh);
+            context.Function<PFN_vkCmdDrawMeshTasksIndirectEXT>("vkCmdDrawMeshTasksIndirectEXT")(commands, meshRecords->buffer->Handle(), meshRecords->Offset(record), 1, sizeof(VkDrawMeshTasksIndirectCommandEXT));
+            recorded(subdraw++);
+            emitted = true;
+        }
+        return emitted;
+    }
     if (state.stages.mesh && (args != nullptr || state.tessellationCapture != nullptr)) {
         CountVkDraw(VkDrawKind::Mesh);
         context.Function<PFN_vkCmdDrawMeshTasksIndirectEXT>("vkCmdDrawMeshTasksIndirectEXT")(commands, argumentBuffer, argumentOffset, 1, sizeof(VkDrawMeshTasksIndirectCommandEXT));
@@ -3239,8 +3269,8 @@ void NoteGuestWorkIn(const Context& context, VkCommandBuffer commands) {
     NoteGuestWorkOnCommandBuffer(commands);
 }
 
-void recordDrawCommands(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
-    if (recordDrawCommandsImpl(context, commands, state, draw, inputs, indirect, argumentBuffer, argumentOffset, trace, subdraw, pieceFirstIndex)) NoteGuestWorkIn(context, commands);
+void recordDrawCommands(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt, const MeshRecordDraws* meshRecords = nullptr) {
+    if (recordDrawCommandsImpl(context, commands, state, draw, inputs, indirect, argumentBuffer, argumentOffset, trace, subdraw, pieceFirstIndex, meshRecords)) NoteGuestWorkIn(context, commands);
 }
 
 // The GPU-side records of an indirect draw, recorded outside the render pass: the stores that
@@ -3299,46 +3329,127 @@ void recordCaptureBarrier(const Context& context, VkCommandBuffer commands) {
     RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
 }
 
-std::shared_ptr<Buffer> meshArgumentBuffer(const Context& context, std::span<const std::uint32_t> restartTable) {
-    const auto tableBytes = restartTable.empty() ? 0u : sizeof(std::uint32_t) * (restartTable.size() + 1u);
-    auto arguments = std::make_shared<Buffer>(context, ShaderRecompiler::MeshArgumentBytes + tableBytes, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
-    if (!restartTable.empty()) {
-        Require(restartTable.size() <= std::numeric_limits<std::uint32_t>::max(), "mesh restart table is too large");
-        const auto length = static_cast<std::uint32_t>(restartTable.size());
-        auto* bytes = arguments->Bytes().data() + ShaderRecompiler::MeshArgumentBytes;
-        std::memcpy(bytes, &length, sizeof(length));
-        std::memcpy(bytes + sizeof(length), restartTable.data(), restartTable.size_bytes());
+std::size_t meshArgumentStride(std::span<const std::uint32_t> restartTable, std::uint32_t bias) {
+    const auto tableBytes = restartTable.empty() ? std::size_t{0} : sizeof(std::uint32_t) * (restartTable.size() + bias + 1u);
+    return ShaderRecompiler::MeshArgumentBytes + tableBytes;
+}
+
+void writeMeshRestartTable(std::byte* arguments, std::span<const std::uint32_t> restartTable, std::uint32_t bias) {
+    if (restartTable.empty()) return;
+    Require(restartTable.size() <= std::numeric_limits<std::uint32_t>::max() - bias, "mesh restart table is too large");
+    const auto length = static_cast<std::uint32_t>(restartTable.size()) + bias;
+    auto* bytes = arguments + ShaderRecompiler::MeshArgumentBytes;
+    std::memcpy(bytes, &length, sizeof(length));
+    bytes += sizeof(length);
+    if (bias == 0) {
+        std::memcpy(bytes, restartTable.data(), restartTable.size_bytes());
+        return;
     }
+    std::memset(bytes, 0, bias * sizeof(std::uint32_t));
+    bytes += bias * sizeof(std::uint32_t);
+    for (const auto start : restartTable) {
+        const auto moved = start + bias;
+        std::memcpy(bytes, &moved, sizeof(moved));
+        bytes += sizeof(moved);
+    }
+}
+
+std::shared_ptr<Buffer> meshArgumentBuffer(const Context& context, std::span<const std::uint32_t> restartTable, std::uint32_t bias, std::uint32_t records = 1) {
+    const auto stride = meshArgumentStride(restartTable, bias);
+    Require(records != 0 && stride <= std::numeric_limits<std::uint32_t>::max() / records, "mesh indirect draw arguments are too large");
+    auto arguments = std::make_shared<Buffer>(context, stride * records, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+    for (std::uint32_t record = 0; record < records; ++record) writeMeshRestartTable(arguments->Bytes().data() + record * stride, restartTable, bias);
     return arguments;
 }
 
 std::shared_ptr<Buffer> directMeshArguments(const Context& context, const Pm4::DrawParameters& draw, std::span<const std::uint32_t> restartTable) {
-    auto arguments = meshArgumentBuffer(context, restartTable);
-    const MeshArguments resolved{0u, 0u, 0u, draw.indexCount, 0u};
+    const auto bias = MeshIndexBias(draw);
+    auto arguments = meshArgumentBuffer(context, restartTable, bias);
+    const MeshArguments resolved{0u, 0u, 0u, draw.indexCount, bias, 0u, 0u, 0u};
     std::memcpy(arguments->Bytes().data(), &resolved, sizeof(resolved));
     return arguments;
 }
 
-std::shared_ptr<Buffer> recordMeshArguments(const Context& context, VkCommandBuffer commands, Recorder* recorder, bool recorded, const State& state, const Pm4::DrawParameters& draw, const IndirectRecord& indirect, const std::function<void(std::uint32_t)>& countBarrier, std::span<const std::uint32_t> restartTable) {
-    const auto* args = indirect.args;
+MeshArgumentRules indirectMeshRules(const Context& context, const State& state, const Pm4::DrawParameters& draw) {
     auto rules = MeshArgumentRulesFor(context, *state.stages.mesh, draw);
     if (state.tessellationCapture != nullptr) {
         rules.maxLayers = 1u;
         rules.layerStride = 0u;
     }
-    auto arguments = meshArgumentBuffer(context, restartTable);
-    if (indirect.path == IndirectDrawPath::Gpu && recorder != nullptr && indirect.argumentImport->address != 0) {
-        const std::array<std::uint32_t, 10> words{rules.indexCount, rules.inputSize, rules.step, rules.primitivesPerGroup, rules.maxGroups, rules.maxInstances, rules.maxTotal, rules.firstIgnored, rules.maxLayers, rules.layerStride};
-        if (recorder->RecordMeshArguments(commands, indirect.argumentImport->address + (args->arguments - indirect.argumentImport->base), arguments->DeviceAddress(), words)) {
-            countBarrier(2);
-            if (recorded) recorder->NotePendingRead(args->arguments, static_cast<std::size_t>(args->RangeBytes()), Recorder::ReadKind::Indirect);
-            return arguments;
-        }
+    return rules;
+}
+
+std::optional<MeshRecordDraws> recordMeshArguments(const Context& context, VkCommandBuffer commands, Recorder* recorder, bool recorded, const State& state, const Pm4::DrawParameters& draw, const IndirectRecord& indirect, const std::function<void(std::uint32_t)>& countBarrier, std::span<const std::uint32_t> restartTable) {
+    const auto& args = *indirect.args;
+    if (indirect.path != IndirectDrawPath::Gpu || recorder == nullptr || indirect.argumentImport->address == 0 || (args.countIndirect && (indirect.countImport == nullptr || indirect.countImport->address == 0))) return std::nullopt;
+    const auto rules = indirectMeshRules(context, state, draw);
+    MeshRecordDraws draws;
+    const auto bias = MeshIndexBias(draw);
+    draws.stride = static_cast<std::uint32_t>(meshArgumentStride(restartTable, bias));
+    draws.buffer = meshArgumentBuffer(context, restartTable, bias, args.count);
+    const auto addressOf = [](const HostImport& import, std::uint64_t address) { return import.address + (address - import.base); };
+    Recorder::MeshArgumentWork work;
+    work.records = addressOf(*indirect.argumentImport, args.arguments);
+    work.arguments = draws.buffer->DeviceAddress();
+    work.count = work.records;
+    work.rules = {rules.indexCount, rules.inputSize, rules.step, rules.primitivesPerGroup, rules.maxGroups, rules.maxInstances, rules.maxTotal, rules.firstIgnored, rules.maxLayers, rules.layerStride};
+    work.recordStride = args.stride / 4u;
+    work.argumentStride = draws.stride / 4u;
+    work.recordWords = args.recordBytes / 4u;
+    work.indexBias = bias;
+    if (args.countIndirect) {
+        work.count = addressOf(*indirect.countImport, args.countAddress);
+        work.countIndirect = 1u;
     }
-    const auto record = !indirect.records.empty() ? indirect.records.front() : Pm4::ReadDrawArguments(*args, 0);
-    const auto resolved = ResolveMeshArguments(record, rules);
-    std::memcpy(arguments->Bytes().data(), &resolved, sizeof(resolved));
-    return arguments;
+    if (!recorder->RecordMeshArguments(commands, work, args.count)) return std::nullopt;
+    countBarrier(2);
+    if (recorded) {
+        recorder->NotePendingRead(args.arguments, static_cast<std::size_t>(args.RangeBytes()), Recorder::ReadKind::Indirect);
+        if (args.countIndirect) recorder->NotePendingRead(args.countAddress, 4, Recorder::ReadKind::Indirect);
+    }
+    draws.records.resize(args.count);
+    std::iota(draws.records.begin(), draws.records.end(), 0u);
+    return draws;
+}
+
+MeshRecordDraws resolvedMeshArguments(const Context& context, Recorder* recorder, bool recorded, const State& state, const Pm4::DrawParameters& draw, const IndirectRecord& indirect, std::span<const std::uint32_t> restartTable) {
+    const auto& args = *indirect.args;
+    const auto rules = indirectMeshRules(context, state, draw);
+    std::vector<Pm4::DrawArguments> read;
+    auto records = indirect.records;
+    if (indirect.path == IndirectDrawPath::Gpu) {
+        const auto count = std::min(args.countIndirect ? Pm4::ReadDrawCount(args) : args.count, args.count);
+        read.reserve(count);
+        for (std::uint32_t record = 0; record < count; ++record) read.push_back(Pm4::ReadDrawArguments(args, record));
+        records = read;
+    }
+    const auto bias = MeshIndexBias(draw);
+    std::vector<MeshArguments> live;
+    for (std::uint32_t record = 0; record < records.size(); ++record) {
+        auto resolved = ResolveMeshArguments(records[record], rules, record);
+        resolved.firstIndex += bias;
+        if (resolved.groups != 0) live.push_back(resolved);
+    }
+    MeshRecordDraws draws;
+    const auto stride = meshArgumentStride(restartTable, bias);
+    const auto slots = std::max<std::size_t>(live.size(), 1u);
+    Require(stride <= std::numeric_limits<std::uint32_t>::max() / slots, "mesh indirect draw arguments are too large");
+    draws.stride = static_cast<std::uint32_t>(stride);
+    std::byte* bytes = nullptr;
+    if (recorder != nullptr && recorded) {
+        auto slice = recorder->DrawUpload(stride * slots);
+        draws.buffer = std::move(slice.buffer);
+        draws.offset = slice.offset;
+        bytes = slice.bytes;
+        for (std::size_t slot = 0; slot < slots; ++slot) writeMeshRestartTable(bytes + slot * stride, restartTable, bias);
+    } else {
+        draws.buffer = meshArgumentBuffer(context, restartTable, bias, static_cast<std::uint32_t>(slots));
+        bytes = draws.buffer->Bytes().data();
+    }
+    for (std::size_t slot = 0; slot < live.size(); ++slot) std::memcpy(bytes + slot * stride, &live[slot], sizeof(live[slot]));
+    draws.records.resize(live.size());
+    std::iota(draws.records.begin(), draws.records.end(), 0u);
+    return draws;
 }
 
 // Debug aid: APS5_CHECK_INDIRECT_ARGS=1 reads the records of a GPU-side draw back on the CPU once
@@ -3865,8 +3976,8 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const bool fenced = state.depth.has_value() || !record.proxies.empty();
     resources.RequireGuestBuffers();
     if (UsesMeshWindow(shaders)) PrepareMeshWindow(context);
-    const bool parallelThis = ParallelAtlasEnabled() && !DrawFaultTokens() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && record.pipeline->DynamicRendering() && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured;
-    const auto start = recorder->StartDrawPass(passKey, inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || heap || !record.staged.empty() || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
+    const bool parallelThis = ParallelAtlasEnabled() && !DrawFaultTokens() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && record.pipeline->DynamicRendering() && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !meshIndirect && !gpuIndirect && !captured;
+    const auto start = recorder->StartDrawPass(passKey, inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || captured || heap || !record.staged.empty() || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
     if (record.spaceKeep != nullptr) *record.spaceKeep = reserveSpaceKeep(*recorder, resources);
     for (const auto& target : record.multisampleTargets) KeepMultisampleTarget_nid_no_patch(target);
     const bool continued = start.continued;
@@ -3903,7 +4014,9 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     VkBuffer argumentBuffer = VK_NULL_HANDLE;
     VkDeviceSize argumentOffset = 0;
     bool rewritten = false;
-    if (!meshIndirect && !inputs.restartTable.empty()) meshArguments = directMeshArguments(context, draw, inputs.restartTable);
+    std::optional<MeshRecordDraws> meshRecords;
+    if (!meshIndirect && !captured && (!inputs.restartTable.empty() || (state.stages.mesh && (context.meshDrawsNeedArguments || MeshIndexBias(draw) != 0u)))) meshArguments = directMeshArguments(context, draw, inputs.restartTable);
+    if (meshIndirect && !captured && !gpuIndirect) meshRecords = resolvedMeshArguments(context, recorder, true, state, draw, *record.indirect, inputs.restartTable);
     std::shared_ptr<void> savedDepth;
     static const bool timeEachDraw = std::getenv("APS5_PROFILE_GPU_DRAWS") != nullptr;
     auto eachDrawTiming = Recorder::NoTiming;
@@ -3945,8 +4058,8 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
             meshArguments = state.tessellationCapture->header;
             argumentBuffer = meshArguments->Handle();
         } else if (meshIndirect) {
-            meshArguments = recordMeshArguments(context, cb, recorder, true, state, draw, *record.indirect, countBarrier, inputs.restartTable);
-            argumentBuffer = meshArguments->Handle();
+            if (!meshRecords) meshRecords = recordMeshArguments(context, cb, recorder, true, state, draw, *record.indirect, countBarrier, inputs.restartTable);
+            if (!meshRecords) meshRecords = resolvedMeshArguments(context, recorder, true, state, draw, *record.indirect, inputs.restartTable);
         } else if (gpuIndirect) {
             rewritten = recordIndirectArguments(context, cb, recorder, true, *record.indirect, scratch, argumentSnapshot, argumentBuffer, argumentOffset, countBarrier);
         }
@@ -3981,8 +4094,13 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     if (std::ranges::any_of(shaders, [](const CompiledShader& shader) { return shader.program != nullptr && shader.program->functionLdsBuffer; })) BindPixelFunctionLds(context, cb, record.pipeline->Layout(), &rec);
     if (UsesMeshWindow(shaders)) BindMeshWindow(context, cb, record.pipeline->Layout(), &rec);
     APS5_LOG_CHARS_OUT_DEBUG("Resources bound");
-    pushDrawConstants(*record.pipeline, cb, state, draw, shaders, resources, pushBytes, pushStages, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
+    pushDrawConstants(*record.pipeline, cb, state, draw, shaders, resources, pushBytes, pushStages, meshRecords ? meshRecords->Address(0) : meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
     APS5_LOG_CHARS_OUT_DEBUG("Push constants recorded");
+    if (meshRecords) {
+        meshRecords->pipeline = record.pipeline.get();
+        meshRecords->stages = (pushBytes != nullptr ? pushStages : PushConstantStages(shaders)) | VK_SHADER_STAGE_MESH_BIT_EXT;
+    }
+    const auto* meshDraws = meshRecords ? &*meshRecords : nullptr;
     if (timeEachDraw && Recorder::GpuTimingEnabled()) {
         if (Recorder::DrawStageTimingEnabled()) {
             std::vector<std::pair<std::uint32_t, std::uint64_t>> stages;
@@ -3999,18 +4117,18 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         }
     }
     noteDrawFaultToken(context, *recorder, cb, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), record.indirect != nullptr ? record.indirect->args : nullptr);
-    if (record.stencilReplay.empty()) recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
+    if (record.stencilReplay.empty()) recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw, std::nullopt, meshDraws);
     else {
         recordStencilReplay(context, rec, state, record.masked, draw, inputs, record.indirect, record.stencilReplay, shaders, resources, pushBytes, pushStages);
         for (const auto& [reference, pipeline] : record.stencilReplay) recorder->Keep(pipeline);
     }
     if (record.pipeline->SplitsFaces()) {
         record.pipeline->ContinueBackFaces(rec, state, record.masked);
-        recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
+        recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw, std::nullopt, meshDraws);
     }
     if (record.pipeline->SplitsSecondChannel()) {
         record.pipeline->ContinueSecondChannel(rec, state, record.masked);
-        recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
+        recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw, std::nullopt, meshDraws);
     }
     };
     if (parallelThis) {
@@ -4037,6 +4155,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
 
     recorder->EndGpuTiming(eachDrawTiming);
     if (meshArguments != nullptr) recorder->Keep(meshArguments);
+    if (meshRecords) recorder->Keep(meshRecords->buffer);
     if (argumentSnapshot != nullptr) recorder->Keep(argumentSnapshot);
     if (state.tessellationCapture != nullptr) {
         recorder->Keep(state.tessellationCapture->header);
@@ -5209,7 +5328,7 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
             if (std::any_of(DrawCopiedWriters()->begin(), DrawCopiedWriters()->end(), overlaps)) return IndirectDrawPath::PendingLabelOrCopy;
             if ((import = HostImportFor(context, address, bytes)) == nullptr) return IndirectDrawPath::NotImported;
             static const bool settledReads = std::getenv("APS5_NO_SETTLED_INDIRECT_READ") == nullptr;
-            if (settledReads && recorder != nullptr && recorder->PendingWriteSettled(address, bytes)) return IndirectDrawPath::Settled;
+            if (settledReads && recorder != nullptr && recorder->PendingWriteSettled(address, bytes) && !LeaseWritesPending()) return IndirectDrawPath::Settled;
             return IndirectDrawPath::Gpu;
         };
         const auto rangeBytes = args->RangeBytes();
@@ -5224,10 +5343,11 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
         else indirect.path = decide(args->arguments, static_cast<std::size_t>(rangeBytes), indirect.argumentImport);
         bool countSettled = !args->countIndirect;
         if ((indirect.path == IndirectDrawPath::Gpu || indirect.path == IndirectDrawPath::Settled) && args->countIndirect) {
-            Require(context.drawIndirectCount, "indirect draw count without VK_KHR_draw_indirect_count must be resolved by the driver");
+            Require(context.drawIndirectCount || state.stages.mesh, "indirect draw count without VK_KHR_draw_indirect_count must be resolved by the driver");
             const auto countPath = decide(args->countAddress, 4, indirect.countImport);
             countSettled = countPath == IndirectDrawPath::Settled;
             if (indirect.path == IndirectDrawPath::Gpu && !countSettled) indirect.path = countPath;
+            else if (indirect.path == IndirectDrawPath::Settled && countPath == IndirectDrawPath::Gpu) indirect.path = countPath;
         }
         if (!shaders.empty() && shaders.front().program != nullptr) {
             const bool writerPending = indirect.path == IndirectDrawPath::PendingImage || indirect.path == IndirectDrawPath::PendingLabelOrCopy;
@@ -5618,15 +5738,16 @@ void recordDrawWork(const Context& context, const State& state, const Pm4::DrawP
     const auto pixelLdsSubgroup = PixelFunctionLdsSubgroup(shaders);
     if (pixelLdsSubgroup != 0u) PreparePixelFunctionLds(context, commands, pixelLdsSubgroup);
     std::shared_ptr<Buffer> meshArguments;
+    std::optional<MeshRecordDraws> meshRecords;
     if (state.stages.mesh && state.tessellationCapture != nullptr) {
         recordCaptureBarrier(context, commands);
         countBarrier();
         meshArguments = state.tessellationCapture->header;
         argumentBuffer = meshArguments->Handle();
     } else if (state.stages.mesh && args != nullptr) {
-        meshArguments = recordMeshArguments(context, commands, recorder, recorded, state, draw, indirect, countBarrier, inputs.restartTable);
-        argumentBuffer = meshArguments->Handle();
-    } else if (!inputs.restartTable.empty()) {
+        meshRecords = recordMeshArguments(context, commands, recorder, recorded, state, draw, indirect, countBarrier, inputs.restartTable);
+        if (!meshRecords) meshRecords = resolvedMeshArguments(context, recorder, recorded, state, draw, indirect, inputs.restartTable);
+    } else if (!inputs.restartTable.empty() || (state.stages.mesh && (context.meshDrawsNeedArguments || MeshIndexBias(draw) != 0u))) {
         meshArguments = directMeshArguments(context, draw, inputs.restartTable);
     } else if (gpuIndirect) {
         rewritten = recordIndirectArguments(context, commands, recorder, recorded, indirect, scratch, argumentSnapshot, argumentBuffer, argumentOffset, countBarrier);
@@ -5676,24 +5797,30 @@ void recordDrawWork(const Context& context, const State& state, const Pm4::DrawP
     if (pixelLdsSubgroup != 0u) BindPixelFunctionLds(context, commands, pipeline->Layout(), &recording);
     if (UsesMeshWindow(shaders)) BindMeshWindow(context, commands, pipeline->Layout(), &recording);
     APS5_LOG_CHARS_OUT_DEBUG("Resources bound");
-    pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
+    pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshRecords ? meshRecords->Address(0) : meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
     APS5_LOG_CHARS_OUT_DEBUG("Push constants recorded");
+    if (meshRecords) {
+        meshRecords->pipeline = pipeline.get();
+        meshRecords->stages = PushConstantStages(shaders) | VK_SHADER_STAGE_MESH_BIT_EXT;
+    }
+    const auto* meshDraws = meshRecords ? &*meshRecords : nullptr;
     std::uint32_t subdraw = 0;
     if (recorded) noteDrawFaultToken(context, *recorder, commands, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), args);
-    if (stencilReplay.empty()) recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
+    if (stencilReplay.empty()) recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw, std::nullopt, meshDraws);
     else {
         recordStencilReplay(context, recording, state, masked.has_value() ? &*masked : nullptr, draw, inputs, args != nullptr ? &indirect : nullptr, stencilReplay, shaders, *resources);
         if (recorded) for (const auto& [reference, selectedPipeline] : stencilReplay) recorder->Keep(selectedPipeline);
     }
     if (pipeline->SplitsFaces()) {
         pipeline->ContinueBackFaces(recording, state, masked.has_value() ? &*masked : nullptr);
-        recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
+        recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw, std::nullopt, meshDraws);
     }
     if (pipeline->SplitsSecondChannel()) {
         pipeline->ContinueSecondChannel(recording, state, masked.has_value() ? &*masked : nullptr);
-        recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
+        recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw, std::nullopt, meshDraws);
     }
     if (meshArguments != nullptr && recorded) recorder->Keep(meshArguments);
+    if (meshRecords && recorded) recorder->Keep(meshRecords->buffer);
     if (argumentSnapshot != nullptr && recorded) recorder->Keep(argumentSnapshot);
     if (state.tessellationCapture != nullptr && recorded) {
         recorder->Keep(state.tessellationCapture->header);

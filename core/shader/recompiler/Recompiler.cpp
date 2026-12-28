@@ -607,6 +607,7 @@ struct ResourcePlanState {
     std::atomic<std::uint64_t> reloads{0};
     std::atomic<std::uint64_t> clock{0};
     std::atomic<std::uint64_t> trimmedTo{0};
+    std::atomic<bool> limited{false};
     std::mutex registryMutex;
     std::vector<std::weak_ptr<SourceEntry>> sources;
     std::mutex trimMutex;
@@ -628,6 +629,11 @@ std::atomic<std::uint64_t>& resourcePlanBudgetBytes() {
         return std::uint64_t{0};
     }()};
     return budget;
+}
+
+std::uint64_t resourcePlanBudget() {
+    const auto budget = resourcePlanBudgetBytes().load(std::memory_order_relaxed);
+    return resourcePlans().limited.load(std::memory_order_relaxed) ? budget / 2u : budget;
 }
 
 std::uint64_t resourcePlanBytes(const IrResourcePlan& plan) {
@@ -726,7 +732,7 @@ void trimResourcePlans(std::uint64_t budget) {
 }
 
 void trimResourcePlansOverBudget() {
-    const auto budget = resourcePlanBudgetBytes().load(std::memory_order_relaxed);
+    const auto budget = resourcePlanBudget();
     if (resourcePlans().heldBytes.load(std::memory_order_relaxed) < resourcePlans().trimmedTo.load(std::memory_order_relaxed) + budget / 8u) return;
     trimResourcePlans(budget);
 }
@@ -995,6 +1001,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     if (!emitted.keptPastUnreachable.empty()) std::fprintf(stderr, "[spanned-wave] 0x%llx keeps spanned waves past an OpUnreachable (APS5_SPANNED_UNREACHABLE_STAYS%s); counting it as an exit would refuse: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), targetOptions.spannedUnreachableVerify ? ", verified as specialization-switch defaults" : "", emitted.keptPastUnreachable.c_str());
     result.registrationModule = registration;
     if (request.shader.stage == ShaderStage::Mesh && request.graphics) result.meshBarycentrics = request.graphics->meshBarycentrics;
+    if (request.shader.stage == ShaderStage::Mesh && request.graphics && request.graphics->mesh) result.meshRecordWords = request.graphics->mesh->recordWords;
     result.layerReplaySafe = LayerReplaySafe(program);
     result.bindlessHeap = BindlessLowering(request) && ResourceMaterializer::UsesBindlessImages(program.Info(), program.Resources().stage);
     if (result.bindlessHeap) ResourceMaterializer::RegisterBindlessInterfaces(program.Info(), program.Resources().stage);
@@ -1687,6 +1694,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         .parameterExports = artifact.parameterExports,
         .fragmentParameters = artifact.fragmentParameters,
         .barycentricEmulation = artifact.barycentricEmulation,
+        .meshRecordWords = artifact.meshRecordWords,
         .meshBarycentrics = artifact.meshBarycentrics,
         .stencilReferences = artifact.stencilReferences,
         .stencilReplaySafe = artifact.stencilReplaySafe,
@@ -2445,7 +2453,7 @@ void reportResultMemo() {
     ProfileLine("[recompile] result memo (10 s): %llu hits, %llu patched, %llu misses (%.1f%% hits, %.1f%% patched), Populate %.1f us per miss / %.1f ms in total, patch %.1f us each / %.1f ms in total, %llu evictions, %llu patch mismatches, %llu trimmed, %llu misses of trimmed results; %llu results held, %.1f MiB of a %.1f MiB budget (%llu growths)\n", static_cast<unsigned long long>(hits), static_cast<unsigned long long>(patched), static_cast<unsigned long long>(misses), total != 0.0 ? 100.0 * static_cast<double>(hits) / total : 0.0, total != 0.0 ? 100.0 * static_cast<double>(patched) / total : 0.0, misses != 0 ? static_cast<double>(populate) / 1000.0 / static_cast<double>(misses) : 0.0, static_cast<double>(populate) / 1e6, patched != 0 ? static_cast<double>(patching) / 1000.0 / static_cast<double>(patched) : 0.0, static_cast<double>(patching) / 1e6, static_cast<unsigned long long>(evictions), static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(trimmed), static_cast<unsigned long long>(ghostHits), static_cast<unsigned long long>(counters.heldEntries.load(std::memory_order_relaxed)), static_cast<double>(counters.heldBytes.load(std::memory_order_relaxed)) / 1048576.0, static_cast<double>(resultMemoBudget()) / 1048576.0, static_cast<unsigned long long>(counters.growths.load(std::memory_order_relaxed)));
     auto& plans = resourcePlans();
     const auto interval = TakeResourcePlanInterval();
-    ProfileLine("[recompile] resource plans (10 s): %llu reloaded, %llu evicted; %llu plans held, %.1f MiB of a %.1f MiB budget\n", static_cast<unsigned long long>(interval.reloads), static_cast<unsigned long long>(interval.evictions), static_cast<unsigned long long>(plans.heldPlans.load(std::memory_order_relaxed)), static_cast<double>(plans.heldBytes.load(std::memory_order_relaxed)) / 1048576.0, static_cast<double>(resourcePlanBudgetBytes().load(std::memory_order_relaxed)) / 1048576.0);
+    ProfileLine("[recompile] resource plans (10 s): %llu reloaded, %llu evicted; %llu plans held, %.1f MiB of a %.1f MiB budget\n", static_cast<unsigned long long>(interval.reloads), static_cast<unsigned long long>(interval.evictions), static_cast<unsigned long long>(plans.heldPlans.load(std::memory_order_relaxed)), static_cast<double>(plans.heldBytes.load(std::memory_order_relaxed)) / 1048576.0, static_cast<double>(resourcePlanBudget()) / 1048576.0);
 }
 
 // Everything materializeResult reads besides the variant: the snapshot (the descriptor words, the
@@ -3079,6 +3087,13 @@ void SetResultMemoGrowth(bool enabled) {
 
 void SetResultMemoGrowthCap(std::uint64_t bytes) {
     resultMemoGrowthCapBytes().store(bytes, std::memory_order_relaxed);
+}
+
+void LimitResourcePlans(bool limited) {
+    auto& plans = resourcePlans();
+    if (plans.limited.exchange(limited, std::memory_order_relaxed) == limited) return;
+    plans.trimmedTo.store(0, std::memory_order_relaxed);
+    if (limited) trimResourcePlans(resourcePlanBudget());
 }
 
 void SetResourcePlanBudget(std::uint64_t bytes) {

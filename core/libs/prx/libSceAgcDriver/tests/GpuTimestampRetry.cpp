@@ -1,5 +1,9 @@
 #include "prx/libSceAgcDriver/Graphics/include/GpuTimestampRetry.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/TimestampSlots.hpp"
 #include <cstdio>
+#include <set>
+#include <utility>
+#include <vector>
 
 using namespace AgcDriver::Graphics;
 using namespace std::chrono_literals;
@@ -27,6 +31,22 @@ int main() {
     expect(last.delay == 3200ms && retry.Failures() == 13, "retry delay did not stay bounded");
     retry.Succeeded();
     expect(retry.Ready(at) && retry.Failures() == 0, "success did not clear the retry state");
+    TimestampSlots slots(128u, 4u, 2u);
+    TimestampSlot slot;
+    expect(slots.QueriesPerPool() == 1024u && !slots.Take(slot) && slots.CanGrow(), "an empty slot table handed out a slot");
+    slots.AddPool();
+    slots.AddPool();
+    expect(!slots.CanGrow() && slots.Pools() == 2u && slots.Available() == 8u, "the slot table grew past its pool limit");
+    std::set<std::pair<std::uint32_t, std::uint32_t>> seen;
+    std::vector<TimestampSlot> taken;
+    while (slots.Take(slot)) {
+        taken.push_back(slot);
+        expect(slot.pool < 2u && slot.firstQuery % slots.QueriesPerSlot() == 0u && slot.firstQuery + slots.QueriesPerSlot() <= slots.QueriesPerPool(), "a slot lies outside its pool");
+        expect(seen.emplace(slot.pool, slot.firstQuery).second, "two slots share queries");
+    }
+    expect(taken.size() == 8u, "a slot was lost");
+    for (const auto& returned : taken) slots.Give(returned);
+    expect(slots.Available() == 8u, "returned slots are not available again");
     if (ok) std::puts("GPU timestamp retry tests passed");
     return ok ? 0 : 1;
 }

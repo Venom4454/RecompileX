@@ -2204,15 +2204,15 @@ int gpuTimingSampledTests(const Device& device) {
     Recorder recorder(context);
     recorder.Activate();
     constexpr std::uint32_t Ranges = 1200;
-    constexpr std::uint32_t PoolRanges = 512;
+    constexpr std::uint32_t SlotRanges = 128;
     constexpr std::uint32_t Headroom = 64;
     Require(Recorder::ClassTimingSampled(), "the first present is not a sampled one");
     auto filled = Recorder::NoTiming;
     do {
         filled = recorder.BeginGpuTiming(Recorder::CommandClass::Copy);
-        Require(filled != Recorder::NoTiming, "a sampled batch dropped a class range inside its first query pool");
+        Require(filled != Recorder::NoTiming, "a sampled batch dropped a class range inside its first query slot");
         recorder.EndGpuTiming(filled);
-    } while (filled + 2 < PoolRanges - Headroom);
+    } while (filled + 2 < SlotRanges - Headroom);
     const auto drawRange = recorder.BeginGpuTiming(Recorder::CommandClass::Draw);
     Require(drawRange == filled + 1 && recorder.TimingPoolsCreated() == 1, "a draw range with more than the headroom free took a second query pool");
     const auto inPassRange = recorder.BeginInPassGpuTiming(Recorder::DrawTimingKey(1));
@@ -2221,7 +2221,7 @@ int gpuTimingSampledTests(const Device& device) {
     recorder.EndGpuTiming(inPassRange);
     recorder.EndGpuTiming(drawRange);
     const auto afterPass = recorder.BeginGpuTiming(Recorder::CommandClass::Copy);
-    Require(afterPass == inPassRange + 1 && recorder.TimingPoolsCreated() == 2, "the first range outside the render pass did not take the next query pool");
+    Require(afterPass == inPassRange + 1 && recorder.TimingPoolsCreated() == 1, "the next slot of the shared query pool was not used");
     recorder.EndGpuTiming(afterPass);
     recorder.Submit();
     recorder.Sync();
@@ -2236,7 +2236,7 @@ int gpuTimingSampledTests(const Device& device) {
         recorder.EndGpuTiming(range);
         for (std::uint32_t more = 1; sampled && more < Ranges; ++more) {
             const auto next = recorder.BeginGpuTiming(Recorder::CommandClass::Copy);
-            Require(next == range + more, "a sampled batch dropped a class range past one query pool");
+            Require(next == range + more, "a sampled batch dropped a class range past one query slot");
             recorder.EndGpuTiming(next);
         }
         recorder.OnComplete([&] { ++completed; });
@@ -2254,7 +2254,29 @@ int gpuTimingSampledTests(const Device& device) {
         Require(Recorder::TimedPresents() - timedBefore == (sampled ? 1u : 0u), sampled ? "the present of a class-timed frame was not counted with the sampled presents" : "the present of an untimed frame was counted with the sampled presents");
     }
     Require(sampledPresents == 6 / period, "the presents with class ranges are not one in the period");
-    Require(poolsAfterFirst == 3 && recorder.TimingPoolsCreated() == poolsAfterFirst, "a finished batch's query pools were not reused by the next batches");
+    const std::uint64_t stampPools = period == 1 ? 0 : 1;
+    Require(poolsAfterFirst == 3 && recorder.TimingPoolsCreated() == poolsAfterFirst + stampPools, "a finished batch's query slots were not reused by the next batches");
+    while (Recorder::Presents() % period != 0) Recorder::CountPresent();
+    constexpr std::uint32_t SharedRanges = 4096;
+    std::uint32_t taken = 0;
+    while (recorder.BeginGpuTiming(Recorder::CommandClass::Copy) != Recorder::NoTiming) {
+        recorder.EndGpuTiming(++taken);
+        Require(taken < SharedRanges, "one batch took more class ranges than the shared pools hold");
+    }
+    Require(taken + 1 == SharedRanges, "a batch could not use every slot of the shared pools");
+    const auto exhausted = recorder.Submissions() + 1;
+    recorder.Submit();
+    Require(recorder.BeginGpuTiming(Recorder::CommandClass::Copy) == Recorder::NoTiming, "a batch got a class range while an earlier batch held every slot");
+    recorder.Submit();
+    recorder.Sync();
+    Require(recorder.TimingPoolsCreated() == 9, "query pools were created past the shared limit");
+    std::size_t missing = 0;
+    const auto batches = recorder.CompletedBatches(exhausted - 1, exhausted + 1, missing);
+    Require(missing == 0 && batches.size() == 2, "a batch without class slots has no completion record");
+    for (const auto& batch : batches) Require(batch.gpuStartNs > 0 && batch.gpuEndNs >= batch.gpuStartNs, "a batch without class slots lost its whole-batch stamps");
+    Require(recorder.BeginGpuTiming(Recorder::CommandClass::Copy) != Recorder::NoTiming, "returned slots were not used again");
+    recorder.Submit();
+    recorder.Sync();
     std::cout << "sampled GPU timing checked, period=" << period << '\n';
     return 0;
 }
@@ -2279,6 +2301,73 @@ void batchStampTests(Recorder& recorder) {
         }
     }
     std::cout << "batch stamps " << (Recorder::BatchStampsEnabled() ? "checked" : "off") << '\n';
+}
+
+void meshArgumentRecordTests(const Context& context, Recorder& recorder) {
+    if (!context.bufferDeviceAddress) {
+        std::cout << "mesh argument records skipped, no buffer device addresses\n";
+        return;
+    }
+    using AgcDriver::Graphics::MeshArgumentRules;
+    using AgcDriver::Graphics::MeshArguments;
+    constexpr std::uint32_t Records = 200;
+    constexpr VkBufferUsageFlags Usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    std::uint32_t seed = 0x1234567u;
+    const auto next = [&] { return seed = seed * 1664525u + 1013904223u; };
+    for (const bool indexed : {true, false}) {
+        const std::uint32_t words = indexed ? 5u : 4u;
+        for (const std::uint32_t stride : {words, words + 3u}) {
+            for (const std::uint32_t argumentStride : {8u, 13u}) {
+                const MeshArgumentRules rules{indexed ? 3000u : 0xffffffffu, 3u, 3u, 21u, 128u, 64u, 512u, indexed ? 0u : 1u, 4u, 100u};
+                auto source = std::make_shared<Buffer>(context, Records * stride * 4u, Usage);
+                auto target = std::make_shared<Buffer>(context, Records * argumentStride * 4u, Usage);
+                auto count = std::make_shared<Buffer>(context, 4u, Usage);
+                std::vector<AgcDriver::Pm4::DrawArguments> records(Records);
+                std::vector<std::uint32_t> guest(Records * stride, 0xeeeeeeeeu);
+                for (std::uint32_t record = 0; record < Records; ++record) {
+                    auto& values = records[record];
+                    values = {next() >> 18u, (next() >> 20u) % 70u, indexed ? next() >> 20u : next(), next(), next()};
+                    if (record % 7u == 0u) values.count = record % 3u;
+                    if (!indexed) values.vertexOffset = 0;
+                    auto* word = guest.data() + record * stride;
+                    word[0] = values.count;
+                    word[1] = values.instances;
+                    word[2] = values.firstVertexOrIndex;
+                    if (indexed) word[3] = values.vertexOffset;
+                    word[words - 1u] = values.firstInstance;
+                }
+                std::memcpy(source->Bytes().data(), guest.data(), guest.size() * sizeof(std::uint32_t));
+                for (const std::uint32_t limit : {Records + 5u, 90u, 0u}) {
+                    const bool counted = limit < Records;
+                    std::memcpy(count->Bytes().data(), &limit, sizeof(limit));
+                    std::memset(target->Bytes().data(), 0xcd, target->Bytes().size());
+                    Recorder::MeshArgumentWork work;
+                    work.records = source->DeviceAddress();
+                    work.arguments = target->DeviceAddress();
+                    work.count = counted ? count->DeviceAddress() : work.records;
+                    work.rules = {rules.indexCount, rules.inputSize, rules.step, rules.primitivesPerGroup, rules.maxGroups, rules.maxInstances, rules.maxTotal, rules.firstIgnored, rules.maxLayers, rules.layerStride};
+                    work.recordStride = stride;
+                    work.argumentStride = argumentStride;
+                    work.recordWords = words;
+                    work.countIndirect = counted ? 1u : 0u;
+                    Require(recorder.RecordMeshArguments(recorder.Commands(), work, Records), "the mesh argument pass was not recorded");
+                    for (const auto& kept : {source, target, count}) recorder.Keep(kept);
+                    recorder.Submit();
+                    recorder.Sync();
+                    for (std::uint32_t record = 0; record < Records; ++record) {
+                        MeshArguments written{};
+                        std::memcpy(&written, target->Bytes().data() + record * argumentStride * 4u, sizeof(written));
+                        const auto expected = AgcDriver::Graphics::ResolveMeshArguments(record < limit ? records[record] : AgcDriver::Pm4::DrawArguments{}, rules, record);
+                        Require(std::memcmp(&written, &expected, sizeof(written)) == 0, "the GPU resolved mesh record " + std::to_string(record) + " differently from the CPU");
+                    }
+                }
+            }
+        }
+    }
+    Require(!recorder.RecordMeshArguments(recorder.Commands(), {}, 0), "a mesh argument pass without records was recorded");
+    recorder.Submit();
+    recorder.Sync();
+    std::cout << "mesh argument records match the CPU\n";
 }
 
 void labelTests(Recorder& recorder) {
@@ -22110,6 +22199,7 @@ int main(int argc, char** argv) {
         afterRecordedWorkTests(device, recorder);
         directCompletionLabelTests(recorder);
         batchStampTests(recorder);
+        meshArgumentRecordTests(device.GetContext(), recorder);
         labelTests(recorder);
         lateLabelTests(recorder);
         largeLabelTests(recorder);

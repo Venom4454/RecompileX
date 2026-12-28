@@ -120,6 +120,7 @@ struct InPlaceIndices {
 InPlaceIndices InPlaceIndexRange(Recorder& recorder, std::uint64_t address, std::size_t bytes, std::uint32_t indexSize, bool skipRestart);
 
 std::array<std::uint32_t, 4> MeshIndexBufferDescriptor(const Pm4::DrawParameters& draw);
+std::uint32_t MeshIndexBias(const Pm4::DrawParameters& draw);
 
 struct MeshArguments {
     std::uint32_t groups;
@@ -127,6 +128,9 @@ struct MeshArguments {
     std::uint32_t layers;
     std::uint32_t indexCount;
     std::uint32_t firstIndex;
+    std::uint32_t vertexOffset;
+    std::uint32_t firstInstance;
+    std::uint32_t drawIndex;
 };
 static_assert(sizeof(MeshArguments) == ShaderRecompiler::MeshArgumentBytes);
 struct MeshArgumentRules {
@@ -150,7 +154,7 @@ struct MeshGrid {
     std::uint32_t layerStride;
 };
 std::optional<MeshGrid> MeshGridFor(const Context& context, std::uint32_t groups, std::uint32_t instances);
-MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshArgumentRules& rules);
+MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshArgumentRules& rules, std::uint32_t drawIndex = 0);
 
 // Why DrawWithRecipe did not record from the recipe (the caller then runs Draw): the draw is not
 // recordable (no recorder, APS5_SYNC_DRAWS, APS5_DUMP_TARGETS), a resident target is gone from the

@@ -1682,8 +1682,10 @@ Recorder::~Recorder() {
     if (storePageGatherLayout != VK_NULL_HANDLE) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, storePageGatherLayout, nullptr);
     for (const auto fence : spare) context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
     spare.clear();
-    for (const auto pool : sparePools) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, pool, nullptr);
-    sparePools.clear();
+    for (auto* const timing : {&classTimingPools, &batchTimingPools}) {
+        for (const auto pool : timing->pools) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, pool, nullptr);
+        timing->pools.clear();
+    }
     // Sync() above waited for every batch, so no submission still signals the timeline.
     if (timeline != VK_NULL_HANDLE) context.Function<PFN_vkDestroySemaphore>("vkDestroySemaphore")(context.device, timeline, nullptr);
     timeline = VK_NULL_HANDLE;
@@ -2822,8 +2824,6 @@ void Recorder::FlushStores() {
 
 namespace {
 
-constexpr std::uint32_t MaxTimedRanges = 512;
-constexpr std::uint32_t MaxTimingPools = 64;
 constexpr std::uint32_t TimingHeadroom = 64;
 constexpr std::size_t CommandClasses = static_cast<std::size_t>(Recorder::CommandClass::Count);
 constexpr const char* CommandClassNames[CommandClasses] = {"dispatch-lead", "dispatch-trail", "indirect-args", "label-run", "fill", "fill-clear", "copy", "staging-in", "staging-out", "draw", "storage-upload", "storage-writeback", "dcc-clear", "dcc-keys", "present-blit", "shadow-publish", "template-refresh", "input-mirror", "mirror-publish"};
@@ -2867,6 +2867,7 @@ std::atomic<std::uint64_t> timingDropped{0};
 std::atomic<std::uint64_t> timingPoolCreateSuccesses{0};
 std::atomic<std::uint64_t> timingPoolCreateFailures{0};
 std::atomic<std::uint64_t> timingPoolCreateDeferred{0};
+std::atomic<std::uint64_t> timingSlotsExhausted{0};
 struct TimingTotals { std::uint64_t count = 0; double ms = 0; std::uint64_t bytes = 0; };
 AgcDriver::Mutex timingMutex;
 std::map<std::uint64_t, TimingTotals> timingByKey;
@@ -2905,7 +2906,7 @@ void reportBarriers() {
         mergedLine += text;
     }
     AgcDriver::ProfilePrint_nid_no_patch("[barriers] %llu recorded (10 s) by class:%s; merged %llu:%s", static_cast<unsigned long long>(total), line.c_str(), static_cast<unsigned long long>(merged), mergedLine.c_str());
-    AgcDriver::ProfilePrint_nid_no_patch("[gpu-query-pools] %llu creates succeeded, %llu failed, %llu deferred by retry backoff over 10 s\n", static_cast<unsigned long long>(timingPoolCreateSuccesses.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(timingPoolCreateFailures.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(timingPoolCreateDeferred.exchange(0, std::memory_order_relaxed)));
+    AgcDriver::ProfilePrint_nid_no_patch("[gpu-query-pools] %llu creates succeeded, %llu failed, %llu deferred by retry backoff, %llu slot requests past the shared pools over 10 s\n", static_cast<unsigned long long>(timingPoolCreateSuccesses.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(timingPoolCreateFailures.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(timingPoolCreateDeferred.exchange(0, std::memory_order_relaxed)), static_cast<unsigned long long>(timingSlotsExhausted.exchange(0, std::memory_order_relaxed)));
     if (Recorder::BarrierValidate()) {
         std::uint64_t emitted = 0, skipped = 0;
         std::string classes, kinds;
@@ -3106,7 +3107,7 @@ void Recorder::AddGpuTiming(CommandClass which, double nanoseconds, std::uint64_
 std::uint32_t Recorder::BeginGpuTiming(std::uint64_t key) {
     if (!GpuTimingEnabled()) return NoTiming;
     ensureOpen();
-    if (!open->classTimed || (open->queries == VK_NULL_HANDLE && open->renderPass.open)) return NoTiming;
+    if (!open->classTimed || (open->timingSlots.empty() && open->renderPass.open)) return NoTiming;
     return beginTiming(key);
 }
 
@@ -3143,90 +3144,83 @@ std::uint64_t Recorder::DrawStageTimingKey(std::span<const std::pair<std::uint32
 }
 
 std::uint32_t Recorder::BeginInPassGpuTiming(std::uint64_t key) {
-    if (open == nullptr || !open->classTimed || open->queries == VK_NULL_HANDLE) return NoTiming;
+    if (open == nullptr || !open->classTimed || open->timingSlots.empty()) return NoTiming;
     return beginTiming(key, true);
 }
 
-VkQueryPool Recorder::timingPool() {
-    if (!sparePools.empty()) {
-        const auto pool = sparePools.back();
-        sparePools.pop_back();
+bool Recorder::takeTimingSlot(TimingPools& timing) {
+    if (timing.slots.Available() == 0) {
+        if (!timing.slots.CanGrow()) {
+            timingSlotsExhausted.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!timingPoolRetry.Ready(now)) {
+            timingPoolCreateDeferred.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        timing.pools.reserve(timing.pools.size() + 1);
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = timing.slots.QueriesPerPool();
+        VkQueryPool pool = VK_NULL_HANDLE;
+        const auto result = context.Function<PFN_vkCreateQueryPool>("vkCreateQueryPool")(context.device, &info, nullptr, &pool);
+        if (result != VK_SUCCESS) {
+            timingPoolCreateFailures.fetch_add(1, std::memory_order_relaxed);
+            const auto failure = timingPoolRetry.Failed(now);
+            if (failure.report) std::fprintf(stderr, "[gpu] timestamp query-pool allocation failed (%d); timing is skipped for this batch and retried after %lld ms (failure %u)\n", static_cast<int>(result), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(failure.delay).count()), failure.count);
+            return false;
+        }
+        timing.pools.push_back(pool);
+        timing.slots.AddPool();
         timingPoolRetry.Succeeded();
-        return pool;
+        ++timingPoolsCreated;
+        timingPoolCreateSuccesses.fetch_add(1, std::memory_order_relaxed);
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (!timingPoolRetry.Ready(now)) {
-        timingPoolCreateDeferred.fetch_add(1, std::memory_order_relaxed);
-        return VK_NULL_HANDLE;
-    }
-    VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    info.queryCount = GpuTimingEnabled() ? MaxTimedRanges * 2 : 2;
-    VkQueryPool pool = VK_NULL_HANDLE;
-    const auto result = context.Function<PFN_vkCreateQueryPool>("vkCreateQueryPool")(context.device, &info, nullptr, &pool);
-    if (result != VK_SUCCESS) {
-        timingPoolCreateFailures.fetch_add(1, std::memory_order_relaxed);
-        const auto failure = timingPoolRetry.Failed(now);
-        if (failure.report) std::fprintf(stderr, "[gpu] timestamp query-pool allocation failed (%d); timing is skipped for this batch and retried after %lld ms (failure %u)\n", static_cast<int>(result), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(failure.delay).count()), failure.count);
-        return VK_NULL_HANDLE;
-    }
-    timingPoolRetry.Succeeded();
-    ++timingPoolsCreated;
-    timingPoolCreateSuccesses.fetch_add(1, std::memory_order_relaxed);
-    return pool;
-}
-
-VkQueryPool Recorder::timingQueries(const Batch& batch, std::size_t index) {
-    if (index < MaxTimedRanges) return batch.queries;
-    const auto more = index / MaxTimedRanges - 1;
-    return more < batch.morePools.size() ? batch.morePools[more] : VK_NULL_HANDLE;
+    open->timingSlots.reserve(open->timingSlots.size() + 1);
+    TimestampSlot slot;
+    if (!timing.slots.Take(slot)) return false;
+    open->timingSlots.push_back(slot);
+    function(cmdResetQueryPool, "vkCmdResetQueryPool")(open->commands, timing.pools[slot.pool], slot.firstQuery, timing.slots.QueriesPerSlot());
+    return true;
 }
 
 std::uint32_t Recorder::beginTiming(std::uint64_t key, bool insidePass) {
-    const bool full = open->classTimed;
-    if (!full && !(key == BatchTimingKey && BatchStampsEnabled())) return NoTiming;
-    const auto commands = open->commands;
-    if (open->queries == VK_NULL_HANDLE) {
+    if (!open->classTimed && !(key == BatchTimingKey && BatchStampsEnabled())) return NoTiming;
+    if (open->timingSlots.empty()) {
         if (open->timingPoolUnavailable) return NoTiming;
-        open->queries = timingPool();
-        if (open->queries == VK_NULL_HANDLE) {
+        if (open->classTimed && !takeTimingSlot(classTimingPools)) open->classTimed = false;
+        if (!open->classTimed && (key != BatchTimingKey || !takeTimingSlot(batchTimingPools))) {
             open->timingPoolUnavailable = true;
             return NoTiming;
         }
-        function(cmdResetQueryPool, "vkCmdResetQueryPool")(commands, open->queries, 0, full ? MaxTimedRanges * 2 : 2);
     }
+    auto& timing = timingPoolsOf(*open);
+    const auto perSlot = timing.slots.RangesPerSlot();
     const auto used = open->timedKeys.size();
-    auto capacity = full ? (open->morePools.size() + 1) * MaxTimedRanges : std::size_t{1};
-    if (full && !open->timingPoolUnavailable && !insidePass && !open->renderPass.open && used + TimingHeadroom >= capacity && open->morePools.size() + 1 < MaxTimingPools) {
-        open->morePools.reserve(open->morePools.size() + 1);
-        open->morePools.push_back(timingPool());
-        if (open->morePools.back() == VK_NULL_HANDLE) {
-            open->morePools.pop_back();
-            open->timingPoolUnavailable = true;
-        } else {
-            function(cmdResetQueryPool, "vkCmdResetQueryPool")(commands, open->morePools.back(), 0, MaxTimedRanges * 2);
-            capacity += MaxTimedRanges;
-        }
-    }
-    if (used >= capacity) {
+    if (open->classTimed && !open->timingPoolUnavailable && !insidePass && !open->renderPass.open && used + TimingHeadroom >= open->timingSlots.size() * perSlot && !takeTimingSlot(timing)) open->timingPoolUnavailable = true;
+    if (used >= open->timingSlots.size() * perSlot) {
         timingDropped.fetch_add(1, std::memory_order_relaxed);
         return NoTiming;
     }
     const auto index = static_cast<std::uint32_t>(used);
+    const auto& slot = open->timingSlots[index / perSlot];
     open->timedKeys.push_back(key);
     open->timedBytes.push_back(0);
     // Both stamps wait for everything before them to complete, so the range is the timed work alone
     // (a top-of-pipe stamp is not held back by the barrier that precedes the work).
-    context.Function<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timingQueries(*open, index), index % MaxTimedRanges * 2);
+    context.Function<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(open->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timing.pools[slot.pool], slot.firstQuery + index % perSlot * 2);
     return index;
 }
 
 void Recorder::EndGpuTiming(std::uint32_t index, std::uint64_t bytes) {
-    if (index == NoTiming || open == nullptr || open->queries == VK_NULL_HANDLE) return;
-    const auto pool = timingQueries(*open, index);
-    if (pool == VK_NULL_HANDLE) return;
+    if (index == NoTiming || open == nullptr) return;
+    const auto& timing = timingPoolsOf(*open);
+    const auto perSlot = timing.slots.RangesPerSlot();
+    if (index / perSlot >= open->timingSlots.size()) return;
+    const auto& slot = open->timingSlots[index / perSlot];
     if (index < open->timedBytes.size()) open->timedBytes[index] += bytes;
-    context.Function<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(open->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, index % MaxTimedRanges * 2 + 1);
+    context.Function<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(open->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timing.pools[slot.pool], slot.firstQuery + index % perSlot * 2 + 1);
 }
 
 namespace {
@@ -3843,8 +3837,10 @@ bool Recorder::DumpSamples(VkDeviceAddress target, std::uint64_t address, std::u
     return true;
 }
 
-bool Recorder::RecordMeshArguments(VkCommandBuffer commands, VkDeviceAddress record, VkDeviceAddress arguments, std::span<const std::uint32_t, 10> rules) {
-    constexpr std::uint32_t PushBytes = 56;
+bool Recorder::RecordMeshArguments(VkCommandBuffer commands, const MeshArgumentWork& work, std::uint32_t recordCount) {
+    constexpr std::uint32_t PushBytes = sizeof(MeshArgumentWork);
+    static_assert(PushBytes == 88);
+    if (recordCount == 0 || recordCount > context.limits.maxComputeWorkGroupCount[0]) return false;
     if (meshArgumentState == 0) {
         meshArgumentState = -1;
         VkShaderModule module = VK_NULL_HANDLE;
@@ -3875,14 +3871,8 @@ bool Recorder::RecordMeshArguments(VkCommandBuffer commands, VkDeviceAddress rec
     if (meshArgumentState < 0) return false;
     recordBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     context.BindComputePipeline(commands, meshArgumentPipeline);
-    struct {
-        VkDeviceAddress record;
-        VkDeviceAddress arguments;
-        std::array<std::uint32_t, 10> rules;
-    } parameters{record, arguments, {rules[0], rules[1], rules[2], rules[3], rules[4], rules[5], rules[6], rules[7], rules[8], rules[9]}};
-    static_assert(sizeof(parameters) == PushBytes);
-    function(cmdPushConstants, "vkCmdPushConstants")(commands, meshArgumentLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes, &parameters);
-    function(cmdDispatch, "vkCmdDispatch")(commands, 1, 1, 1);
+    function(cmdPushConstants, "vkCmdPushConstants")(commands, meshArgumentLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes, &work);
+    function(cmdDispatch, "vkCmdDispatch")(commands, recordCount, 1, 1);
     recordBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
     CountBarriers(CommandClass::Draw, 2);
     return true;
@@ -4068,13 +4058,14 @@ void Recorder::readSamples(Batch& batch) {
 }
 
 void Recorder::readGpuTiming(Batch& batch) {
-    if (batch.queries == VK_NULL_HANDLE || batch.timedKeys.empty()) return;
+    if (batch.timingSlots.empty() || batch.timedKeys.empty()) return;
+    const auto& timing = timingPoolsOf(batch);
+    const auto perSlot = timing.slots.RangesPerSlot();
     std::vector<std::uint64_t> stamps(batch.timedKeys.size() * 2);
-    for (std::size_t first = 0; first < batch.timedKeys.size(); first += MaxTimedRanges) {
-        const auto pool = timingQueries(batch, first);
-        const auto queries = static_cast<std::uint32_t>(std::min<std::size_t>(MaxTimedRanges, batch.timedKeys.size() - first) * 2);
-        if (pool == VK_NULL_HANDLE) return;
-        const auto result = context.Function<PFN_vkGetQueryPoolResults>("vkGetQueryPoolResults")(context.device, pool, 0, queries, queries * sizeof(std::uint64_t), stamps.data() + first * 2, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
+    for (std::size_t first = 0; first < batch.timedKeys.size(); first += perSlot) {
+        const auto& slot = batch.timingSlots[first / perSlot];
+        const auto queries = static_cast<std::uint32_t>(std::min<std::size_t>(perSlot, batch.timedKeys.size() - first) * 2);
+        const auto result = context.Function<PFN_vkGetQueryPoolResults>("vkGetQueryPoolResults")(context.device, timing.pools[slot.pool], slot.firstQuery, queries, queries * sizeof(std::uint64_t), stamps.data() + first * 2, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
         if (result != VK_SUCCESS) return;
     }
     const auto period = context.limits.timestampPeriod;
@@ -4144,7 +4135,7 @@ void Recorder::readGpuTiming(Batch& batch) {
     }
     std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
     // The first field stays the program sum: the measure scripts match on it.
-    AgcDriver::ProfilePrint_nid_no_patch("[gputime] %.0f ms of GPU time in %llu batches over 10 s (batch %.0f ms first to last command; classes %.0f ms, all ranges %.0f ms, untimed %.0f ms outside every range%s; %llu presents; %llu ranges dropped at the %u cap); by program:", timingProgramMs, static_cast<unsigned long long>(timingBatches), timingBatchMs, timingClassMs, timingUnionMs, timingBatchMs - timingUnionMs, sampling, static_cast<unsigned long long>(presents), static_cast<unsigned long long>(timingDropped.exchange(0, std::memory_order_relaxed)), MaxTimedRanges * MaxTimingPools);
+    AgcDriver::ProfilePrint_nid_no_patch("[gputime] %.0f ms of GPU time in %llu batches over 10 s (batch %.0f ms first to last command; classes %.0f ms, all ranges %.0f ms, untimed %.0f ms outside every range%s; %llu presents; %llu ranges dropped at the %u cap); by program:", timingProgramMs, static_cast<unsigned long long>(timingBatches), timingBatchMs, timingClassMs, timingUnionMs, timingBatchMs - timingUnionMs, sampling, static_cast<unsigned long long>(presents), static_cast<unsigned long long>(timingDropped.exchange(0, std::memory_order_relaxed)), TimedRangesPerSlot * TimingSlotsPerPool * MaxClassTimingPools);
     for (std::size_t i = 0; i < hot.size() && i < 12; ++i) AgcDriver::ProfilePrint_nid_no_patch(" %s x%llu %.0fms", Recorder::TimingKeyLabel(hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.count), hot[i].second.ms);
     AgcDriver::ProfilePrint_nid_no_patch("; by class:%s\n", classes.c_str());
     reportCostlyCode(hot, perPresent);
@@ -4506,7 +4497,7 @@ Recorder::UploadSlice Recorder::DrawUpload(std::size_t bytes) {
     const VkDeviceSize alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 16);
     auto offset = (drawUploadUsed + alignment - 1) & ~(alignment - 1);
     if (drawUpload == nullptr || offset + bytes > drawUpload->Bytes().size()) {
-        drawUpload = std::make_shared<Buffer>(context, std::max(DrawUploadChunk, bytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        drawUpload = std::make_shared<Buffer>(context, std::max(DrawUploadChunk, bytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | (context.bufferDeviceAddress ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : VkBufferUsageFlags{0}));
         offset = 0;
     }
     drawUploadUsed = offset + bytes;
@@ -5817,7 +5808,7 @@ void Recorder::Submit() {
         submission.pSignalSemaphores = &timeline;
     }
     if (hold != VK_NULL_HANDLE || timeline != VK_NULL_HANDLE) submission.pNext = &timelineInfo;
-    const bool holdsQueries = batch->queries != VK_NULL_HANDLE || batch->samples != VK_NULL_HANDLE || !batch->endedSamples.empty() || batch->segments != VK_NULL_HANDLE;
+    const bool holdsQueries = !batch->timingSlots.empty() || batch->samples != VK_NULL_HANDLE || !batch->endedSamples.empty() || batch->segments != VK_NULL_HANDLE;
     if (context.queryBatchesNeedFence && batch->fence == VK_NULL_HANDLE && holdsQueries) batch->fence = takeFence();
     DestroyDeferredAtIdle(context);
     const auto submitStart = std::chrono::steady_clock::now();
@@ -6584,29 +6575,8 @@ void Recorder::removeLabels(Batch& batch) {
 }
 
 void Recorder::release(Batch& batch) noexcept {
-    if (batch.queries != VK_NULL_HANDLE) {
-        if (sparePools.size() < 64) {
-            try {
-                sparePools.push_back(batch.queries);
-                batch.queries = VK_NULL_HANDLE;
-            } catch (...) {
-            }
-        }
-        if (batch.queries != VK_NULL_HANDLE) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.queries, nullptr);
-    }
-    batch.queries = VK_NULL_HANDLE;
-    for (const auto pool : batch.morePools) {
-        bool kept = false;
-        if (sparePools.size() < 64) {
-            try {
-                sparePools.push_back(pool);
-                kept = true;
-            } catch (...) {
-            }
-        }
-        if (!kept) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, pool, nullptr);
-    }
-    batch.morePools.clear();
+    for (const auto& slot : batch.timingSlots) timingPoolsOf(batch).slots.Give(slot);
+    batch.timingSlots.clear();
     if (batch.samples != VK_NULL_HANDLE && batch.samplePool == nullptr) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.samples, nullptr);
     batch.samples = VK_NULL_HANDLE;
     batch.samplePool.reset();

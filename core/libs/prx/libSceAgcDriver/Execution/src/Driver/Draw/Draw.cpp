@@ -434,10 +434,47 @@ struct CpuIndirectProgramsStorage {};
 struct CpuIndirectProgram {
     bool classified = false;
     std::uint64_t variant = 0;
+    std::uint32_t recordWords = 0;
+    bool meshRefused = false;
+    std::weak_ptr<const ShaderSnapshot> recordProgram;
 };
 
 std::unordered_map<std::uint64_t, CpuIndirectProgram>& CpuIndirectPrograms() {
     return HostThreadLocal<std::unordered_map<std::uint64_t, CpuIndirectProgram>, CpuIndirectProgramsStorage>();
+}
+
+constexpr std::uint32_t MaxMeshIndirectRecords = 256;
+
+std::optional<std::uint32_t> MeshRecordWordsOf(const Graphics::State& graphics, const std::vector<DrawProgram>& programs, const std::vector<ShaderRecompiler::ProgramRole>& roles, const Pm4::DrawParameters& drawParameters) {
+    static const bool enabled = std::getenv("APS5_NO_GPU_MESH_RECORDS") == nullptr;
+    if (!enabled || !drawParameters.indirect || programs.empty() || !graphics.stages.mesh || graphics.stages.tessellation || graphics.stages.tessellationGeometry || graphics.rectList || graphics.quadList) return std::nullopt;
+    const auto& indirect = *drawParameters.indirect;
+    if (indirect.count == 0 || indirect.count > MaxMeshIndirectRecords || indirect.arguments % 4u != 0 || (indirect.count > 1 && indirect.stride % 4u != 0) || (indirect.countIndirect && indirect.countAddress % 4u != 0)) return std::nullopt;
+    if (programs.front().binary.stage != ShaderRecompiler::ShaderStage::Mesh || programs.front().firstUserSgpr != 0 || (drawParameters.indexed && !indirect.indexLimitKnown)) return std::nullopt;
+    std::uint32_t recordWords = 0;
+    const auto add = [&](ShaderRecompiler::MeshRecordWord kind, std::uint32_t location) {
+        const auto words = UserDataWords(programs, roles, location);
+        if (words.empty()) return true;
+        if (words.size() != 1 || words.front().first != 0 || words.front().second >= 64) return false;
+        const auto word = static_cast<std::uint32_t>(words.front().second);
+        for (std::uint32_t other = 0; other < static_cast<std::uint32_t>(ShaderRecompiler::MeshRecordWord::Count); ++other) {
+            if (ShaderRecompiler::MeshRecordUserWord(recordWords, static_cast<ShaderRecompiler::MeshRecordWord>(other)) == word) return false;
+        }
+        recordWords |= ShaderRecompiler::PackMeshRecordWord(kind, word);
+        return true;
+    };
+    if (!add(ShaderRecompiler::MeshRecordWord::BaseVertex, indirect.baseVertexLocation) || !add(ShaderRecompiler::MeshRecordWord::StartInstance, indirect.startInstanceLocation)) return std::nullopt;
+    if (indirect.drawIndexEnabled && !add(ShaderRecompiler::MeshRecordWord::DrawIndex, indirect.drawIndexLocation)) return std::nullopt;
+    return recordWords;
+}
+
+std::uint64_t MeshRecordUserWordMask(std::uint32_t recordWords) {
+    std::uint64_t mask = 0;
+    for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(ShaderRecompiler::MeshRecordWord::Count); ++kind) {
+        const auto word = ShaderRecompiler::MeshRecordUserWord(recordWords, static_cast<ShaderRecompiler::MeshRecordWord>(kind));
+        if (word < 64u) mask |= std::uint64_t{1} << word;
+    }
+    return mask;
 }
 
 }
@@ -691,7 +728,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
             if (Graphics::IndirectRecordsPending(context, records.arguments, argumentBytes)) return false;
             return !records.countIndirect || !Graphics::IndirectRecordsPending(context, records.countAddress, 4);
         };
-        const bool learned = known != cpuIndirectPrograms.end() && !known->second.classified && Graphics::IndirectRecordsReadOnCpu(known->second.variant) && settledRecords();
+        const bool learned = known != cpuIndirectPrograms.end() && !known->second.classified && ((graphics.stages.mesh && !Graphics::LeaseWritesMayBePending()) || Graphics::IndirectRecordsReadOnCpu(known->second.variant)) && settledRecords();
         if (known != cpuIndirectPrograms.end() && (known->second.classified || learned)) {
             const auto& indirect = *drawParameters.indirect;
             recordQueuedLabelsBeforeRead(submission.queue);
@@ -1141,6 +1178,23 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     std::optional<ShaderRecompiler::MeshBarycentricLayout> meshBarycentrics;
     bool forcedBarycentrics = false;
     std::vector<std::size_t> resultIndex(programs.size(), 0);
+    auto meshRecordWords = MeshRecordWordsOf(graphics, programs, roles, drawParameters);
+    std::uint32_t compiledRecordWords = 0;
+    if (meshRecordWords) {
+        const auto known = CpuIndirectPrograms().find(programs.front().binary.codeAddress);
+        if (known != CpuIndirectPrograms().end() && known->second.recordProgram.lock() == programs.front().snapshot) {
+            if (known->second.meshRefused) meshRecordWords.reset();
+            else if (known->second.recordWords == *meshRecordWords) compiledRecordWords = *meshRecordWords;
+        }
+    }
+    const auto refuseMeshRecords = [&] {
+        auto& known = CpuIndirectPrograms()[programs.front().binary.codeAddress];
+        known.recordProgram = programs.front().snapshot;
+        known.recordWords = 0;
+        known.meshRefused = true;
+        meshRecordWords.reset();
+        compiledRecordWords = 0;
+    };
     const bool fixedSlots = localDevice->GraphicsPipelineLibraries();
     const bool hasFragment = std::ranges::any_of(programs, [](const DrawProgram& program) { return program.binary.stage == ShaderRecompiler::ShaderStage::Fragment; });
     for (std::size_t i = 0; i < programs.size(); ++i) {
@@ -1172,7 +1226,25 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                         break;
                     }
                 }
-                compiledStages.push_back(materializeDrawStage(i, pushCursorBytes, queue, submission, packetOffset, trace.token, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics));
+                const auto materialize = [&](std::uint32_t recordWords) {
+                    return materializeDrawStage(i, pushCursorBytes, queue, submission, packetOffset, trace.token, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics, false, recordWords);
+                };
+                if (i == 0 && compiledRecordWords != 0u) {
+                    std::shared_ptr<const ShaderRecompiler::RecompileResult> recordVariant;
+                    try {
+                        recordVariant = materialize(compiledRecordWords);
+                    } catch (const DrawCompilePending&) {
+                        throw;
+                    } catch (const std::exception& error) {
+                        std::fprintf(stderr, "[draw] program 0x%llx reads its indirect records on the CPU: %s\n", static_cast<unsigned long long>(program.binary.codeAddress), error.what());
+                    }
+                    if (recordVariant == nullptr) {
+                        refuseMeshRecords();
+                        rejected.clear();
+                        recordVariant = materialize(0u);
+                    }
+                    compiledStages.push_back(std::move(recordVariant));
+                } else compiledStages.push_back(materialize(0u));
                 if (!rejected.empty()) return DrawVerdict::Rejected;
                 programResults[i] = compiledStages.back().get();
                 if (candidate != dataCandidates[i].end()) verifyDataStage(i, *candidate->first);
@@ -1183,8 +1255,22 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         }
         const auto& result = *programResults[i];
         if (i == 0 && drawParameters.indirect) {
-            indirectCpu = ClassifyIndirectDraw(result, graphics, programs.front(), localDevice, drawParameters, traceIndirect);
-            if (EmptyIndirectSkip()) CpuIndirectPrograms()[programs.front().binary.codeAddress] = {indirectCpu.has_value() && *indirectCpu != Graphics::IndirectDrawPath::QuadList, result.variantId};
+            indirectCpu = ClassifyIndirectDraw(result, graphics, programs.front(), localDevice, drawParameters, traceIndirect, meshRecordWords);
+            auto& known = CpuIndirectPrograms()[programs.front().binary.codeAddress];
+            if (known.meshRefused && known.recordProgram.lock() == programs.front().snapshot && !indirectCpu && graphics.stages.mesh) indirectCpu = Graphics::IndirectDrawPath::StencilReplay;
+            if (indirectCpu && result.meshRecordWords != 0u) {
+                refuseMeshRecords();
+                return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
+            }
+            known.classified = EmptyIndirectSkip() && indirectCpu.has_value() && *indirectCpu != Graphics::IndirectDrawPath::QuadList;
+            known.variant = result.variantId;
+            if (indirectCpu && meshRecordWords && *meshRecordWords != 0u && stageCaptures[0].capture != nullptr) {
+                if ((stageCaptures[0].walkedUserWords & MeshRecordUserWordMask(*meshRecordWords)) == 0u && result.vertexOffsetSgpr < 0 && result.instanceOffsetSgpr < 0) {
+                    known.recordProgram = programs.front().snapshot;
+                    known.recordWords = *meshRecordWords;
+                    known.meshRefused = false;
+                }
+            }
         } else if (i == 0) {
             fold(result, drawParameters);
         }
@@ -1196,6 +1282,10 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             TraceMaterializationFailure(trace.token, submission, packetOffset, "push-constant-validation", completedSubdraws, std::current_exception());
             throw;
         }
+    }
+    if (drawParameters.indirect && !indirectCpu && graphics.stages.mesh && std::ranges::any_of(programResults, [](const auto* result) { return result != nullptr && !result->stencilReferences.empty(); })) {
+        refuseMeshRecords();
+        return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
     }
     if (PerformanceTrace::Recording()) census = Graphics::ClassifyDirectDraw(graphics, drawParameters, stages, localDevice->PrimitiveListRestart());
 
@@ -1308,7 +1398,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         if (programResults[0]->meshBarycentrics != meshBarycentrics) {
             const auto pushBytes = programResults[0]->pushConstants.size();
             const auto exports = programResults[0]->parameterExports;
-            compiledStages.push_back(materializeDrawStage(0, pushOffsets[0], queue, submission, packetOffset, traceToken, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics));
+            compiledStages.push_back(materializeDrawStage(0, pushOffsets[0], queue, submission, packetOffset, traceToken, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics, false, programResults[0]->meshRecordWords));
             if (!rejected.empty()) return DrawVerdict::Rejected;
             programResults[0] = compiledStages.back().get();
             stages[0].program = programResults[0];
@@ -1342,7 +1432,14 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     const auto snapshot = [&] {
         snapshots.clear();
         snapshots.reserve(memory.size());
-        for (const auto& region : memory) snapshots.push_back({region.guestAddress, region.bytes});
+        const auto programHeader = [&](const ShaderRecompiler::MemoryRegion& region) {
+            return std::ranges::any_of(programs, [&](const DrawProgram& program) {
+                if (program.snapshot == nullptr || program.snapshot->headerAddress == 0) return false;
+                const auto begin = program.snapshot->headerAddress;
+                return region.guestAddress >= begin && region.guestAddress + region.bytes.size() <= begin + program.snapshot->header.size();
+            });
+        };
+        for (const auto& region : memory) snapshots.push_back({region.guestAddress, region.bytes, false, programHeader(region)});
     };
     snapshot();
     localDevice->PrimeBindlessDraw(compiledStages);
@@ -1369,8 +1466,16 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
 
         const auto indirect = *drawParameters.indirect;
         results.reserve(programs.size() + 2u);
+        const auto baseVertexWords = UserDataWords(programs, roles, indirect.baseVertexLocation);
+        const auto startInstanceWords = UserDataWords(programs, roles, indirect.startInstanceLocation);
+        const auto drawIndexWords = indirect.drawIndexEnabled ? UserDataWords(programs, roles, indirect.drawIndexLocation) : std::vector<std::pair<std::size_t, std::size_t>>{};
+        const auto patchedPerRecord = [&](std::size_t program) {
+            const auto names = [&](const auto& words) { return std::ranges::any_of(words, [&](const auto& word) { return word.first == program; }); };
+            const auto stage = programs[program].binary.stage;
+            return (graphics.stages.mesh && program == 0) || stage == Stage::TessellationControl || stage == Stage::TessellationEvaluation || names(baseVertexWords) || names(startInstanceWords) || names(drawIndexWords);
+        };
         for (std::size_t i = 0; i < programs.size(); ++i) {
-            if (programResults[i] == nullptr) continue;
+            if (programResults[i] == nullptr || !patchedPerRecord(i)) continue;
             resultIndex[i] = results.size();
             results.push_back(ShaderRecompiler::RecompileResult(*programResults[i]));
             for (auto& stage : stages) {
@@ -1383,9 +1488,6 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         FinishLeaseWritesBeforeRead();
         auto records = ReadIndirectRecords(*localDevice, indirect);
         if (profile) Graphics::CountIndirectDraw(*indirectCpu, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
-        const auto baseVertexWords = UserDataWords(programs, roles, indirect.baseVertexLocation);
-        const auto startInstanceWords = UserDataWords(programs, roles, indirect.startInstanceLocation);
-        const auto drawIndexWords = indirect.drawIndexEnabled ? UserDataWords(programs, roles, indirect.drawIndexLocation) : std::vector<std::pair<std::size_t, std::size_t>>{};
         const auto drawable = [&](const Pm4::DrawArguments& arguments) { return arguments.count != 0 && arguments.instances != 0 && (!drawParameters.indexed || !indirect.indexLimitKnown || arguments.firstVertexOrIndex < drawParameters.indexCount); };
         std::size_t lastDrawable = records.size();
         for (std::size_t record = 0; record < records.size(); ++record) {

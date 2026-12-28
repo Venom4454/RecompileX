@@ -23,6 +23,7 @@ namespace {
 constexpr std::uint64_t LowProcessMemory = 2560ull << 20u;
 constexpr std::uint64_t ShortProcessMemory = 1536ull << 20u;
 constexpr std::uint64_t CriticalProcessMemory = 768ull << 20u;
+constexpr std::uint64_t PlanRestoreMemory = 1024ull << 20u;
 constexpr std::uint64_t ShortIdlePresents = 30;
 constexpr std::uint64_t CriticalIdlePresents = 8;
 constexpr std::uint64_t CopyIdleRounds = 4;
@@ -56,6 +57,7 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     if (now - idleReleased < IdleInterval) return 0;
     const auto measured = ProcessMemoryLeft();
     if (context.bufferPool != nullptr) context.bufferPool->LimitRetained(measured && *measured < CriticalProcessMemory);
+    if (measured && (*measured < CriticalProcessMemory || *measured >= PlanRestoreMemory)) ShaderRecompiler::LimitResourcePlans(*measured < CriticalProcessMemory);
     if (!measured || *measured >= LowProcessMemory) return 0;
     idleReleased = now;
     ReportDepthSurfaceMemory();
