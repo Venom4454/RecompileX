@@ -1711,8 +1711,12 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     optionalInstanceExtensions.emplace_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     const char* const asyncSubmits = std::getenv("APS5_ASYNC_SUBMITS");
     const VkBool32 synchronousSubmits = asyncSubmits != nullptr && *asyncSubmits == '0' ? VK_TRUE : VK_FALSE;
-    const VkLayerSettingEXT submitSetting{"MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronousSubmits};
-    const VkLayerSettingsCreateInfoEXT layerSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1, &submitSetting};
+    const std::uint32_t compressedShaderText = 1;
+    const std::array<VkLayerSettingEXT, 2> driverSettings{{
+        {"MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronousSubmits},
+        {"MoltenVK", "MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM", VK_LAYER_SETTING_TYPE_UINT32_EXT, 1, &compressedShaderText},
+    }};
+    const VkLayerSettingsCreateInfoEXT layerSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, static_cast<std::uint32_t>(driverSettings.size()), driverSettings.data()};
     optionalInstanceExtensions.emplace_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
 #endif
     std::uint32_t availableInstanceExtensionCount = 0;

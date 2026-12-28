@@ -60,6 +60,7 @@ std::atomic<unsigned> faults{0};
 std::atomic<unsigned> creations{0};
 std::atomic<unsigned> fills{0};
 std::atomic<bool> truncateData{false};
+std::atomic<bool> packData{false};
 std::size_t initialBytes = 64;
 constexpr std::size_t TruncatedHeaderBytes = 20;
 
@@ -76,7 +77,7 @@ VKAPI_ATTR VkResult VKAPI_CALL Create(VkDevice, const VkPipelineCacheCreateInfo*
     ++creations;
     if (info->initialDataSize != 0) {
         const auto* bytes = static_cast<const std::byte*>(info->pInitialData);
-        caches[*output] = std::vector<std::byte>(bytes, bytes + info->initialDataSize);
+        caches[*output] = std::vector<std::byte>(bytes, bytes + (packData && info->initialDataSize > 64 ? info->initialDataSize / 2 : info->initialDataSize));
     } else caches[*output] = Payload();
     if (failStartup.exchange(false)) {
         ++faults;
@@ -492,7 +493,7 @@ int main(int argc, char** argv) {
     const std::string_view writer = concurrentSave ? argv[2] : "";
     if (concurrentSave) Check(writer == "first" || writer == "second", "expected first or second cache writer");
     const std::string_view mode(argv[1]);
-    Check(mode == "startup" || mode == "now" || mode == "busy" || mode == "destructor" || mode == "worker" || mode == "interval-on" || mode == "interval-off" || mode == "read-retry" || mode == "first-save" || mode == "external-merge" || mode == "unloadable-data" || mode == "worth-saving" || mode == "mapped" || mode == "mapped-low-memory" || mode == "mapped-sweep-retry" || mode == "mapped-default" || mode == "mapped-no-slot" || mode == "mapped-no-protection" || mode == "mapped-no-helper" || mode == "mapped-working-set" || mode == "mapped-stress" || mode == "mapped-starved" || mode == "put-off" || mode == "setting", "unknown mode");
+    Check(mode == "startup" || mode == "now" || mode == "busy" || mode == "destructor" || mode == "worker" || mode == "interval-on" || mode == "interval-off" || mode == "read-retry" || mode == "first-save" || mode == "external-merge" || mode == "unloadable-data" || mode == "worth-saving" || mode == "packed-data" || mode == "mapped" || mode == "mapped-low-memory" || mode == "mapped-sweep-retry" || mode == "mapped-default" || mode == "mapped-no-slot" || mode == "mapped-no-protection" || mode == "mapped-no-helper" || mode == "mapped-working-set" || mode == "mapped-stress" || mode == "mapped-starved" || mode == "put-off" || mode == "setting", "unknown mode");
     if (mode == "put-off") {
         const std::uint64_t mib = std::uint64_t{1} << 20u;
         const auto limit = PipelineCache::PutOffsBeforeForcedSave;
@@ -646,6 +647,36 @@ int main(int argc, char** argv) {
         cache.reset();
         Check(caches.empty(), "the first-save test leaked Vulkan objects");
         std::puts("first-save: the save after a cache's first one in a new folder wrote the file without reading it back");
+        return 0;
+    }
+    if (mode == "packed-data") {
+        Grow(cache->Handle(), 256);
+        cache->SaveNow();
+        Check(Read(file).size() == 24 + 256, "the plain cache was not saved");
+        cache.reset();
+        packData = true;
+        {
+            PipelineCache kept(context, properties);
+            kept.SaveNow();
+            Check(Read(file).size() == 24 + 256, "a cache smaller than its file replaced it although this driver packs nothing");
+        }
+        PipelineCacheTestAccess::DriverPacksData(true);
+        {
+            PipelineCache packed(context, properties);
+            packed.SaveNow();
+            Check(Read(file).size() == 24 + 128, "the packed cache did not replace the plain file");
+            Grow(packed.Handle(), 100);
+            packed.SaveNow();
+            Check(Read(file).size() == 24 + 128, "a cache that lost entries after its packed save replaced the file");
+        }
+        {
+            PipelineCache lost(context, properties);
+            Grow(lost.Handle(), 48);
+            lost.SaveNow();
+            Check(Read(file).size() == 24 + 128, "a cache that lost entries after loading replaced the file");
+        }
+        Check(caches.empty(), "the packed data test leaked Vulkan objects");
+        std::puts("packed-data: a driver that packs loaded data may save a smaller file, and lost entries still keep the old one");
         return 0;
     }
     if (mode == "external-merge") {

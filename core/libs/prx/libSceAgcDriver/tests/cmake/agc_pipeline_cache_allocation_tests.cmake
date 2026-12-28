@@ -45,10 +45,12 @@ if(BUILD_TESTING)
     set_tests_properties(agc_pipeline_cache_put_off PROPERTIES TIMEOUT 25 ENVIRONMENT "${pipeline_cache_test_environment}")
     add_test(NAME agc_pipeline_cache_worth_saving COMMAND agc_pipeline_cache_allocation_tests worth-saving)
     set_tests_properties(agc_pipeline_cache_worth_saving PROPERTIES TIMEOUT 25 ENVIRONMENT "${pipeline_cache_test_environment}")
+    add_test(NAME agc_pipeline_cache_packed_data COMMAND agc_pipeline_cache_allocation_tests packed-data)
+    set_tests_properties(agc_pipeline_cache_packed_data PROPERTIES TIMEOUT 25 ENVIRONMENT "${pipeline_cache_test_environment}")
     add_test(NAME agc_pipeline_cache_unloadable_data COMMAND agc_pipeline_cache_allocation_tests unloadable-data)
     set_tests_properties(agc_pipeline_cache_unloadable_data PROPERTIES TIMEOUT 25 ENVIRONMENT "${pipeline_cache_test_environment}")
     if(WIN32)
-        set_tests_properties(agc_pipeline_cache_first_save agc_pipeline_cache_external_merge agc_pipeline_cache_setting agc_pipeline_cache_put_off agc_pipeline_cache_worth_saving agc_pipeline_cache_unloadable_data PROPERTIES ENVIRONMENT_MODIFICATION
+        set_tests_properties(agc_pipeline_cache_first_save agc_pipeline_cache_external_merge agc_pipeline_cache_setting agc_pipeline_cache_put_off agc_pipeline_cache_worth_saving agc_pipeline_cache_packed_data agc_pipeline_cache_unloadable_data PROPERTIES ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
         add_test(NAME agc_pipeline_cache_read_retry COMMAND agc_pipeline_cache_allocation_tests read-retry)
         set_tests_properties(agc_pipeline_cache_read_retry PROPERTIES TIMEOUT 25 ENVIRONMENT "${pipeline_cache_test_environment}" ENVIRONMENT_MODIFICATION

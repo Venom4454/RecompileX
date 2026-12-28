@@ -191,6 +191,34 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA: options fixed, still about 3 frames a second, and a stop for GPU memory (December 27, 2026, from the
+16:34 log).** The run used `e48c2601a7e`. The user could change the options and start a new game; sound was better.
+
+- *Confirmed.* All 1,212 stored pipelines were built at the start, none was refused, and "prioritize frame rate" no longer
+  closes the game. Converting the shaders again took 512 s once. There was no GPU hang.
+- *Finding.* The title screen runs at 3.0 to 3.2 frames a second (2.3 to 2.9 before), and at about 2 with "prioritize frame
+  rate", which sends 71 instead of 38 batches a frame.
+- *Finding.* The largest part of a frame is MoltenVK's thread: about 240 of 320 ms, more than half of it in the system.
+  In the same loading stage the list of every addressable buffer costs about 4 ms for each submission. A frame has
+  about 490 passes, 300 of them for compute, because every Vulkan barrier ends a pass.
+- *Finding.* `draw-commit` works 187 ms a frame. About 55 ms of that resolve tables of some 1,650 textures again, although
+  the scene repeats them. The driver kept only four tables.
+- *Finding.* The new game stopped with `Insufficient Memory`: the GPU held 7,844 of 8,192 MiB. The driver makes room from
+  7,936 MiB on, so it never did.
+- *Finding.* MoltenVK holds the Metal source of every stored shader as plain text. With the old and the new conversions
+  the cache grew from 214 to 354 MiB, and it compiled all of them while loading.
+- *Change.* `tools/ios/order_passes.py`: one shared buffer keeps passes in order instead of the list, and compute passes
+  stay open across barriers. *Faster graphics passes* in the player's settings brings the list back.
+- *Change.* `tools/ios/trim_shader_cache.py` (before `forget_failed_conversions.py`): stored shader text is compressed, and a
+  stored shader is compiled when it is first used. `PipelineCache` accepts that the file becomes smaller.
+- *Change.* The driver makes room from 7,680 MiB on, keeps twelve texture tables and logs why a table is not reused.
+- *Change.* On Apple devices the driver stops timing classes of commands when the stamps measure almost nothing, as they
+  did here. Every stamp costs a pass of its own.
+- *Checked.* The changed ordering code of MoltenVK ran in a simulation on Linux: 20,000 random command sequences with
+  barriers inside and between command buffers. No required order was missing, whether Metal's fences wait for all
+  earlier updates or only for the last one; without the shared buffer the second reading fails. Three deliberate
+  mistakes were found. Driver and tool tests passed. The changed MoltenVK has not been built, and nothing ran on a phone.
+
 **PRAGMATA stops because GPU passes ran out of order (December 27, 2026, from the 15:03 log).** The run used
 `5b07b554681`. It ended after about 300 s in the second loading screen, when iOS stopped a batch that had run for 51 s.
 

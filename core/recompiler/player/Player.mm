@@ -38,6 +38,7 @@ std::atomic<std::uint64_t> presentedFrames{0};
 
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
 NSString* const DrawThreadsKey = @"RXDrawOnMoreCores";
+NSString* const GraphicsPassesKey = @"RXFasterGraphicsPasses";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
@@ -642,6 +643,28 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
+@interface RxGraphicsPasses : NSObject
+@end
+
+@implementation RxGraphicsPasses
+
++ (BOOL)enabled {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    return [defaults objectForKey:GraphicsPassesKey] == nil || [defaults boolForKey:GraphicsPassesKey];
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:GraphicsPassesKey];
+}
+
++ (void)apply {
+    const BOOL enabled = [RxGraphicsPasses enabled];
+    Report(enabled ? @"graphics passes are ordered by one shared buffer" : @"graphics passes are ordered by a list of every buffer");
+    if (!enabled) setenv("RX_LIST_GPU_BUFFERS", "1", 1);
+}
+
+@end
+
 @interface RxBuildNotice : NSObject
 @property(nonatomic, strong) UIWindow* window;
 @property(nonatomic, strong) UILabel* label;
@@ -766,7 +789,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 2;
+    if (section != 0) return 3;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -776,7 +799,7 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. Switch \"Draw on more cores\" off if a game stops or shows a wrong picture; it counts from the next start.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\"; both count from the next start.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -784,12 +807,13 @@ BOOL AttachWindow(UIWindow* window) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
         const BOOL threads = indexPath.row == 1;
-        content.text = threads ? @"Draw on more cores" : @"Show diagnostics in games";
+        const BOOL passes = indexPath.row == 2;
+        content.text = threads ? @"Draw on more cores" : passes ? @"Faster graphics passes" : @"Show diagnostics in games";
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
-        toggle.on = threads ? [RxDrawThreads enabled] : [RxDiagnostics enabled];
+        toggle.on = threads ? [RxDrawThreads enabled] : passes ? [RxGraphicsPasses enabled] : [RxDiagnostics enabled];
         toggle.onTintColor = AccentColor();
-        [toggle addTarget:self action:threads ? @selector(toggleDrawThreads:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
+        [toggle addTarget:self action:threads ? @selector(toggleDrawThreads:) : passes ? @selector(toggleGraphicsPasses:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.backgroundColor = PanelColor();
@@ -896,6 +920,10 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)toggleDrawThreads:(UISwitch*)toggle {
     [RxDrawThreads setEnabled:toggle.on];
+}
+
+- (void)toggleGraphicsPasses:(UISwitch*)toggle {
+    [RxGraphicsPasses setEnabled:toggle.on];
 }
 
 @end
@@ -1294,6 +1322,7 @@ BOOL AttachWindow(UIWindow* window) {
     [self importOnlyUsedMemory];
     [self keepGameMemoryInFile];
     [RxDrawThreads apply];
+    [RxGraphicsPasses apply];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];

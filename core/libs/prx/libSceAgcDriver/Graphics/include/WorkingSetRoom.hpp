@@ -19,7 +19,7 @@ struct WorkingSetSteps {
 class WorkingSetRoom {
 public:
     using Clock = std::chrono::steady_clock;
-    static constexpr std::uint64_t Reserve = std::uint64_t{256} << 20u;
+    static constexpr std::uint64_t Reserve = std::uint64_t{512} << 20u;
     static constexpr std::uint64_t Extra = std::uint64_t{64} << 20u;
     static constexpr std::uint64_t Close = std::uint64_t{1} << 30u;
     static constexpr std::uint64_t DeviceReserve = std::uint64_t{512} << 20u;

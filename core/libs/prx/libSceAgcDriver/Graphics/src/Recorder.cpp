@@ -2846,6 +2846,14 @@ std::atomic<std::uint64_t> submissionsAtPresent{0};
 std::atomic<std::uint64_t> settledFrames{0};
 std::atomic<std::uint64_t> settledFrameBusyNs{0};
 std::atomic<bool> batchStampsRequested{false};
+std::atomic<bool> classTimingEmpty{false};
+#ifdef __APPLE__
+constexpr bool StampsCanBeEmpty = true;
+#else
+constexpr bool StampsCanBeEmpty = false;
+#endif
+constexpr std::uint64_t EmptyTimingBatches = 64;
+constexpr double EmptyTimingMsPerBatch = 0.5;
 struct StampedTotals { std::uint64_t batches = 0; std::uint64_t nanoseconds = 0; };
 AgcDriver::Mutex stampedMutex;
 StampedTotals stampedTotals;
@@ -2932,7 +2940,7 @@ std::uint64_t Recorder::ClassTimingPeriod() {
 }
 
 bool Recorder::ClassTimingSampled() {
-    return GpuTimingEnabled() && Presents() % ClassTimingPeriod() == 0;
+    return GpuTimingEnabled() && !classTimingEmpty.load(std::memory_order_relaxed) && Presents() % ClassTimingPeriod() == 0;
 }
 
 bool Recorder::BatchStampsEnabled() {
@@ -4111,6 +4119,7 @@ void Recorder::readGpuTiming(Batch& batch) {
     for (std::size_t i = 0; i < hot.size() && i < 12; ++i) AgcDriver::ProfilePrint_nid_no_patch(" %s x%llu %.0fms", Recorder::TimingKeyLabel(hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.count), hot[i].second.ms);
     AgcDriver::ProfilePrint_nid_no_patch("; by class:%s\n", classes.c_str());
     reportCostlyCode(hot, perPresent);
+    if (StampsCanBeEmpty && timingBatches >= EmptyTimingBatches && timingUnionMs < EmptyTimingMsPerBatch * static_cast<double>(timingBatches) && !classTimingEmpty.exchange(true, std::memory_order_relaxed)) AgcDriver::ProfilePrint_nid_no_patch("[gputime] the stamps of this driver measure almost nothing; only whole batches are timed from now on\n");
     timingByKey.clear();
     timingProgramMs = timingClassMs = timingUnionMs = timingBatchMs = timingUnsampledBatchMs = 0;
     timingBatches = 0;

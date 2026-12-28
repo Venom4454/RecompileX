@@ -383,8 +383,17 @@ The MoltenVK change splits Metal's 32 KiB of threadgroup memory in fixed halves 
 a mesh shader's shared variables and its outputs. The script makes it report the whole
 amount for each, because the sum depends on the shader; Metal refuses a pipeline that
 needs more in total.
-[`forget_failed_conversions.py`](../../tools/ios/forget_failed_conversions.py) makes MoltenVK
-drop a failed shader conversion instead of saving its empty result. Two more scripts change SPIRV-Cross:
+[`trim_shader_cache.py`](../../tools/ios/trim_shader_cache.py) makes MoltenVK drop a failed
+shader conversion instead of saving its empty result, compress the Metal source that an older
+cache holds as plain text, and compile a stored shader when a pipeline first uses it instead of
+compiling all of them while the cache loads.
+[`order_passes.py`](../../tools/ios/order_passes.py) changes how passes that share memory stay
+in order. MoltenVK declares every addressable buffer as read and written for each pass; now each
+pass declares one shared 16-byte buffer. A Vulkan barrier no longer ends a compute pass when a
+barrier inside it is enough, one pass instead of four connects a command buffer with the next, and
+command buffers are committed under the lock that guards the residency set. The environment
+variable `RX_LIST_GPU_BUFFERS` (any value) brings the old way back, and *Faster graphics passes*
+in the player's settings sets it when it is off. Two more scripts change SPIRV-Cross:
 [`localize_mesh_outputs.py`](../../tools/ios/localize_mesh_outputs.py) keeps mesh outputs in
 each thread's own memory, and [`keep_loop_values.py`](../../tools/ios/keep_loop_values.py)
 corrects loops that end in more than one block. MoltenVK and SPIRV-Cross are under the
@@ -1647,7 +1656,7 @@ On Linux, linking Dreaming Sarah's objects against the real base with the update
 
 ### When the player opens
 
-1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`, and *Draw on more cores* (`RXDrawOnMoreCores`, on by default), which sets `APS5_DRAW_PIPELINE=1`, `APS5_PIPELINED_DRAWS=32`, `APS5_PIPELINE_DISPATCH=1` and `APS5_PIPELINE_DISPATCH_MISSES=1` for the next game that starts. While a game waits longer than three seconds for a shader pipeline, a note at the bottom of the screen shows how long.
+1. It shows the **game library**: every `Game-<title ID>.dylib`, with the title and `sce_sys/icon0.png` of its data folder, and a legacy `Game.dylib` with `Documents/app0` (hidden when the library also holds that title). A row without data says to add the game's folder to Documents. **Settings** has *Show diagnostics in games*, stored in `NSUserDefaults` as `RXShowDiagnostics`, and *Draw on more cores* (`RXDrawOnMoreCores`, on by default), which sets `APS5_DRAW_PIPELINE=1`, `APS5_PIPELINED_DRAWS=32`, `APS5_PIPELINE_DISPATCH=1` and `APS5_PIPELINE_DISPATCH_MISSES=1` for the next game that starts. *Faster graphics passes* (`RXFasterGraphicsPasses`, on by default) sets `RX_LIST_GPU_BUFFERS=1` when it is off. While a game waits longer than three seconds for a shader pipeline, a note at the bottom of the screen shows how long.
 2. It finds each game's data in `Documents`: a top-level folder or a folder one level down whose `sce_sys/param.json` has the title ID, or `Documents/RecompileX/<title ID>/app0`. `Documents/app0` wins for its title, so existing installs keep working.
 3. Choosing a game sets the game root: `Documents` when the data is `Documents/app0` (so Dreaming Sarah keeps the saves it already has under `Documents/_sd`), otherwise `Documents/RecompileX/<title ID>`, where `app0` is a relative link to the data folder. Each game therefore has its own `_sd`, `run/data` and `run/download0`.
 4. It writes everything the game and the libraries print to `Documents/player.log` (the logs of the three runs before move to `player-previous.log`, `player-previous-2.log` and `player-previous-3.log`), points `ANYPS5_VULKAN_LIBRARY` and `SDL_VULKAN_LIBRARY` at the bundled MoltenVK, makes the game root the working folder, so `/app0` is `<root>/app0`, and loads the game's library.

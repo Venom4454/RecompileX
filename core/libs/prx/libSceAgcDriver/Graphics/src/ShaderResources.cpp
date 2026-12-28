@@ -569,6 +569,14 @@ struct TextureCounters {
     std::atomic<std::uint64_t> ownRefreshes{0};
     std::atomic<std::uint64_t> tablesReused{0};
     std::atomic<std::uint64_t> tableEntryMemoHits{0};
+    std::atomic<std::uint64_t> tablesAbsent{0};
+    std::atomic<std::uint64_t> tablesUnshared{0};
+    std::atomic<std::uint64_t> tablesPending{0};
+    std::atomic<std::uint64_t> tablesChanged{0};
+    std::atomic<std::uint64_t> tablesEvicted{0};
+    std::atomic<std::uint64_t> tablesUnwatched{0};
+    std::atomic<std::uint64_t> tablesReallocated{0};
+    std::atomic<std::uint64_t> tablesStale{0};
     std::atomic<std::uint64_t> tablesReplayed{0};
     std::atomic<std::uint64_t> tablesResolved{0};
     std::atomic<std::uint64_t> tableWritesKept{0};
@@ -636,6 +644,7 @@ void reportTextureCounters() {
     if (nowMs - last < 10000 || !counters.lastReport.compare_exchange_strong(last, nowMs)) return;
     const auto count = [](const std::atomic<std::uint64_t>& value) { return static_cast<unsigned long long>(value.load(std::memory_order_relaxed)); };
     AgcDriver::ProfilePrint_nid_no_patch("[textures] sampled created: %llu from storage images, %llu cleared on the GPU, %llu uploaded on the GPU from host imports, %llu snapshots (%llu snapshot reads over recorded writes inside cachedTexture, %llu storage-path fallbacks); stage-A records %llu: %llu fast hits, %llu full lookups; storage images %llu hits, %llu created, %llu own-object refreshes; image tables %llu reused (%llu found cached by the entry memo), %llu resolved; dynamic-resolution variants: %llu surfaces, %llu entries substituted, %llu entries rejected; %llu one-layer 2D array entries bound to the 2D texture of their surface; untracked snapshots %llu kept by the write-watch hint, %llu compared; views kept through a pending alias: %llu lookups, %llu revalidations\n", count(counters.fromStorage), count(counters.cleared), count(counters.imported), count(counters.snapshots), count(counters.pendingReads), count(counters.storageFallbacks), count(counters.records), count(counters.fastHits), count(counters.fastMisses), count(counters.storageHits), count(counters.storageCreated), count(counters.ownRefreshes), count(counters.tablesReused), count(counters.tableEntryMemoHits), count(counters.tablesResolved), count(counters.variantSurfaces), count(counters.variantSubstituted), count(counters.variantRejected), count(counters.arrayViewsShared), count(counters.untrackedKept), count(counters.untrackedCompared), count(counters.aliasViews), count(counters.aliasRefreshes));
+    AgcDriver::ProfilePrint_nid_no_patch("[textures] image tables replayed: %llu; tables not reused: %llu were not kept, %llu only for their own collect epoch, %llu with GPU results pending, %llu with changed memory, %llu whose texture left the cache; kept tables dropped: %llu after a watch ended, %llu after an allocation, %llu after another surface change\n", count(counters.tablesReplayed), count(counters.tablesAbsent), count(counters.tablesUnshared), count(counters.tablesPending), count(counters.tablesChanged), count(counters.tablesEvicted), count(counters.tablesUnwatched), count(counters.tablesReallocated), count(counters.tablesStale));
     AgcDriver::ProfilePrint_nid_no_patch("[textures] page digests: %llu snapshots made as page digests, %llu snapshot compares against page digests\n", count(counters.digested), count(counters.digestCompares));
 }
 
@@ -2992,7 +3001,7 @@ struct ReusedTable {
     std::vector<std::uint32_t> order;
 };
 
-constexpr std::size_t ReusedTableCount = 4;
+constexpr std::size_t ReusedTableCount = 12;
 
 struct ReusedTableCache {
     ReusedTableCache() { tables.reserve(ReusedTableCount + 1); }
@@ -3015,11 +3024,20 @@ std::unique_ptr<ReusedTable> TakeReusedTable(VkDevice device, const ShaderRecomp
     auto& cache = ReusedTables();
     const std::lock_guard lock(cache.mutex);
     const auto state = CurrentTableState();
-    std::erase_if(cache.tables, [&](const auto& table) { return table->state != state; });
+    auto& counters = TextureCounts();
+    std::erase_if(cache.tables, [&](const auto& table) {
+        if (table->state == state) return false;
+        (table->state.unwatched != state.unwatched ? counters.tablesUnwatched : table->state.allocations != state.allocations ? counters.tablesReallocated : counters.tablesStale).fetch_add(1, std::memory_order_relaxed);
+        return true;
+    });
     const auto found = std::find_if(cache.tables.begin(), cache.tables.end(), [&](const auto& table) {
         return (table->collectEpoch == epoch || table->shareable) && SameTable(*table, device, binding);
     });
-    if (found == cache.tables.end()) return nullptr;
+    if (found == cache.tables.end()) {
+        const bool kept = std::any_of(cache.tables.begin(), cache.tables.end(), [&](const auto& table) { return SameTable(*table, device, binding); });
+        (kept ? counters.tablesUnshared : counters.tablesAbsent).fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
     auto table = std::move(*found);
     cache.tables.erase(found);
     return table;
@@ -3031,16 +3049,24 @@ bool TableCurrent(ReusedTable& table) {
     const bool collect = epoch != table.collectEpoch || since > table.collectSince;
     if (collect) {
         for (const auto& query : table.queries) {
-            if (!HostOnlySampleRanges(query.address, query.bytes).empty() || !FlushDepthPlanes(query.address, query.bytes).empty()) return false;
-            if (GuestMemory::CollectWrites(query.address, query.bytes) == 0) return false;
+            if (!HostOnlySampleRanges(query.address, query.bytes).empty() || !FlushDepthPlanes(query.address, query.bytes).empty() || GuestMemory::CollectWrites(query.address, query.bytes) == 0) {
+                TextureCounts().tablesChanged.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
         }
     }
     const auto serial = StorageTexture::PendingSerial();
     if (serial != table.pendingSerial) {
-        if (StorageTexture::AnyPendingOverlaps(table.ranges) || StorageTexture::PendingSerial() != serial) return false;
+        if (StorageTexture::AnyPendingOverlaps(table.ranges) || StorageTexture::PendingSerial() != serial) {
+            TextureCounts().tablesPending.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
         table.pendingSerial = serial;
     }
-    if (!GuestMemory::UnchangedSinceAll(table.queries) || table.state != CurrentTableState()) return false;
+    if (!GuestMemory::UnchangedSinceAll(table.queries) || table.state != CurrentTableState()) {
+        TextureCounts().tablesChanged.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
     table.collectEpoch = epoch;
     table.collectSince = since;
     return true;
@@ -3062,6 +3088,7 @@ bool CachedTableTextures(ReusedTable& table, std::vector<std::shared_ptr<Texture
             const auto it = findTexture(cache, element.key);
             if (it == cache.entries.end() || it->texture != element.texture.lock()) {
                 entries.clear();
+                TextureCounts().tablesEvicted.fetch_add(1, std::memory_order_relaxed);
                 return false;
             }
             entries.push_back(it);

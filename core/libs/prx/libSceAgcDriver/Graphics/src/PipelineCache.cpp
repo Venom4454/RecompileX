@@ -161,6 +161,11 @@ PipelineCache::PipelineCache(const Context& context, const VkPhysicalDevicePrope
         result = create(context.device, &info, nullptr, &cache);
     }
     Check(result, "vkCreatePipelineCache");
+    if (loadedBytes != 0) {
+        loadedBytes = heldBytes(cache, loadedBytes);
+        loadedFloor = loadedBytes;
+        if (loadedBytes < settledBytes) std::fprintf(stderr, "[pipeline-cache] the driver holds the %.1f KiB in %.1f KiB\n", static_cast<double>(settledBytes) / 1024.0, static_cast<double>(loadedBytes) / 1024.0);
+    }
     try {
         if (!path.empty() && saving) saver = Libc::StartHostThread([this] { run(); });
     } catch (...) {
@@ -180,6 +185,13 @@ PipelineCache::~PipelineCache() {
         save(true, true);
     }
     context.Function<PFN_vkDestroyPipelineCache>("vkDestroyPipelineCache")(context.device, cache, nullptr);
+}
+
+std::size_t PipelineCache::heldBytes(VkPipelineCache held, std::size_t stored) const {
+    if (!driverPacksData) return stored;
+    std::size_t bytes = 0;
+    if (context.Function<PFN_vkGetPipelineCacheData>("vkGetPipelineCacheData")(context.device, held, &bytes, nullptr) != VK_SUCCESS || bytes == 0) return stored;
+    return std::min(bytes, stored);
 }
 
 std::span<const std::byte> PipelineCache::File::Payload() const {
@@ -341,7 +353,7 @@ void PipelineCache::save(bool final, bool waitForPipelines) try {
         return;
     }
     if (disk.state == FileState::Invalid) std::fprintf(stderr, "[pipeline-cache] replacing %s: %s\n", path.string().c_str(), disk.invalidReason);
-    std::size_t floor = fileUnchanged ? std::max<std::size_t>(loadedBytes, settledFile->dataBytes) : 0;
+    std::size_t floor = fileUnchanged ? loadedFloor.value_or(std::max<std::size_t>(loadedBytes, settledFile->dataBytes)) : 0;
     VkPipelineCache merged = VK_NULL_HANDLE;
     bool mergedWithFile = false;
     struct DestroyMerged {
@@ -361,7 +373,7 @@ void PipelineCache::save(bool final, bool waitForPipelines) try {
         info.pInitialData = data.data();
         const auto result = context.Function<PFN_vkCreatePipelineCache>("vkCreatePipelineCache")(context.device, &info, nullptr, &merged);
         if (result == VK_SUCCESS) {
-            floor = std::max(loadedBytes, data.size());
+            floor = std::max(loadedBytes, heldBytes(merged, data.size()));
             mergedWithFile = true;
         } else {
             merged = VK_NULL_HANDLE;
@@ -475,6 +487,7 @@ void PipelineCache::save(bool final, bool waitForPipelines) try {
         }
     }
     settle(header);
+    loadedFloor.reset();
     if (source == cache) holdsFile = true;
     if (retried) std::fprintf(stderr, "[pipeline-cache] saved after a skipped save: %.1f KiB to %s in %.1f ms\n", static_cast<double>(size) / 1024.0, path.string().c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     else if (final || profiling()) std::fprintf(stderr, "[pipeline-cache] saved %.1f KiB to %s in %.1f ms%s%s%s\n", static_cast<double>(size) / 1024.0, path.string().c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(), mergedWithFile ? " (merged with the file)" : "", throughMapping ? " (written through a mapped file)" : "", final ? " (teardown)" : "");

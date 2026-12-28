@@ -61,6 +61,12 @@ private:
     File readFile() const;
     std::optional<FileHeader> readHeader() const;
     void load(std::vector<std::byte>& initialData);
+    std::size_t heldBytes(VkPipelineCache held, std::size_t stored) const;
+#ifdef __APPLE__
+    static inline bool driverPacksData = true;
+#else
+    static inline bool driverPacksData = false;
+#endif
     void save(bool final, bool waitForPipelines);
     static std::chrono::seconds SaveInterval();
     static bool WorthSaving(std::size_t savedBytes, std::size_t bytes, std::chrono::steady_clock::duration since);
@@ -74,6 +80,7 @@ private:
     bool holdsFile = false;
     bool saving = true;
     std::size_t loadedBytes = 0;
+    std::optional<std::size_t> loadedFloor;
     std::size_t settledBytes = 0;
     std::chrono::steady_clock::time_point savedAt = std::chrono::steady_clock::now();
     std::optional<FileHeader> settledFile;
@@ -91,6 +98,9 @@ struct PipelineCacheTestAccess {
     }
     static std::chrono::seconds SaveInterval() {
         return PipelineCache::SaveInterval();
+    }
+    static void DriverPacksData(bool packs) {
+        PipelineCache::driverPacksData = packs;
     }
     static bool HasHeader(const PipelineCache& cache) {
         return cache.readHeader().has_value();

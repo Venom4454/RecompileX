@@ -100,6 +100,9 @@ reset or discard unique commits or edits to recover repository access.
 
 ## Current tasks — PRAGMATA runtime (P0); Preview 4 suspended
 
+- **Release rule (user, December 27).** Each release brings at least one newly confirmed game, unless it is a larger feature
+  release. Preview 4 and the website wait for PRAGMATA: it must start reliably, reach gameplay without a stop and run at
+  a frame rate the user is happy with.
 - **P0 — Player build with less wired memory on the Mac.** With the user's approval, run
   `bash "$HOME/recompilex-build.sh" player` and install the IPA together with tweak version 23.
 - **P0 — PRAGMATA: the very large programs at the start of a new game.** Metal builds them: 1,339,897 SPIR-V words
@@ -122,24 +125,23 @@ reset or discard unique commits or edits to recover repository access.
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
   fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
-- **P0 — PRAGMATA: leave the options and start a new game.** The compute program that MoltenVK refused is converted again
-  before the next start. If a program is still refused, the log now has the converter's reason on every start, and the
-  program's code after the first refusal: convert it on Linux with the changed SPIRV-Cross.
-- **P0 — PRAGMATA: the first start after the new conversion.** Programs that choose between lane results are converted
-  again once. Compare the Moon, the keys of the ray tracing trees and the picture before and after. The old conversions
-  stay in the pipeline cache unused, about a quarter of its 45 MB of text in memory; drop them once memory needs it.
-- **PRAGMATA: a cheaper order between passes.** MoltenVK lists every addressable buffer for each pass, about 20 us per submit
-  and part of the 4 of ten seconds its thread takes. Without the list, passes ran out of order. One buffer that every
-  pass declares as read and written may be enough. First show it on the Mac, with a chain of dispatches that reach
-  memory only through addresses: a clear, a scan whose groups wait for each other, and a sort in eight passes. Compare
-  the list, the one buffer and the fences alone.
-- **P0, first priority — PRAGMATA: frame rate.** The title screen still runs at 2.3 to 2.9 frames a second
-  (`5899c1984cc`, 2.7 with `af4117229d9`). In the log look at:
+- **P0 — PRAGMATA: load a new game.** The 16:34 run stopped there for GPU memory. Look for `[working-set]`: the driver now
+  makes room from 7,680 MiB on. If it says `without enough room`, the imports of title memory (5.0 GB) are next.
+- **P0 — PRAGMATA: the picture after the new conversion.** Compare the Moon, the keys of the ray tracing trees and the
+  picture before and after.
+- **P0 — PRAGMATA: does the new order between passes hold?** The log says `graphics passes are ordered by one shared buffer`.
+  If a program is reported with `left a loop that did not end`, the GPU hangs or the picture has new faults, repeat the
+  run with *Faster graphics passes* off. If only the new way fails, compare the list, the shared buffer and the fences on
+  the Mac, with a clear, a scan whose groups wait for each other and a sort in eight passes that use only addresses.
+- **P0 — PRAGMATA: texture tables.** Look at `[textures] image tables replayed`: the counts after it say why a table was
+  resolved again. In the 16:34 run it happened about five times a frame, 10 ms each.
+- **P0, first priority — PRAGMATA: frame rate.** The title screen runs at 3.0 to 3.2 frames a second
+  (`e48c2601a7e`), and at about 2 with "prioritize frame rate". In the log look at:
   - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
   - `[draw] pipelined`: the time per recorded draw (665 us before) and the drains of the queue.
   - `[present]`: the GPU's share of a frame (118 to 160 of 380 ms now, 20 to 50 before).
   - `[refresh-waits]`: images that still wait for the GPU. There is no such line when none did.
-  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them (6 to 7 of ten seconds in the 13:15 log).
+  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them (7.3 of ten seconds in the 16:34 log).
 
   Compile the driver for the A12 and newer (`-march=armv8.3-a`, for faster atomic operations) together with the next
   change that discards the stored shaders: the instruction set is part of their key.
@@ -172,8 +174,7 @@ reset or discard unique commits or edits to recover repository access.
 - **PRAGMATA: about 0.2 GB of Metal memory without an owner.** Another 0.4 GB were second copies of depth
   images and are gone. It is not leftover shader text: at the
   end of the 13:15 run the heap samples show 45 MB for the Metal source that MoltenVK's pipeline
-  cache keeps and 42 MB inside Metal itself. `MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM` would shrink
-  the first part, but only for shaders converted from then on. Measure the pipelines next.
+  cache keeps and 42 MB inside Metal itself. The first part is compressed now. Measure the pipelines next.
 - **PRAGMATA: images over empty memory.** Creating an image imports its memory and so takes it into
   use, although its first contents are zeros. In the 14:41 run images took about 430 MB this way, and
   one sampled array of 128 MiB another 112 MB; at the end some 400 MB there still held only zeros.
