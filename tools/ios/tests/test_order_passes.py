@@ -70,7 +70,7 @@ class OrderPassesTests(unittest.TestCase):
 
     def test_the_library_build_uses_it_and_rebuilds_when_it_changes(self):
         script = (ROOT / "tools/ios/build-moltenvk.sh").read_text(encoding="utf-8")
-        self.assertIn('"$loop_values" "$shader_cache" "$pass_order" "$tessellation"; }', script)
+        self.assertIn('"$loop_values" "$shader_cache" "$pass_order" "$tessellation" "$precise_math"; }', script)
         place = script.index('python3 "$pass_order" "$work/MoltenVK"')
         self.assertLess(place, script.index("./fetchDependencies"))
         self.assertGreater(place, script.index('checkout "$work/MoltenVK"'))

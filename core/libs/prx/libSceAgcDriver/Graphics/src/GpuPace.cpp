@@ -116,7 +116,7 @@ void GpuPace::OverrideSlowBatchForTest(std::optional<std::chrono::milliseconds> 
     slowBatchForTest.store(slowBatch ? slowBatch->count() : NoOverride, std::memory_order_relaxed);
 }
 
-void GpuPace::Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at, std::vector<GpuDraw> drawn) {
+void GpuPace::Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at, std::vector<GpuDraw> drawn, bool costed) {
     std::lock_guard lock(mutex);
     for (const auto& ran : work) {
         trail.push_back(ran);
@@ -125,7 +125,7 @@ void GpuPace::Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::ui
     }
     if (trail.size() > KeptTrail) trail.erase(trail.begin(), trail.end() - KeptTrail);
     if (recent.size() > KeptRecent) recent.erase(recent.begin(), recent.end() - KeptRecent);
-    entries.push_back({serial, std::move(work), draws, at, std::move(drawn)});
+    entries.push_back({serial, std::move(work), draws, at, std::move(drawn), costed});
 }
 
 void GpuPace::Completed(std::uint64_t serial, Clock::time_point at) {
@@ -141,7 +141,37 @@ void GpuPace::Completed(std::uint64_t serial, Clock::time_point at) {
     entries.erase(entries.begin(), end);
 }
 
+void GpuPace::addCost(std::deque<Entry>::const_iterator begin, std::deque<Entry>::const_iterator end, Clock::duration duration) {
+    if (!std::all_of(begin, end, [](const Entry& entry) { return entry.costed; })) {
+        if (costs.empty()) return;
+        costsDone.clear();
+        for (auto& [what, cost] : costs) costsDone.push_back(std::move(cost));
+        costs.clear();
+        std::ranges::sort(costsDone, [](const Cost& left, const Cost& right) { return left.milliseconds > right.milliseconds; });
+        return;
+    }
+    std::string what;
+    for (auto entry = begin; entry != end; ++entry) {
+        const auto commands = entry->work.size() + entry->draws;
+        if (!what.empty()) what += " + ";
+        if (commands > 1) what += std::to_string(commands) + " commands together";
+        else if (!entry->work.empty()) what += "dispatch " + describe(entry->work.front());
+        else if (!entry->drawn.empty()) what += "draw " + describe(entry->drawn.front(), {});
+        else what += "copies and labels";
+    }
+    auto& cost = costs[what];
+    cost.what = what;
+    cost.milliseconds += milliseconds(duration);
+    ++cost.batches;
+}
+
+std::vector<GpuPace::Cost> GpuPace::TakeCosts() {
+    std::lock_guard lock(mutex);
+    return std::exchange(costsDone, {});
+}
+
 void GpuPace::settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>::const_iterator end, Clock::duration duration, Clock::time_point at) {
+    addCost(begin, end, duration);
     const bool slow = duration >= slowBatch;
     const bool fast = duration < slowBatch / FastShare;
     std::unordered_map<std::uint64_t, std::pair<const GpuWork*, std::uint32_t>> ran;

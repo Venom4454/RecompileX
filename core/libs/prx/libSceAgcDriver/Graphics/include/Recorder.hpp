@@ -1201,6 +1201,11 @@ private:
     std::uint64_t heldSerial = 0;
     struct ProgressWatcher;
     std::shared_ptr<GpuPace> pace;
+    std::chrono::steady_clock::time_point costedAt = std::chrono::steady_clock::now();
+    std::uint64_t costedPresent = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t seenPresent = 0;
+    bool costsCommands();
+    void reportCosts();
     std::unique_ptr<ProgressWatcher> progressWatcher;
     // Identity for a thread that released the mutex around a wait (syncThroughUnlocked): the
     // recorder may have been torn down meanwhile, so it is looked up by this id, not by pointer.

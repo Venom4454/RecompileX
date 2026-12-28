@@ -446,8 +446,33 @@ void IndirectAndSmallDispatchesStayWhole() {
 
 }
 
+void CommandsOfOneFrameAreCosted() {
+    Gpu gpu(Slow);
+    const auto run = [&](std::vector<GpuWork> work, std::vector<GpuDraw> drawn, long long milliseconds, bool costed) {
+        const auto draws = static_cast<std::uint32_t>(drawn.size());
+        gpu.pace.Submitted(++gpu.serial, std::move(work), draws, gpu.now, std::move(drawn), costed);
+        gpu.now += std::chrono::milliseconds(milliseconds);
+        gpu.pace.Completed(gpu.serial, gpu.now);
+    };
+    run({{1, 8, 8, 1, false, 100}}, {}, 50, false);
+    run({{1, 8, 8, 1, false, 100}}, {}, 7, true);
+    run({}, {}, 2, true);
+    run({}, {{0x10, 0x20, 3, 1}}, 11, true);
+    run({}, {}, 3, true);
+    Expect(gpu.pace.TakeCosts().empty(), "costs were reported before the frame was over");
+    run({{1, 8, 8, 1, false, 100}, {2, 1, 1, 1, false, 100}}, {}, 90, false);
+    const auto costs = gpu.pace.TakeCosts();
+    Expect(costs.size() == 3, "the frame has " + std::to_string(costs.size()) + " kinds of commands");
+    if (costs.size() != 3) return;
+    Expect(costs[0].milliseconds == 11.0 && costs[0].what.find("draw") == 0 && costs[0].what.find("pixel 20") != std::string::npos, "the longest command is " + costs[0].what);
+    Expect(costs[1].milliseconds == 7.0 && costs[1].what.find("dispatch 0x1 8x8x1") == 0, "the second command is " + costs[1].what);
+    Expect(costs[2].milliseconds == 5.0 && costs[2].batches == 2 && costs[2].what == "copies and labels", "the copies are " + costs[2].what);
+    Expect(gpu.pace.TakeCosts().empty(), "costs were reported twice");
+}
+
 int main() {
     FastBatchesStayTogether();
+    CommandsOfOneFrameAreCosted();
     SlowProgramStaysAlone();
     ProgramThatGrowsIsFound();
     WaitingBehindAnotherBatchIsNotCounted();

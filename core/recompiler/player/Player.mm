@@ -39,6 +39,8 @@ std::atomic<std::uint64_t> presentedFrames{0};
 NSString* const DiagnosticsKey = @"RXShowDiagnostics";
 NSString* const DrawThreadsKey = @"RXDrawOnMoreCores";
 NSString* const GraphicsPassesKey = @"RXFasterGraphicsPasses";
+NSString* const DisplayRateKey = @"RXHoldDisplayRate";
+NSString* const ShaderMathKey = @"RXFasterShaderMath";
 NSString* const HiddenGamesKey = @"RXHiddenGames";
 NSString* const FileGamePrefix = @"RecompileX-Game-";
 NSString* const FileGameSuffix = @".dylib.disabled";
@@ -665,7 +667,76 @@ BOOL AttachWindow(UIWindow* window) {
 
 @end
 
+@interface RxShaderMath : NSObject
+@end
+
+@implementation RxShaderMath
+
++ (BOOL)enabled {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:ShaderMathKey];
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:ShaderMathKey];
+}
+
++ (void)apply {
+    const BOOL enabled = [RxShaderMath enabled];
+    Report(enabled ? @"shaders use the phone's own rules for numbers" : @"shaders imitate the console's rules for numbers");
+    if (!enabled) return;
+    setenv("APS5_FAST_F32", "1", 0);
+    setenv("APS5_HOST_F16_NANS", "1", 0);
+    setenv("APS5_SHADER_CACHE_NO_PRUNE", "1", 0);
+}
+
+@end
+
+@interface RxDisplayRate : NSObject
+@property(nonatomic, strong) CADisplayLink* link;
+@property(nonatomic, assign) NSUInteger refreshes;
+@property(nonatomic, assign) CFTimeInterval countedFrom;
+@end
+
+@implementation RxDisplayRate
+
++ (BOOL)enabled {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    return [defaults objectForKey:DisplayRateKey] == nil || [defaults boolForKey:DisplayRateKey];
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:DisplayRateKey];
+}
+
+- (void)holdOnScreen:(UIScreen*)screen {
+    if (self.link != nil) return;
+    if (![RxDisplayRate enabled]) {
+        Report(@"iOS chooses the display's refresh rate");
+        return;
+    }
+    constexpr float Least = 80;
+    const float most = static_cast<float>(screen.maximumFramesPerSecond);
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(refresh:)];
+    self.link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(Least, most), most, most);
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    Report([NSString stringWithFormat:@"the display is asked to stay at %.0f Hz", most]);
+}
+
+- (void)refresh:(CADisplayLink*)link {
+    constexpr CFTimeInterval Between = 30;
+    if (self.countedFrom == 0) self.countedFrom = link.timestamp;
+    ++self.refreshes;
+    const CFTimeInterval elapsed = link.timestamp - self.countedFrom;
+    if (elapsed < Between) return;
+    Report([NSString stringWithFormat:@"the display refreshed at %.1f Hz", static_cast<double>(self.refreshes - 1) / elapsed]);
+    self.refreshes = 1;
+    self.countedFrom = link.timestamp;
+}
+
+@end
+
 @interface RxBuildNotice : NSObject
+@property(nonatomic, assign) NSUInteger preparing;
 @property(nonatomic, strong) UIWindow* window;
 @property(nonatomic, strong) UILabel* label;
 @property(nonatomic, strong) NSTimer* timer;
@@ -705,6 +776,17 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (void)update {
     constexpr std::uint32_t Noticeable = 3;
+    constexpr NSUInteger LongStart = 6;
+    static std::uint32_t (*prepared)(std::uint32_t*) = nullptr;
+    if (prepared == nullptr) prepared = reinterpret_cast<std::uint32_t (*)(std::uint32_t*)>(dlsym(RTLD_DEFAULT, "AgcDriverPipelinesPrepared_nid_no_patch"));
+    std::uint32_t total = 0;
+    const std::uint32_t done = prepared != nullptr ? prepared(&total) : 0;
+    self.preparing = total != 0 ? self.preparing + 1 : 0;
+    if (self.preparing > LongStart) {
+        self.label.text = [NSString stringWithFormat:@"  Preparing shaders: %u of %u  \n  This happens once after some updates. The game starts when it is done.  ", static_cast<unsigned>(done), static_cast<unsigned>(total)];
+        self.window.hidden = NO;
+        return;
+    }
     static std::uint32_t (*running)() = nullptr;
     if (running == nullptr) running = reinterpret_cast<std::uint32_t (*)()>(dlsym(RTLD_DEFAULT, "AgcDriverPipelineBuildSeconds_nid_no_patch"));
     const std::uint32_t seconds = running != nullptr ? running() : 0;
@@ -789,7 +871,7 @@ BOOL AttachWindow(UIWindow* window) {
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section != 0) return 3;
+    if (section != 0) return 5;
     return self.games.count > 0 ? static_cast<NSInteger>(self.games.count) : 1;
 }
 
@@ -799,21 +881,22 @@ BOOL AttachWindow(UIWindow* window) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"Copy each game's folder, the one with eboot.bin and sce_sys, into this app's Documents folder. Swipe left on a game to remove it. Pull down to refresh.";
-    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\"; both count from the next start.";
+    return @"In a game, tap the screen with three fingers for the RecompileX menu: display size, diagnostics and quitting to this library. If a game stops or shows a wrong picture, switch \"Faster graphics passes\" off first, then \"Draw on more cores\". All switches except diagnostics count from the next start.\n\n\"Faster shader math\" makes a game's shaders smaller. The first start with it prepares all of them again, which can take many minutes and needs more storage. The present ones are kept, so switching it off brings them back at once.";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"setting" forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
-        const BOOL threads = indexPath.row == 1;
-        const BOOL passes = indexPath.row == 2;
-        content.text = threads ? @"Draw on more cores" : passes ? @"Faster graphics passes" : @"Show diagnostics in games";
+        NSArray<NSString*>* names = @[@"Show diagnostics in games", @"Draw on more cores", @"Faster graphics passes", @"Hold the display at its maximum rate", @"Faster shader math"];
+        const BOOL states[] = {[RxDiagnostics enabled], [RxDrawThreads enabled], [RxGraphicsPasses enabled], [RxDisplayRate enabled], [RxShaderMath enabled]};
+        const SEL actions[] = {@selector(toggleDiagnostics:), @selector(toggleDrawThreads:), @selector(toggleGraphicsPasses:), @selector(toggleDisplayRate:), @selector(toggleShaderMath:)};
+        content.text = names[static_cast<NSUInteger>(indexPath.row)];
         cell.contentConfiguration = content;
         UISwitch* toggle = [[UISwitch alloc] init];
-        toggle.on = threads ? [RxDrawThreads enabled] : passes ? [RxGraphicsPasses enabled] : [RxDiagnostics enabled];
+        toggle.on = states[indexPath.row];
         toggle.onTintColor = AccentColor();
-        [toggle addTarget:self action:threads ? @selector(toggleDrawThreads:) : passes ? @selector(toggleGraphicsPasses:) : @selector(toggleDiagnostics:) forControlEvents:UIControlEventValueChanged];
+        [toggle addTarget:self action:actions[indexPath.row] forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.backgroundColor = PanelColor();
@@ -926,6 +1009,14 @@ BOOL AttachWindow(UIWindow* window) {
     [RxGraphicsPasses setEnabled:toggle.on];
 }
 
+- (void)toggleDisplayRate:(UISwitch*)toggle {
+    [RxDisplayRate setEnabled:toggle.on];
+}
+
+- (void)toggleShaderMath:(UISwitch*)toggle {
+    [RxShaderMath setEnabled:toggle.on];
+}
+
 @end
 
 @interface RxPlayerDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate>
@@ -934,6 +1025,7 @@ BOOL AttachWindow(UIWindow* window) {
 @property(nonatomic, strong) RxGame* game;
 @property(nonatomic, strong) RxDiagnostics* diagnostics;
 @property(nonatomic, strong) RxBuildNotice* buildNotice;
+@property(nonatomic, strong) RxDisplayRate* displayRate;
 @property(nonatomic, strong) UIWindow* menuWindow;
 @property(nonatomic, strong) NSHashTable<UIWindow*>* watchedWindows;
 @property(nonatomic, strong) UIView* displayParent;
@@ -951,6 +1043,7 @@ BOOL AttachWindow(UIWindow* window) {
     self.watchedWindows = [NSHashTable weakObjectsHashTable];
     self.diagnostics = [[RxDiagnostics alloc] init];
     self.buildNotice = [[RxBuildNotice alloc] init];
+    self.displayRate = [[RxDisplayRate alloc] init];
     UIWindowScene* scene = ActiveWindowScene();
     self.window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -1323,6 +1416,7 @@ BOOL AttachWindow(UIWindow* window) {
     [self keepGameMemoryInFile];
     [RxDrawThreads apply];
     [RxGraphicsPasses apply];
+    [RxShaderMath apply];
     if (NSString* roots = [NSBundle.mainBundle pathForResource:@"TrustedRoots" ofType:@"pem"]; roots != nil) setenv("SSL_CERT_FILE", roots.fileSystemRepresentation, 0);
     if (chdir(root.fileSystemRepresentation) != 0) {
         [self report:@"Cannot open the game's folder."];
@@ -1352,6 +1446,7 @@ BOOL AttachWindow(UIWindow* window) {
     [self watchWindows];
     if ([RxDiagnostics enabled]) [self.diagnostics showInScene:self.window.windowScene];
     [self.buildNotice watchInScene:self.window.windowScene];
+    [self.displayRate holdOnScreen:self.window.windowScene.screen ?: UIScreen.mainScreen];
     self.threadReports = StartThreadReports();
     std::fprintf(stderr, "player: starting the game at %#llx\n", static_cast<unsigned long long>(*base + *entry));
     start(RunGuest, guestArguments.data());

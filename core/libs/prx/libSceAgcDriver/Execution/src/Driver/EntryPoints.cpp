@@ -8,6 +8,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PictureReport.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RefusedPipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
@@ -264,6 +265,12 @@ extern "C" bool AgcDriverPictureReportPending_nid_no_patch() {
 
 extern "C" std::uint32_t AgcDriverPipelineBuildSeconds_nid_no_patch() noexcept {
     return static_cast<std::uint32_t>(AgcDriver::Graphics::RefusedPipelineBuild::LongestRunning().count());
+}
+
+extern "C" std::uint32_t AgcDriverPipelinesPrepared_nid_no_patch(std::uint32_t* total) noexcept {
+    const auto progress = AgcDriver::Graphics::PipelineJournalReplayProgress();
+    *total = progress.total;
+    return progress.prepared;
 }
 
 extern "C" void AgcDriverDrawProfileTotals_nid_no_patch(AgcDriver::DrawProfileTotals* totals) {

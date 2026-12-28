@@ -92,10 +92,16 @@ public:
 
     using ReadArguments = std::function<bool(std::uint64_t, std::span<std::uint32_t>)>;
 
-    void Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at, std::vector<GpuDraw> drawn = {});
+    void Submitted(std::uint64_t serial, std::vector<GpuWork> work, std::uint32_t draws, Clock::time_point at, std::vector<GpuDraw> drawn = {}, bool costed = false);
     void Completed(std::uint64_t serial, Clock::time_point at);
     bool Alone(const GpuWork& work) const;
     bool Untried(std::uint64_t program) const;
+    struct Cost {
+        std::string what;
+        double milliseconds = 0.0;
+        std::uint32_t batches = 0;
+    };
+    std::vector<Cost> TakeCosts();
     std::uint32_t Parts(const GpuWork& work) const;
     bool TakeReport(std::uint64_t program);
     std::string Unfinished(Clock::time_point now) const;
@@ -113,6 +119,7 @@ private:
         std::uint32_t draws;
         Clock::time_point submittedAt;
         std::vector<GpuDraw> drawn;
+        bool costed = false;
     };
     struct Group {
         std::vector<Entry> batches;
@@ -138,6 +145,7 @@ private:
     static std::array<std::uint64_t, 4> tuningKey(const GpuWork& work) { return {work.program, work.x, work.y, work.z}; }
     std::vector<GpuWork> lastWorks(std::uint64_t code) const;
     void tune(const GpuWork& work, Clock::duration duration);
+    void addCost(std::deque<Entry>::const_iterator begin, std::deque<Entry>::const_iterator end, Clock::duration duration);
     void settle(std::deque<Entry>::const_iterator begin, std::deque<Entry>::const_iterator end, Clock::duration duration, Clock::time_point at);
 
     const std::chrono::milliseconds slowBatch;
@@ -150,6 +158,8 @@ private:
     std::unordered_map<std::uint64_t, Program> programs;
     std::unordered_set<std::uint64_t> reports;
     std::map<std::array<std::uint64_t, 4>, Tuning> tunings;
+    std::map<std::string, Cost> costs;
+    std::vector<Cost> costsDone;
     std::atomic<std::size_t> alone{0};
     std::recursive_timed_mutex lostMutex;
     bool lost = false;

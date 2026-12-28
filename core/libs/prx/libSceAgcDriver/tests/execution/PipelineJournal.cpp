@@ -538,6 +538,7 @@ void HeldModuleTests() {
     SetEnvironment("APS5_PIPELINE_JOURNAL_THREADS", "2");
     Require(replayed.journal.loadedRecipes == programs + 2 && replayed.journal.loadedModules == programs + 3 && replayed.journal.droppedRecords == 0, "the journal does not hold the 16 compute programs beside the first two pipelines");
     Require(replayed.journal.replayedCompute - before.journal.replayedCompute == programs + 1 && replayed.journal.replayedGraphics - before.journal.replayedGraphics == 1 && replayed.journal.replayRejected == before.journal.replayRejected && replayed.journal.replayFailed == before.journal.replayFailed, "the one-thread replay did not build every recorded pipeline");
+    Require(AgcDriver::Graphics::PipelineJournalReplayProgress().total == 0, "a finished replay still reports progress");
     const auto held = replayed.journal.replayHeldPeakBytes;
     Require(held > 0 && held * 4 < replayed.journal.loadedBytes, "the one-thread replay held " + std::to_string(held) + " bytes of modules at once from a " + std::to_string(replayed.journal.loadedBytes) + "-byte journal");
 }

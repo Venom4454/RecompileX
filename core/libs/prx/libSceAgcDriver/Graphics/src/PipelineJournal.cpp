@@ -1319,6 +1319,7 @@ struct ReplayCounters {
     std::atomic<std::uint64_t> graphics{0}, compute{0}, present{0}, skipped{0}, rejected{0}, failed{0};
     std::atomic<std::uint64_t> held{0}, heldPeak{0};
     std::atomic<std::uint32_t> threads{0};
+    std::atomic<std::uint32_t> done{0}, total{0};
     std::atomic<double> ms{0};
 };
 
@@ -1390,6 +1391,8 @@ private:
                     journal.entries = std::move(kept);
                 }
                 loaded = std::move(journal);
+                replayCounters().done.store(0, std::memory_order_relaxed);
+                replayCounters().total.store(static_cast<std::uint32_t>(loaded.entries.size()), std::memory_order_relaxed);
             } catch (const std::exception& error) {
                 std::fprintf(stderr, "[pipeline-journal] cannot load %s: %s\n", Journal::Instance().Path().string().c_str(), error.what());
             }
@@ -1398,6 +1401,9 @@ private:
             if (cancelled.load(std::memory_order_relaxed)) break;
             const auto index = cursor.fetch_add(1, std::memory_order_relaxed);
             if (index >= loaded.entries.size()) break;
+            struct Counted {
+                ~Counted() { replayCounters().done.fetch_add(1, std::memory_order_relaxed); }
+            } counted;
             try {
                 replay(loaded.entries[index]);
             } catch (const PipelineRefused& error) {
@@ -1416,6 +1422,7 @@ private:
             loaded = LoadedJournal{};
             const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             replayCounters().ms.store(ms, std::memory_order_relaxed);
+            replayCounters().total.store(0, std::memory_order_relaxed);
             finished.store(true, std::memory_order_release);
             ReportPipelineJournal();
         }
@@ -1781,6 +1788,11 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> ReadJournalComputeModul
 
 void RecordComputePipeline(const ShaderRecompiler::RecompileResult& shader, bool pushConstants) {
     Journal::Instance().RecordCompute(shader, pushConstants);
+}
+
+PipelineJournalProgress PipelineJournalReplayProgress() noexcept {
+    const auto total = replayCounters().total.load(std::memory_order_relaxed);
+    return {std::min(replayCounters().done.load(std::memory_order_relaxed), total), total};
 }
 
 void FlushPipelineJournal() {

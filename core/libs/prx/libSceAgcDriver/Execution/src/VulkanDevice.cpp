@@ -3380,8 +3380,10 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->probingFloatControls = true;
         const auto probe = ProbeFloat16HostNans(*this, Target());
         state->probingFloatControls = false;
-        state->float16HostNans = probe.mismatches == 0u;
-        std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear: %s (%u of %u probe results differ from the selected NaN, %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
+        const char* accepted = std::getenv("APS5_HOST_F16_NANS");
+        const bool chosen = accepted != nullptr && *accepted != '\0' && std::strcmp(accepted, "0") != 0;
+        state->float16HostNans = probe.mismatches == 0u || chosen;
+        std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear: %s (%u of %u probe results differ from the selected NaN, %.0f ms)\n", state->float16HostNans ? (probe.mismatches == 0u ? "host" : "host, as APS5_HOST_F16_NANS asks") : "selected", probe.mismatches, probe.compared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
     }
     if (state->spannedWavesProbed) {
         const auto probeStart = std::chrono::steady_clock::now();

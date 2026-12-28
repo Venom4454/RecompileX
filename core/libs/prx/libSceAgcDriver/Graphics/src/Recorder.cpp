@@ -4268,9 +4268,46 @@ std::size_t Recorder::InFlightKeptBytesLimit() {
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(*left / Share, 2 * KeptBytesFloor, 2 * KeptBytesBudget));
 }
 
+bool Recorder::costsCommands() {
+    constexpr std::chrono::seconds Between{30};
+    if (pace == nullptr || !GpuTimingEnabled()) return false;
+    const auto present = Presents();
+    if (present != seenPresent) {
+        seenPresent = present;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - costedAt >= Between) {
+            costedAt = now;
+            costedPresent = present;
+        } else {
+            reportCosts();
+        }
+    }
+    return present == costedPresent;
+}
+
+void Recorder::reportCosts() {
+    constexpr std::size_t MostListed = 40;
+    const auto costs = pace->TakeCosts();
+    if (costs.empty()) return;
+    double total = 0.0;
+    std::uint32_t batches = 0;
+    for (const auto& cost : costs) {
+        total += cost.milliseconds;
+        batches += cost.batches;
+    }
+    std::string text = "[gpu-costs] one frame with every command in a batch of its own: " + std::to_string(static_cast<int>(total + 0.5)) + " ms in " + std::to_string(batches) + " batches\n";
+    for (std::size_t index = 0; index < std::min(costs.size(), MostListed); ++index) {
+        char line[32];
+        std::snprintf(line, sizeof(line), "[gpu-costs] %.2f ms x%u ", costs[index].milliseconds, costs[index].batches);
+        text += line + costs[index].what + "\n";
+    }
+    std::fputs(text.c_str(), stderr);
+}
+
 void Recorder::NoteDispatch(const GpuWork& work) {
     if (pace == nullptr || open == nullptr) return;
     open->work.push_back(work);
+    if (costsCommands()) open->endsAlone = true;
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     const bool slow = pace->Alone(work);
     const bool untried = pace->Untried(work.program);
@@ -4282,7 +4319,12 @@ void Recorder::NoteDispatch(const GpuWork& work) {
 }
 
 void Recorder::SeparateSlowDispatch(const GpuWork& work) {
-    if (pace == nullptr || open == nullptr || (open->work.empty() && open->draws == 0) || !GuestMemory::GpuMutex().HeldByThisThread()) return;
+    if (pace == nullptr || open == nullptr || !GuestMemory::GpuMutex().HeldByThisThread()) return;
+    if (costsCommands()) {
+        Submit();
+        return;
+    }
+    if (open->work.empty() && open->draws == 0) return;
     if (pace->Alone(work) || pace->Untried(work.program)) Submit();
 }
 
@@ -4293,6 +4335,7 @@ std::uint32_t Recorder::DispatchParts(const GpuWork& work) const {
 void Recorder::NoteDraw(const GpuDraw& draw) {
     constexpr std::size_t MostDrawn = 1024;
     if (pace == nullptr || open == nullptr) return;
+    if (costsCommands()) open->endsAlone = true;
     ++open->draws;
     auto& drawn = open->drawn;
     if (!drawn.empty() && drawn.back().vertex == draw.vertex && drawn.back().pixel == draw.pixel && drawn.back().arguments == 0 && draw.arguments == 0) {
@@ -5753,7 +5796,7 @@ void Recorder::Submit() {
             progressWatcher = std::make_unique<ProgressWatcher>(context.device, timeline, context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR"),
                                                                 context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR"), pace);
         }
-        if (pace != nullptr) pace->Submitted(batch->serial, std::move(batch->work), batch->draws, batch->submittedAt, std::move(batch->drawn));
+        if (pace != nullptr) pace->Submitted(batch->serial, std::move(batch->work), batch->draws, batch->submittedAt, std::move(batch->drawn), Presents() == costedPresent);
         progressWatcher->Submitted(batch->serial);
     }
     inFlight.push_back(std::move(batch));

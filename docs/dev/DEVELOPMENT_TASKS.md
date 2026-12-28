@@ -125,13 +125,11 @@ reset or discard unique commits or edits to recover repository access.
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
   fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
-- **P0 — PRAGMATA: play the first scene of a new game.** The 18:48 run reached it and stopped for GPU memory. Look for
-  `[working-set]` (room was made 448 times), `[unused-memory]` (the memory set aside should stay) and `buffers in use by
-  size` (24.6 KiB slots come in chunks of 512 KiB). `unattributed_usage` should stay far below 650 MiB. If it says `without
-  enough room`, the imports of title memory (4.8 GB) are next: which of it no program reads.
+- **P0 — PRAGMATA: play the first scene of a new game.** The 18:48 and 20:16 runs stopped there for GPU memory. Next: let one
+  image serve all arrays of a shadow map (about 260 MiB), find out why 352 MiB of evicted images wait for the GPU, and name
+  the 577 MiB of buffers. Then the imports of title memory (4.4 GB): which of it no program reads.
 - **P0 — PRAGMATA: new shaders stop the game.** Metal took up to 23 s for one shader and two minutes in all, with up to
-  4.7 MB of Metal source each. Check that the next run does not repeat it. Then show a note while the player prepares
-  shaders, and look at why these programs become so large; smaller ones discard the stored shaders, so ask first.
+  4.7 MB of Metal source each. The 20:16 run did not repeat it. Look at why these programs become so large.
 - **P0 — PRAGMATA: images outside the cache.** `[detached-images]` lists them with their holders, `[depth-memory]` the layered
   copies. About 250 MiB had no known owner in the 17:58 run.
 - **P0 — PRAGMATA: storage images at the limit.** `[storage] ... evictions by reason` had 28 `cache eviction` in ten seconds
@@ -149,6 +147,11 @@ reset or discard unique commits or edits to recover repository access.
 - **PRAGMATA: indirect dispatches wait for the draw thread.** The queue worker stops until `draw-commit` has recorded all
   before it: `packet drains by opcode` 0x16 (indirect dispatch) 174 and 0x93 (wait for memory) 145 times in ten
   seconds, 3.5 seconds in all. Record indirect dispatches on that thread too, as direct ones are.
+- **P0, first priority — the effect of inlined precise math.** Compare `GPU busy` in `[present]`: 59 to 63 ms in the
+  opening screens and 130 to 150 ms on the title screen before. The first start compiles all shaders again, so judge the
+  second one. The user's goal is 30 frames a second from the first screens on. `[gpu-costs]` then names the
+  costliest commands of a frame. Compare *Faster shader math* on and off, and whether `[float-controls]` still finds
+  native half precision. If a picture has new faults, look at the zero sign and at programs that need exact results first.
 - **P0, first priority — PRAGMATA: frame rate.** The title screen runs at 2.7 to 2.9 frames a second
   (`b89cc87c535`), at 3.0 to 3.2 with fewer dispatches a frame (`e48c2601a7e`). The title keeps its graphics option, so
   compare runs with the same count of `DISPATCH_INDIRECT` a submission on queue 0x0. In the log look at:

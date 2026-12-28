@@ -191,6 +191,37 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**Why the GPU is so slow: every exact addition and multiplication was a function call (December 27, 2026, from the 20:16
+log).** The run used `035d2699014`. The user saw a little less freezing, about 16 frames a second after the grey screen, 2 to 4
+in the menus, and a stop in the new game's scene. Dreaming Sarah and Mortal Kombat run at 60.
+
+- *Finding.* The GPU is the limit from the start: the opening screens keep it busy for 59 to 63 ms of a frame of 73 ms.
+- *Finding.* The translated shaders mark additions and multiplications as `NoContraction`, because the console does not
+  merge them. SPIRV-Cross, inside MoltenVK, wrote each one as a call of a function marked `[[clang::optnone]]`,
+  which Metal may not inline. The upscaler of the opening screens makes about 525 such calls in each of 2.1 million
+  threads. In the 15:03 run it was charged with 30 of 90 ms.
+- *Evidence from others.* Upstream fixed it in `98cbb7c0` and `95fe5ad4` (October 21 and November 25, 2026). Its author
+  measured 26.6 ms before and 6.0 ms after for one pass on an M4 Pro, with the same picture bit for bit. Other projects report
+  gains between 1.6 and several times. What it brings here is not measured.
+- *Change.* `tools/ios/inline_precise_math.py` lets Metal inline these functions, with contraction switched off inside
+  them, and keeps the sign of a zero product (`300681bb`). It also corrects the Metal source that an
+  existing cache holds. No translated shader is discarded, but Metal compiles all of them once more at the next start.
+- *Change.* While the player builds the shaders of earlier runs for longer than six seconds, a note shows how many are done.
+- *Change.* *Hold the display at its maximum rate* in the player's settings, on by default, as in the user's Madeira
+  build: a display link asks for the highest refresh rate, so iOS does not lower it while the title is slow.
+- *Change.* *Faster shader math*, off by default, sets `APS5_FAST_F32` and the new `APS5_HOST_F16_NANS`. The shaders
+  no longer imitate the console's NaN bits. The upscaler shrinks from 110,351 to 65,536 SPIR-V words. They are
+  translated again into a folder of their own; the present ones stay.
+- *Change.* While `APS5_PROFILE_GPU_EVERY` is set, one frame in 30 seconds runs with every command in a batch of its own, and
+  `[gpu-costs]` lists what each one took. The stamps inside a batch no longer measure anything on the phone.
+- *Confirmed.* The memory changes of the run before work: 895 MiB of textures stay set aside (they came back within seconds),
+  memory without an owner fell from about 650 to 335 MiB, and no new shader took long.
+- *Finding.* It still stopped for GPU memory, at 7,859 of 8,192 MiB. Imports of title memory hold 4,448 MiB, textures 989,
+  storage images 926 (six growing arrays of one shadow map 324 of them, evicted images that wait for the GPU 352),
+  and buffers 577.
+- *Checked.* The rewritten stored text equals a new translation in every function the shaders use. Driver and tool tests
+  passed, also with every command in a batch of its own. The changed MoltenVK was not built, and nothing ran on a phone.
+
 **PRAGMATA: the first scene of a new game, new shaders, memory and rumble (December 27, 2026, from the 18:48 log).**
 The run used `f907faf64c1`. The new game loaded into its first scene for the first time, showed a few pictures and
 stopped for GPU memory. The controller rumbled for about two minutes.

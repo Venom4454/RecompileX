@@ -91,6 +91,7 @@ extern "C" void AgcDriverDrawProfileTotals_nid_no_patch(AgcDriver::DrawProfileTo
 extern "C" void AgcDriverReportPicture_nid_no_patch();
 extern "C" bool AgcDriverPictureReportPending_nid_no_patch();
 extern "C" std::uint32_t AgcDriverPipelineBuildSeconds_nid_no_patch() noexcept;
+extern "C" std::uint32_t AgcDriverPipelinesPrepared_nid_no_patch(std::uint32_t* total) noexcept;
 extern "C" void AgcDriverSetAheadAdoptHook_nid_postfix(void (*hook)());
 extern "C" void AgcDriverRegisterShader_nid_postfix(const Shader* shader);
 extern "C" std::uint32_t AgcDriverInstructionWords_nid_postfix(std::span<const std::uint32_t> code, std::uint32_t index);

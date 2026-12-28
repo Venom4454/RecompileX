@@ -14,6 +14,7 @@ loop_values=$(cd "$(dirname "$0")" && pwd)/keep_loop_values.py
 shader_cache=$(cd "$(dirname "$0")" && pwd)/trim_shader_cache.py
 pass_order=$(cd "$(dirname "$0")" && pwd)/order_passes.py
 tessellation=$(cd "$(dirname "$0")" && pwd)/size_tessellation_buffers.py
+precise_math=$(cd "$(dirname "$0")" && pwd)/inline_precise_math.py
 cross_revision=6c09849fe88c48eaed08413aa022aaa136a3a057
 cross_fixes_from=aa217aeb6c9f0ace7a0ab233b28807edf45eb165
 cross_fixes_to=3220300a3da593cf46e45cecdee526b6d974e1d1
@@ -30,7 +31,7 @@ library="$out/libMoltenVK.dylib"
 marker="$out/moltenvk.key"
 log="$work/build.log"
 
-key=$( { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; cat "$0" "$mesh_outputs" "$loop_values" "$shader_cache" "$pass_order" "$tessellation"; } | shasum -a 256 | awk '{ print $1 }')
+key=$( { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; cat "$0" "$mesh_outputs" "$loop_values" "$shader_cache" "$pass_order" "$tessellation" "$precise_math"; } | shasum -a 256 | awk '{ print $1 }')
 if [ -f "$library" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$key" ]; then
     echo "MoltenVK is up to date: $library" >&2
     printf '%s\n' "$library"
@@ -70,6 +71,7 @@ checkout "$work/MoltenVK" https://github.com/KhronosGroup/MoltenVK.git "$revisio
 python3 "$shader_cache" "$work/MoltenVK"
 python3 "$pass_order" "$work/MoltenVK"
 python3 "$tessellation" "$work/MoltenVK"
+python3 "$precise_math" "$work/SPIRV-Cross" "$work/MoltenVK"
 python3 - "$work/MoltenVK/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm" <<'PYTHON'
 import pathlib
 import sys
@@ -99,7 +101,7 @@ fi
 [ -n "$built" ] || { echo "MoltenVK was built, but no device library was found under $work/MoltenVK/Package" >&2; exit 1; }
 [ "$(lipo -archs "$built")" = arm64 ] || { echo "$built is not an arm64 library: $(lipo -archs "$built")" >&2; exit 1; }
 vtool -show-build "$built" | grep -Eq 'platform (IOS|2)$' || { echo "$built is not an iOS device library" >&2; exit 1; }
-for name in VK_EXT_mesh_shader vkCmdDrawMeshTasksEXT RX_LIST_GPU_BUFFERS "gl_LocalInvocationIndex + (gl_LocalInvocationIndex & "; do
+for name in VK_EXT_mesh_shader vkCmdDrawMeshTasksEXT RX_LIST_GPU_BUFFERS "#pragma metal fp contract(off)" "gl_LocalInvocationIndex + (gl_LocalInvocationIndex & "; do
     LC_ALL=C grep -aqF "$name" "$built" || { echo "$built has no $name" >&2; exit 1; }
 done
 cp "$built" "$library.new"
