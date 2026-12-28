@@ -2183,6 +2183,7 @@ public:
     }
 
     std::shared_ptr<StorageTexture> Mirror(const GuestTextureResource& resource) {
+        mirrorPresent = Recorder::Presents();
         if (mirrorPlane.storage == nullptr) {
             mirrorPlane.storage = StorageTexture::Create(context, *context.detiler, resource, 0);
             ++mirrorEpoch;
@@ -2402,6 +2403,7 @@ public:
         }
         unitGeneration.assign(unitGeneration.size(), generation);
         const auto mirror = mirrorPlane.storage;
+        mirrorPresent = Recorder::Presents();
         if (StoresUnits(*mirror)) {
             const auto rects = mirror->UnitRects(changed);
             copyPlane(mirrorPlane, mirror, false, false, true, &rects);
@@ -2416,6 +2418,18 @@ public:
         mirrorPlane = {};
     }
 
+    std::uint64_t ReleaseIdleMirrors(std::uint64_t present, std::uint64_t idlePresents) {
+        if (syncing || mirrorPresent + idlePresents >= present) return 0;
+        std::uint64_t released = 0;
+        for (auto* plane : {&mirrorPlane, &stencilMirror}) {
+            if (plane->storage == nullptr || plane->storage.use_count() != 1 || plane->storage->Dirty()) continue;
+            released += plane->storage->AllocationBytes();
+            for (const auto* buffer : {plane->staging.get(), plane->conversion.get()}) released += buffer != nullptr ? buffer->Size() : 0u;
+            *plane = {};
+        }
+        return released;
+    }
+
     bool StencilMirrorable() const {
         return target.samples == 1u && target.stencilAddress != 0u && target.depthSwizzle == XorSwizzleMode(TextureTileMode::kZ64KBX);
     }
@@ -2428,6 +2442,7 @@ public:
         stencilGeneration = generation;
         if (!changed || (pendingClear & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) return;
         StorageTexture::NoteRefreshWork();
+        mirrorPresent = Recorder::Presents();
         stencilStale = false;
         {
             struct Syncing {
@@ -2443,6 +2458,7 @@ public:
     }
 
     std::shared_ptr<StorageTexture> StoreStencilPlane(const GuestTextureResource& resource) {
+        mirrorPresent = Recorder::Presents();
         ApplyFastClear();
         if (stencilMirror.storage == nullptr) stencilMirror.storage = StorageTexture::Create(context, *context.detiler, resource, 0);
         copyPlane(stencilMirror, stencilMirror.storage, true, true, true);
@@ -2471,6 +2487,7 @@ public:
     std::uint64_t unitBytes = 0;
     std::uint64_t planeBytes = 0;
     bool syncing = false;
+    std::uint64_t mirrorPresent = 0;
     std::uint64_t scannedEpoch = 0;
     mutable std::uint64_t mirrorBytes = 0;
     mutable std::uint64_t stencilMirrorBytes = 0;
@@ -6945,7 +6962,13 @@ std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents) {
         released += entry.second->HeldBytes();
         return true;
     });
+    for (const auto& surface : surfaces()) released += surface->ReleaseIdleMirrors(present, idlePresents);
     return released;
+}
+
+std::size_t DepthMirrorCount() {
+    std::lock_guard lock(surfacesMutex());
+    return static_cast<std::size_t>(std::ranges::count_if(surfaces(), [](const auto& surface) { return surface->MirrorStorage() != nullptr; }));
 }
 
 bool DirectDepthCopy(const Context& context, VkFormat depthFormat, VkImageAspectFlagBits aspect, VkFormat colorFormat) {

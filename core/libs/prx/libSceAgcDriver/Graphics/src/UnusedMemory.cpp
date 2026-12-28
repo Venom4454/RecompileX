@@ -297,12 +297,23 @@ bool stillZeros(State& state, std::uint64_t begin, std::uint64_t end, std::uint6
     return true;
 }
 
+bool storedSinceSetAside(const State& state, std::uint64_t begin, std::uint64_t end) {
+    auto reached = begin;
+    for (auto it = std::lower_bound(state.stamps.begin(), state.stamps.end(), begin, [](const Stamp& stamp, std::uint64_t address) { return stamp.end <= address; }); it != state.stamps.end() && it->begin <= reached && reached < end; ++it) {
+        const auto to = std::min(end, it->end);
+        if (!GuestMemory::StoreUnchangedSinceLastCollect(reached, static_cast<std::size_t>(to - reached), it->generation)) return true;
+        reached = to;
+    }
+    return reached < end;
+}
+
 void checkWritten(State& state, std::uint64_t begin, std::uint64_t end, Spans& used) {
     const auto cellBytes = configuredCellBytes.load(std::memory_order_relaxed);
     visitMonitors(state, begin, end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) {
         for (auto at = from; at < to;) {
             const auto next = std::min(to, cellOf(at) + cellBytes);
-            if (monitor.aside || !stillZeros(state, at, next, monitor.begin, monitor.end)) addCells(monitor, at, next, used);
+            if (monitor.aside ? storedSinceSetAside(state, at, next) : !stillZeros(state, at, next, monitor.begin, monitor.end)) addCells(monitor, at, next, used);
+            else if (monitor.aside) state.counts.asideUntouchedBytes += next - at;
             at = next;
         }
     });
@@ -635,6 +646,13 @@ void settleWritten(State& state) {
     if (walk) {
         for (const auto& monitor : state.monitors) guard(monitor.watchBegin, monitor.watchEnd, true);
         for (auto& stamp : state.stamps) {
+            bool aside = false;
+            visitMonitors(state, stamp.begin, stamp.end, [&](const Monitor& monitor, std::uint64_t, std::uint64_t) { aside = aside || monitor.aside; });
+            if (aside) {
+                if (GuestMemory::CollectWritesUncached(stamp.begin, static_cast<std::size_t>(stamp.end - stamp.begin)) == 0) visitMonitors(state, stamp.begin, stamp.end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) { addCells(monitor, from, to, used); });
+                else if (storedSinceSetAside(state, stamp.begin, stamp.end)) checkWritten(state, stamp.begin, stamp.end, used);
+                continue;
+            }
             const auto generation = GuestMemory::ChangedSince(stamp.begin, static_cast<std::size_t>(stamp.end - stamp.begin), stamp.generation, written);
             if (generation == 0) {
                 visitMonitors(state, stamp.begin, stamp.end, [&](const Monitor& monitor, std::uint64_t from, std::uint64_t to) { addCells(monitor, from, to, used); });
@@ -694,9 +712,9 @@ void report(State& state) {
     state.reported = now;
     const auto mib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; };
     const auto& counts = state.counts;
-    AgcDriver::ProfilePrint_nid_no_patch("[unused-memory] %.1f MiB in %llu spans kept out of the imports; so far probed %.1f MiB, found unused %.1f MiB; taken into use after a write %.1f MiB (%llu times), for an access %.1f MiB (%llu times), unwatched %.1f MiB; found zeros after writes in %.1f MiB, gave back %.1f MiB while the footprint fell by %.1f MiB; returned %.1f MiB of zeros %llu times; %.1f MiB of textures in %llu spans set aside, %.1f MiB in %llu times so far, %llu read through an address\n", mib(counts.unusedBytes),
+    AgcDriver::ProfilePrint_nid_no_patch("[unused-memory] %.1f MiB in %llu spans kept out of the imports; so far probed %.1f MiB, found unused %.1f MiB; taken into use after a write %.1f MiB (%llu times), for an access %.1f MiB (%llu times), unwatched %.1f MiB; found zeros after writes in %.1f MiB, gave back %.1f MiB while the footprint fell by %.1f MiB; returned %.1f MiB of zeros %llu times; %.1f MiB of textures in %llu spans set aside, %.1f MiB in %llu times so far, %llu read through an address, %.1f MiB of them seen as written without a store\n", mib(counts.unusedBytes),
         static_cast<unsigned long long>(counts.spans), mib(counts.probedBytes), mib(counts.foundUnusedBytes), mib(counts.writtenBytes), static_cast<unsigned long long>(counts.writtenChanges), mib(counts.accessedBytes), static_cast<unsigned long long>(counts.accessedChanges),
-        mib(counts.unwatchedBytes), mib(counts.zeroBytes), mib(counts.releasedBytes), counts.footprintFellMib, mib(counts.returnedBytes), static_cast<unsigned long long>(counts.returnedChanges), mib(counts.asideBytes), static_cast<unsigned long long>(counts.asideSpans), mib(counts.setAsideBytes), static_cast<unsigned long long>(counts.setAsideChanges), static_cast<unsigned long long>(counts.asideReads));
+        mib(counts.unwatchedBytes), mib(counts.zeroBytes), mib(counts.releasedBytes), counts.footprintFellMib, mib(counts.returnedBytes), static_cast<unsigned long long>(counts.returnedChanges), mib(counts.asideBytes), static_cast<unsigned long long>(counts.asideSpans), mib(counts.setAsideBytes), static_cast<unsigned long long>(counts.setAsideChanges), static_cast<unsigned long long>(counts.asideReads), mib(counts.asideUntouchedBytes));
 }
 
 }

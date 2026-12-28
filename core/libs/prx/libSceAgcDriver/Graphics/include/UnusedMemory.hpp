@@ -30,6 +30,7 @@ struct UnusedMemoryCounts {
     std::uint64_t setAsideBytes = 0;
     std::uint64_t setAsideChanges = 0;
     std::uint64_t asideReads = 0;
+    std::uint64_t asideUntouchedBytes = 0;
     double footprintFellMib = 0.0;
 };
 

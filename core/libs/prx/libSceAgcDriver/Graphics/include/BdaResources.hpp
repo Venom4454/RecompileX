@@ -52,6 +52,8 @@ public:
         std::uint64_t retaken = 0;
     };
     static FaultSlotCounts FaultSlots(VkDevice device);
+    static constexpr std::uint64_t WorthwhileFaultBytes = std::uint64_t{16} << 20u;
+    static std::uint64_t ReleaseIdleFaultSlots(VkDevice device, std::uint64_t leastFree = WorthwhileFaultBytes);
     struct ImageTableFaults {
         std::uint32_t stage = 0;
         std::uint64_t shader = 0;
@@ -102,6 +104,7 @@ private:
     bool reportOnly = false;
     const TextureService* textureService = nullptr;
     std::uint64_t lastUse = 0;
+    bool used = false;
     std::uint64_t recordedGeneration = 0;
     bool privateSlot = false;
     mutable std::unique_ptr<Buffer> pages;

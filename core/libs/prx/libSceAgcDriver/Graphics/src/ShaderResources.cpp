@@ -2101,6 +2101,11 @@ void retireStorage(std::span<const std::shared_ptr<StorageTexture>> evicted) {
     dropUncachedViews(sampled);
 }
 
+bool ReplacedByLarger(const GuestTextureResource& held, const GuestTextureResource& larger) {
+    const bool array = larger.dimension == TextureDimension::k2DArray && larger.baseArray == 0u && (held.dimension == TextureDimension::k2DArray || held.dimension == TextureDimension::k2D);
+    return array && held.baseArray == 0u && held.depthOrLastArray < larger.depthOrLastArray && held.baseAddress == larger.baseAddress && held.pipeBankXor == larger.pipeBankXor && held.width == larger.width && held.height == larger.height && held.tileMode == larger.tileMode && held.format == larger.format && held.mipCount == larger.mipCount && held.dccAddress == larger.dccAddress;
+}
+
 // `guestBytes` is the surface size when the caller described the surface already (0: described here).
 std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std::span<const std::uint32_t> words, const GuestTextureResource& requested, std::uint32_t mip, std::uint64_t guestBytes, bool written, std::optional<std::pair<std::uint32_t, std::uint32_t>> layers) {
     const auto viewed = ArrayLayerWindow(requested, context.limits.maxImageArrayLayers);
@@ -2197,6 +2202,13 @@ std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std
             if (!configuredCap) decayStoragePeak(cache, present);
             const auto cap = configuredCap.value_or(std::min(allocations, std::max(StorageEntriesFloor, cache.peak + cache.peak / 4u)));
             std::size_t capped = 0;
+            if (cache.bytes + entry.accounted > budget) {
+                for (auto it = cache.entries.begin(); it != cache.entries.end();) {
+                    const auto held = it++;
+                    if (held->texture->Dirty() || !ReplacedByLarger(held->texture->Descriptor(), entry.texture->Descriptor())) continue;
+                    evicted.push_back(evictStorage(cache, held, true, "larger array"));
+                }
+            }
             while (!cache.entries.empty()) {
                 const bool overBudget = cache.bytes + entry.accounted > budget;
                 const bool atAllocationLimit = !configuredCap && cache.entries.size() >= allocations;

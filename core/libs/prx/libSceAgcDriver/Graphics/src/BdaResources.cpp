@@ -230,6 +230,7 @@ void BdaResources::NoteUse(std::uint64_t serial) {
     auto& arenas = faultArenas();
     std::lock_guard lock(arenas.mutex);
     lastUse = std::max(lastUse, serial);
+    used = true;
 }
 
 void BdaResources::NoteFinished(VkDevice device, std::uint64_t serial) {
@@ -244,6 +245,44 @@ BdaResources::FaultSlotCounts BdaResources::FaultSlots(VkDevice device) {
     std::lock_guard lock(arenas.mutex);
     const auto found = arenas.devices.find(device);
     return found != arenas.devices.end() ? found->second.counts : FaultSlotCounts{};
+}
+
+std::uint64_t BdaResources::ReleaseIdleFaultSlots(VkDevice device, std::uint64_t leastFree) {
+    if (!sharedFaultSlots() || !GuestMemory::GpuMutex().HeldByThisThread()) return 0;
+    std::vector<std::shared_ptr<BdaFaultChunk>> dropped;
+    std::uint64_t released = 0;
+    auto& arenas = faultArenas();
+    std::lock_guard lock(arenas.mutex);
+    const auto found = arenas.devices.find(device);
+    if (found == arenas.devices.end()) return 0;
+    auto& arena = found->second;
+    std::uint64_t unused = 0;
+    for (const auto& chunk : arena.chunks) unused += chunk->free.size() * chunk->slotBytes;
+    if (unused < leastFree) return 0;
+    for (auto it = arena.holders.begin(); it != arena.holders.end();) {
+        auto& holder = **it;
+        if (holder.privateSlot || !holder.used || holder.lastUse > arena.finished || !faultSlotClean(holder.faultBytes())) {
+            ++it;
+            continue;
+        }
+        holder.faultChunk->free.push_back(holder.faultOffset);
+        holder.faultChunk.reset();
+        it = arena.holders.erase(it);
+        --arena.counts.held;
+        ++arena.counts.reclaimed;
+    }
+    for (auto it = arena.chunks.begin(); it != arena.chunks.end();) {
+        if ((*it)->free.size() != (*it)->slots) {
+            ++it;
+            continue;
+        }
+        arena.counts.slots -= (*it)->slots;
+        --arena.counts.chunks;
+        released += (*it)->buffer->Size();
+        dropped.push_back(std::move(*it));
+        it = arena.chunks.erase(it);
+    }
+    return released;
 }
 
 bool BdaResources::TakeFaultSlot(const Context& context) {

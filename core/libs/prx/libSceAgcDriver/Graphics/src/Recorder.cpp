@@ -4351,6 +4351,7 @@ void Recorder::keepWorkingSetRoom() {
     room.Keep(now, {
         [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
         [&](std::uint64_t missing) {
+            static_cast<void>(BdaResources::ReleaseIdleFaultSlots(context.device));
             const std::uint64_t retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained() : 0u;
             if (retained < missing) static_cast<void>(finished ? ReleaseTextureCaches(missing - retained) : ReleaseOldTextures(missing - retained));
             DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());

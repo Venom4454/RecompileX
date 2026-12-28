@@ -1001,6 +1001,7 @@ void VideoOutDriver::presentLoop(std::stop_token token, std::promise<void>& star
                 const bool dialogShown = !keyboardShown && ModalDialogReadView_nid_postfix(dialogView);
                 AgcDriverSetSystemDialog_nid_postfix(dialogShown ? &dialogView : nullptr);
                 processFlip(*current);
+                padInput->NotePicture();
                 int windowWidth = 0;
                 int windowHeight = 0;
                 if (window.Handle() != nullptr) OnMainThread([&] { SDL_GetWindowSize(window.Handle(), &windowWidth, &windowHeight); });

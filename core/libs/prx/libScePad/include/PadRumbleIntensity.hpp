@@ -72,8 +72,14 @@ inline bool RumblePausesOnFocusLoss() {
     return pause;
 }
 
-constexpr bool RumbleSuppressed(bool pauseOnFocusLoss, bool focused) {
-    return pauseOnFocusLoss && !focused;
+constexpr std::int64_t RumblePictureMilliseconds = 3000;
+
+constexpr bool PicturesStalled(std::int64_t nowMilliseconds, std::int64_t pictureMilliseconds) {
+    return pictureMilliseconds != 0 && nowMilliseconds - pictureMilliseconds >= RumblePictureMilliseconds;
+}
+
+constexpr bool RumbleSuppressed(bool pauseOnFocusLoss, bool focused, bool picturesStalled = false) {
+    return picturesStalled || (pauseOnFocusLoss && !focused);
 }
 
 inline unsigned RumblePercent() {

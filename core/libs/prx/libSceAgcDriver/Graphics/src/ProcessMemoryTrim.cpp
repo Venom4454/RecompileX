@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/ProcessMemoryTrim.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
@@ -61,7 +62,7 @@ std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono
     const auto left = *measured;
     const auto presents = idlePresents(left);
     const auto images = ReleaseIdleStorageImages(presents) + ReleaseIdleDepthPlaneCopies(presents) + ReleaseIdleSampledTextures(presents);
-    std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds);
+    std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds) + BdaResources::ReleaseIdleFaultSlots(context.device);
     if (context.bufferPool != nullptr) buffers += left < CriticalProcessMemory ? context.bufferPool->ReleaseRetained() : context.bufferPool->ReleaseIdle(BufferIdle, now);
     returnEmpty(now);
     setTexturesAside(now);

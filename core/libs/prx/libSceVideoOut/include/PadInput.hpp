@@ -31,6 +31,7 @@ public:
     PadInput& operator=(const PadInput&) = delete;
     void HandleEvent(const SDL_Event& event, DisplayWindow& window);
     void Update(const DisplayWindow& window);
+    void NotePicture() { lastPicture.store(milliseconds(), std::memory_order_relaxed); }
     bool MouseModeEnabled() const { return keyboardMouse.MouseMode(); }
     bool SlotOccupied(int slot) const {
         return slot >= 0 && slot < PAD_MAX_CONTROLLERS && slots[slot].controller != nullptr;
@@ -54,6 +55,8 @@ private:
         AgcDriver::PadKind kind = AgcDriver::PadKind::Unknown;
         std::string name;
     };
+
+    static std::int64_t milliseconds() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
     explicit PadInput(Pad::InputConfiguration configuration);
     void publish(std::uint64_t frame);
@@ -103,6 +106,7 @@ private:
     std::atomic<bool> hapticsRunning{false};
     std::thread hapticsThread;
     bool hapticsRumbled = false;
+    std::atomic<std::int64_t> lastPicture{0};
     std::atomic<std::chrono::steady_clock::rep> hapticsReconfigureAt{0};
     std::thread mappingWatchThread;
     std::atomic<bool> mappingWatchStop{false};

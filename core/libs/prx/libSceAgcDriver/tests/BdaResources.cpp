@@ -3290,6 +3290,36 @@ void faultSlotTests(const Context& shared, const BdaTestAccess& access) {
     reject([&] { first.CheckFault(); }, "address=0x7fff11110000");
     reject([&] { second.CheckFault(); }, "address=0x7fff22220000");
     idle.clear();
+    {
+        std::vector<std::unique_ptr<BdaResources>> burst;
+        serial += 2;
+        for (std::size_t index = 0; index < 512; ++index) {
+            burst.push_back(std::make_unique<BdaResources>(context));
+            burst.back()->NoteUse(serial);
+        }
+        const auto unnoted = std::make_unique<BdaResources>(context);
+        const auto peak = BdaResources::FaultSlots(context.device);
+        Require(peak.held >= 513, "a burst of BdaResources in one batch shares fault slots");
+        Require(BdaResources::ReleaseIdleFaultSlots(context.device, 0) == 0 && burst.front()->HoldsFaultSlot(), "fault slots of a batch in flight were given back");
+        for (std::size_t index = 0; index < burst.size(); ++index) {
+            if (index % 16 != 0) burst[index].reset();
+        }
+        const auto sparse = BdaResources::FaultSlots(context.device);
+        Require(sparse.chunks > peak.chunks / 2, "the burst's fault chunks were dropped while cached builds hold slots in them");
+        auto& reported = *burst[16];
+        writeUnmappedFault(slotBytes(access, reported.Fault()), 0x7fff77770000ULL);
+        BdaResources::NoteFinished(context.device, serial);
+        Require(BdaResources::ReleaseIdleFaultSlots(context.device, std::uint64_t{1} << 40u) == 0, "fault slots were given back although too few are unused");
+        const auto released = BdaResources::ReleaseIdleFaultSlots(context.device, 0);
+        const auto after = BdaResources::FaultSlots(context.device);
+        std::snprintf(message, sizeof(message), "%llu of %llu fault chunks are left after an idle release of %llu KiB", static_cast<unsigned long long>(after.chunks), static_cast<unsigned long long>(sparse.chunks), static_cast<unsigned long long>(released / 1024));
+        Require(released != 0 && after.chunks <= 2 && after.held <= 2, message);
+        Require(!burst.front()->HoldsFaultSlot() && unnoted->HoldsFaultSlot() && reported.HoldsFaultSlot(), "an idle release took the wrong fault slots");
+        reject([&] { reported.CheckFault(); }, "address=0x7fff77770000");
+        burst.front()->CheckFault();
+        burst.front()->NoteUse(serial + 1);
+        Require(burst.front()->TakeFaultSlot(context) && burst.front()->HoldsFaultSlot(), "a BdaResources did not take a fault slot again after an idle release");
+    }
     ShaderRecompiler::RecompileResult control;
     control.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
     control.bindings = {binding(Role::FaultBuffer, 5)};

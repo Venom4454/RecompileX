@@ -377,7 +377,7 @@ void PadInput::applyOutput() {
                 : LightBarPacer::Color{def.r, def.g, def.b};
             if (slots[slot].lightBar.Due(color, now)) slots[slot].lightBar.Result(color, now, SDL_GameControllerSetLED(controller, color[0], color[1], color[2]) == 0);
         }
-        const bool suppressed = Pad::RumbleSuppressed(Pad::RumblePausesOnFocusLoss(), HostVolumeFocused_nid_no_patch());
+        const bool suppressed = Pad::RumbleSuppressed(Pad::RumblePausesOnFocusLoss(), HostVolumeFocused_nid_no_patch(), Pad::PicturesStalled(milliseconds(), lastPicture.load(std::memory_order_relaxed)));
         if (suppressed && slots[slot].rumbleLive) {
             stopRumble(controller);
             slots[slot].rumbleLive = false;

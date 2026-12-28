@@ -125,13 +125,17 @@ reset or discard unique commits or edits to recover repository access.
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
   fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
-- **P0 — PRAGMATA: load a new game.** The 16:34 and 17:58 runs stopped there for GPU memory. Look for `[working-set]`: the
-  driver now makes room from 7,424 MiB on, or below 704 MiB left on the phone. If it says `without enough room`, the imports
-  of title memory (4.8 GB) are next: which of it no program reads.
+- **P0 — PRAGMATA: play the first scene of a new game.** The 18:48 run reached it and stopped for GPU memory. Look for
+  `[working-set]` (room was made 448 times), `[unused-memory]` (the memory set aside should stay) and `buffers in use by
+  size` (24.6 KiB slots come in chunks of 512 KiB). `unattributed_usage` should stay far below 650 MiB. If it says `without
+  enough room`, the imports of title memory (4.8 GB) are next: which of it no program reads.
+- **P0 — PRAGMATA: new shaders stop the game.** Metal took up to 23 s for one shader and two minutes in all, with up to
+  4.7 MB of Metal source each. Check that the next run does not repeat it. Then show a note while the player prepares
+  shaders, and look at why these programs become so large; smaller ones discard the stored shaders, so ask first.
 - **P0 — PRAGMATA: images outside the cache.** `[detached-images]` lists them with their holders, `[depth-memory]` the layered
   copies. About 250 MiB had no known owner in the 17:58 run.
-- **P0 — PRAGMATA: storage images at the limit.** `[storage] ... evictions by reason` should show no `cache eviction` on the
-  title screen (2,324 in ten seconds in the 17:58 run).
+- **P0 — PRAGMATA: storage images at the limit.** `[storage] ... evictions by reason` had 28 `cache eviction` in ten seconds
+  on the title screen in the 18:48 run (2,324 before). In the scene, one image could serve all arrays of a shadow map.
 - **P0 — PRAGMATA: the picture after the new conversion.** Compare the Moon, the keys of the ray tracing trees and the
   picture before and after.
 - **P0 — PRAGMATA: does the new order between passes hold?** It did in the 17:58 run, up to the stop for memory. The log says

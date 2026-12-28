@@ -180,6 +180,9 @@ void FocusGateSuppressesOnlyWhileUnfocusedWithThePauseOn() {
     Require(Pad::RumbleSuppressed(true, false), "an unfocused window with the pause on drops rumble");
     Require(!Pad::RumbleSuppressed(false, true), "a focused window with the pause off keeps rumble");
     Require(!Pad::RumbleSuppressed(false, false), "an unfocused window with the pause off keeps rumble");
+    Require(Pad::RumbleSuppressed(false, true, true) && Pad::RumbleSuppressed(true, true, true), "a title that shows no picture keeps rumble");
+    Require(!Pad::PicturesStalled(1000000, 0), "a title without a first picture counts as stalled");
+    Require(!Pad::PicturesStalled(5000 + Pad::RumblePictureMilliseconds - 1, 5000) && Pad::PicturesStalled(5000 + Pad::RumblePictureMilliseconds, 5000), "a stall does not begin at its limit");
 }
 
 }

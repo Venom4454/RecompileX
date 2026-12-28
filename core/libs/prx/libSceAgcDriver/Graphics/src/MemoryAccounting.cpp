@@ -10,6 +10,10 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace AgcDriver::Graphics {
 namespace {
@@ -151,6 +155,24 @@ MemoryAccounting::Snapshot MemoryAccounting::Read(VkDevice device) {
     return result;
 }
 
+namespace {
+
+void reportBufferSizes(const MemoryAccounting::Snapshot& snapshot) {
+    constexpr std::size_t MostGroups = 6;
+    std::map<VkDeviceSize, std::uint64_t> sizes;
+    for (const auto& allocation : snapshot.allocations) {
+        if (allocation.retained == 0 && (std::string_view(allocation.category) == "vkAllocateMemory buffer" || std::string_view(allocation.category) == "vkAllocateMemory device buffer")) ++sizes[allocation.bytes];
+    }
+    std::vector<std::pair<VkDeviceSize, std::uint64_t>> groups(sizes.begin(), sizes.end());
+    std::ranges::sort(groups, [](const auto& left, const auto& right) { return left.first * left.second > right.first * right.second; });
+    if (groups.size() > MostGroups) groups.resize(MostGroups);
+    std::string text;
+    for (const auto& [bytes, count] : groups) text += (text.empty() ? " " : ", ") + std::to_string(count) + " of " + std::to_string(bytes / 1024u) + " KiB";
+    if (!text.empty()) std::fprintf(stderr, "[gpu-memory] buffers in use by size:%s\n", text.c_str());
+}
+
+}
+
 void MemoryAccounting::Report(const Context& context, const VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, const StorageTextureBudgetSnapshot& storage) noexcept {
     if (!Enabled()) return;
     try {
@@ -185,6 +207,7 @@ void MemoryAccounting::Report(const Context& context, const VkPhysicalDeviceMemo
                 static_cast<unsigned long long>(allocated - retained), static_cast<unsigned long long>(retained), static_cast<unsigned long long>(usage - std::min(usage, allocated)),
                 static_cast<unsigned long long>(allocated - std::min(usage, allocated)), snapshot.complete ? 1u : 0u);
         }
+        reportBufferSizes(snapshot);
         for (const auto& [key, bytes] : categories) {
             std::fprintf(stderr, "[gpu-memory] heap=%u category=\"%s\" active=%llu retained=%llu\n", key.first, key.second.c_str(), static_cast<unsigned long long>(bytes[0]), static_cast<unsigned long long>(bytes[1]));
         }

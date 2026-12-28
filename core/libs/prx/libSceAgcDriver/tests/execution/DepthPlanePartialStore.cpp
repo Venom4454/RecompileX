@@ -112,8 +112,24 @@ void RequireUnit(const float* plane, std::size_t unit, float depth, std::size_t 
     Require(held == count, what + ": unit " + std::to_string(unit) + " holds " + std::to_string(held) + " texels of " + std::to_string(depth) + " instead of " + std::to_string(count));
 }
 
+bool releasesMirrors = false;
+std::uint64_t releasedMirrorBytes = 0;
+
+void ReleaseMirrors() {
+    constexpr std::uint64_t IdlePresents = 5;
+    if (!releasesMirrors) return;
+    std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    const auto held = AgcDriver::Graphics::DepthMirrorCount();
+    static_cast<void>(AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents));
+    Require(AgcDriver::Graphics::DepthMirrorCount() == held, "a depth mirror was released in the present that used it");
+    for (std::uint64_t present = 0; present < IdlePresents + 2u; ++present) AgcDriver::Graphics::Recorder::CountPresent();
+    releasedMirrorBytes += AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents);
+    Require(AgcDriver::Graphics::DepthMirrorCount() == 0, "an unused depth mirror was kept");
+}
+
 DepthPlaneStoreStatistics Since(const DepthPlaneStoreStatistics& before) {
     const auto now = AgcDriver::Graphics::DepthPlaneStoreCounts();
+    ReleaseMirrors();
     DepthPlaneStoreStatistics difference;
     difference.stores = now.stores - before.stores;
     difference.units = now.units - before.units;
@@ -124,6 +140,7 @@ DepthPlaneStoreStatistics Since(const DepthPlaneStoreStatistics& before) {
 std::vector<std::pair<std::uint64_t, std::uint64_t>> ReadStart(AgcDriver::VulkanDevice& device, std::uint64_t base) {
     auto stored = AgcDriver::Graphics::FlushDepthPlanes(base - ReadBefore, ReadBytes);
     device.WaitIdle();
+    ReleaseMirrors();
     return stored;
 }
 
@@ -151,6 +168,7 @@ int main(int argc, char** argv) {
         const auto draw = [&](const Surface& surface, const DrawOptions& options) { return Draw(*device, shaders, surface, options, PlaneExtent, Colors); };
         const DrawOptions writeHalf{.depthWrite = true, .depthCompare = VK_COMPARE_OP_ALWAYS};
 
+        releasesMirrors = argc == 2 && std::string_view(argv[1]) == "--released-mirrors";
         const bool pageWatch = argc == 2 && std::string_view(argv[1]) == "--cpu-write-after-page-unwatch";
         const bool partialWatch = pageWatch || (argc == 2 && std::string_view(argv[1]) == "--cpu-write-after-partial-unwatch");
         if (partialWatch || (argc == 2 && std::string_view(argv[1]) == "--cpu-write-after-memo")) {
@@ -470,6 +488,7 @@ int main(int argc, char** argv) {
         Require(!forcedOff || direct == 0, "depth plane copies went directly with the buffer path forced");
         Require(forcedOff || !passesOff || !device->graphicsContext().maintenance8 || direct > 0, "the device enables VK_KHR_maintenance8 but no depth plane copy went directly");
         if (!forcedOff && passesOff && direct == 0) std::puts("direct depth copies not exercised: the device lacks VK_KHR_maintenance8 or no storage format pairs with the depth plane");
+        Require(!releasesMirrors || releasedMirrorBytes != 0, "no depth mirror was released");
         const auto uploads = AgcDriver::Graphics::DepthUploadCount();
         Require(!uploadImage || uploads > 0, "no depth plane load went through the upload image with it forced");
         std::printf("depth plane partial store tests passed (%s, %llu shader passes, %llu direct depth copies, %llu upload image loads)\n", forcedOff ? "buffer path" : passesOff ? "image copies" : "default path", static_cast<unsigned long long>(passes), static_cast<unsigned long long>(direct), static_cast<unsigned long long>(uploads));

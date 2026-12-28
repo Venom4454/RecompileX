@@ -440,6 +440,43 @@ void AsideTests(AgcDriver::VulkanDevice& device) {
     for (std::uint64_t at = 0; at < HeapBytes; at += Block) Require(heap.Load(at + 4096) == value(at), "aside memory: guest memory changed at " + Hex(at));
 }
 
+void AsideNeighborTests(AgcDriver::VulkanDevice& device) {
+    const GuestHeap heap(HeapBytes, 512);
+    const Outputs outputs(4);
+    Runner run(device);
+    const auto value = [](std::uint64_t at) { return 0xaa000000u + static_cast<std::uint32_t>(at / Block); };
+    for (std::uint64_t at = 0; at < HeapBytes; at += Block) heap.Store(at + 4096, value(at));
+    const Enabled enabled;
+    run.Load(heap.Address() + 3 * Cell, outputs.At(0));
+    run.Wait();
+    const auto kept = SetAside(device, heap, 4 * Cell, 12 * Cell);
+    Require(kept == 8 * Cell - 2 * Block, "aside memory: " + std::to_string(kept) + " bytes were set aside of eight cells between memory in use");
+    for (std::uint32_t round = 0; round < 6; ++round) {
+        run.Load(heap.Address() + 3 * Cell + 4096, outputs.At(0));
+        run.Load(heap.Address() + 12 * Cell + 4096, outputs.At(1));
+        run.Store(heap.Address() + (round % 2 == 0 ? 3 : 12) * Cell + 256);
+        run.Wait();
+        Expect(outputs.At(0), [wanted = value(3 * Cell)](std::uint32_t thread) { return thread == 0 ? wanted : 0u; }, "a load before memory set aside");
+        Expect(outputs.At(1), [wanted = value(12 * Cell)](std::uint32_t thread) { return thread == 0 ? wanted : 0u; }, "a load behind memory set aside");
+        for (const auto at : {4 * Cell, 12 * Cell - Block}) {
+            const auto rewritten = AgcDriver::GuestMemory::ImportWatched(heap.Address() + at, Block, [&] {
+                heap.Store(at + 4096, value(at));
+                return true;
+            }, true);
+            Require(rewritten, "aside memory: an import window over its edge was refused");
+        }
+        const auto aside = Aside();
+        Require(aside == kept, "aside memory: imports beside it left " + std::to_string(aside) + " of " + std::to_string(kept) + " bytes aside in round " + std::to_string(round));
+    }
+    const auto lost = [&](std::uint64_t at, std::uint64_t before) {
+        heap.Store(at, 0x13572468u);
+        const auto aside = Aside();
+        Require(aside < before && aside + 2 * Cell + 2 * Block >= before, "aside memory: a CPU store at " + Hex(at) + " left " + std::to_string(aside) + " of " + std::to_string(before) + " bytes aside");
+        return aside;
+    };
+    lost(8 * Cell + 100, lost(4 * Cell + 100, kept));
+}
+
 void ConcurrentTests(AgcDriver::VulkanDevice& device, std::uint32_t rounds) {
     constexpr std::uint64_t Stride = 40960;
     for (std::uint32_t round = 0; round < rounds; ++round) {
@@ -641,6 +678,7 @@ int main(int argc, char** argv) {
         ZeroTests(*device);
         ReturnTests(*device);
         AsideTests(*device);
+        AsideNeighborTests(*device);
         ConcurrentTests(*device, argc > 1 ? static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)) : 6);
         for (std::uint32_t seed = 0; seed < 6; ++seed) RandomTests(*device, seed, 40);
         std::puts("unused memory tests passed");

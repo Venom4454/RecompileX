@@ -186,6 +186,72 @@ int Recent() {
     return 0;
 }
 
+int Replaced() {
+#ifdef _WIN32
+    Require(_putenv_s("APS5_TEXTURE_CACHE_MIB", "32") == 0, "cannot set the test cache budget");
+#else
+    Require(setenv("APS5_TEXTURE_CACHE_MIB", "32", 1) == 0, "cannot set the test cache budget");
+#endif
+    const auto device = OpenVulkanTestDevice();
+    if (!device) return VulkanTestSkipped;
+    constexpr std::uint32_t Slices = 12;
+    constexpr std::uint64_t OtherOffset = Slices * SurfaceBytes;
+    constexpr std::size_t BlockBytes = static_cast<std::size_t>(OtherOffset + SurfaceBytes);
+    std::vector<std::uint32_t> storage((BlockBytes + Stride) / 4u, 0u);
+    auto* texels = reinterpret_cast<std::uint32_t*>((reinterpret_cast<std::uintptr_t>(storage.data()) + Stride - 1u) & ~std::uintptr_t{Stride - 1u});
+    const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(texels));
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(texels, BlockBytes, true, true, true);
+    }
+    const auto release = [&] {
+        AgcDriver::Graphics::OverrideRecentStorageRoomForTest(0);
+        device->WaitIdle();
+        AgcDriver::Graphics::ClearCachedTextures(device->Device());
+        GuestAllocations::Mutation mutation;
+        mutation.Remove(texels);
+    };
+    const auto context = device->graphicsContext();
+    const auto image = [&](std::uint64_t address, std::uint32_t slices) {
+        AgcDriver::Graphics::GuestTextureResource resource{};
+        resource.baseAddress = address;
+        resource.width = Side;
+        resource.height = Side;
+        resource.mipCount = 1;
+        resource.format = Format32UInt;
+        resource.dimension = slices > 1u ? AgcDriver::Graphics::TextureDimension::k2DArray : AgcDriver::Graphics::TextureDimension::k2D;
+        resource.tileMode = AgcDriver::Graphics::TextureTileMode::kR64KBX;
+        resource.depthOrLastArray = slices - 1u;
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        return AgcDriver::Graphics::CachedStorageSurface(context, resource);
+    };
+    try {
+        for (int present = 0; present < 4; ++present) Recorder::CountPresent();
+        AgcDriver::Graphics::OverrideRecentStorageRoomForTest(256ull << 20u);
+        const auto other = image(base + OtherOffset, 1);
+        std::vector<std::shared_ptr<StorageTexture>> images;
+        std::uint64_t bytes = other->BudgetBytes();
+        for (std::uint32_t slices = 1; slices <= Slices; ++slices) {
+            images.push_back(image(base, slices));
+            bytes += images.back()->BudgetBytes();
+            const bool over = bytes > TestBudget;
+            for (std::size_t index = 0; index + 1u < images.size(); ++index) {
+                const bool cached = AgcDriver::Graphics::StorageImageCached(context, images[index].get());
+                Require(cached == !over, "an array of " + std::to_string(index + 1u) + " slices is " + (cached ? "still" : "no longer") + " cached beside one of " + std::to_string(slices) + " slices");
+            }
+            Require(AgcDriver::Graphics::StorageImageCached(context, images.back().get()) && AgcDriver::Graphics::StorageImageCached(context, other.get()), "an image that no larger array replaces was evicted");
+            if (over) break;
+        }
+        Require(bytes > TestBudget, "the arrays never exceeded the test budget");
+    } catch (...) {
+        release();
+        throw;
+    }
+    release();
+    std::puts("replaced storage array tests passed");
+    return 0;
+}
+
 int Idle() {
     using AgcDriver::Graphics::ReleaseIdleStorageImages;
     constexpr std::uint64_t Presents = 5;
@@ -376,6 +442,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string(argv[1]) == "--retained-batch") return RetainedBatch();
         if (argc == 2 && std::string(argv[1]) == "--idle") return Idle();
         if (argc == 2 && std::string(argv[1]) == "--recent") return Recent();
+        if (argc == 2 && std::string(argv[1]) == "--replaced") return Replaced();
         if (argc == 2 && std::string(argv[1]) == "--stalled") return Stalled(true);
         if (argc == 2 && std::string(argv[1]) == "--stalled-unset") return Stalled(false);
         const bool budgetOnly = argc == 2 && std::string(argv[1]) == "--budget-only";

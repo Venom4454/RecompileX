@@ -191,6 +191,38 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA: the first scene of a new game, new shaders, memory and rumble (December 27, 2026, from the 18:48 log).**
+The run used `f907faf64c1`. The new game loaded into its first scene for the first time, showed a few pictures and
+stopped for GPU memory. The controller rumbled for about two minutes.
+
+- *Confirmed.* Images on the title screen are no longer rebuilt in every frame. It runs at 2.6 to 3.1 frames a second.
+- *Finding.* Most of the freeze was Metal compiling very large shaders that the scene uses for the first time, one after
+  another: up to 23 s for one, about two minutes in all. Known shaders of this size load in about 3 ms, so this should
+  not come back in the next run.
+- *Finding.* Then the GPU was short of memory: room was made 448 times. It stopped at 7,813 of 8,192 MiB, with 588 MiB
+  left on the phone.
+- *Finding.* Title memory that holds only sampled textures is kept out of the GPU's memory, 200 to 420 MiB at a time. It
+  came back within seconds: an import next to it opens the pages that both share, and that was taken for a write. Its
+  edges went first, and each time the imports were made anew.
+- *Finding.* Buffers for fault reports grew from about 125 to 490 MiB. A chunk holds 21 slots, and a program that is
+  only cached kept its whole chunk.
+- *Finding.* MoltenVK's own memory grew from 210 to 650 MiB when the first tessellated draws came. It takes 512 bytes for
+  each vertex, whatever the shader writes, and keeps the buffers.
+- *Finding.* Copies of depth surfaces for sampling, 94 to 109 MiB each, stayed for 700 to 2,200 frames without use. One
+  shadow map was held as 11 arrays of 5 to 15 layers, 440 MiB in all.
+- *Finding.* The title had switched the rumble on before the freeze and could not switch it off. The player renewed the
+  last command every 700 ms.
+- *Change.* Memory set aside for textures comes back only if something was stored there.
+- *Change.* Fault report slots of programs that no work uses are released when at least 16 MiB become free.
+- *Change.* `tools/ios/size_tessellation_buffers.py`: buffers of tessellated draws have the size that the shaders write.
+- *Change.* Copies of depth surfaces are released once they are idle. A larger array of a surface replaces its smaller
+  ones when the cache is full.
+- *Change.* The rumble pauses when the title has shown no picture for 3 seconds, and goes on with the next one.
+- *Change.* `[gpu-memory] buffers in use by size` lists the largest groups of buffers.
+- *Checked.* Driver tests on Linux as before. New tests cover the memory set aside and the replaced arrays, and fail
+  without the change; others cover the fault slots, the released copies and the rumble. The MoltenVK change applies to the
+  pinned sources, but was not built. Nothing of this ran on a phone, and what it saves there is not measured.
+
 **PRAGMATA: images rebuilt in every frame, and the second stop for GPU memory (December 27, 2026, from the 17:58
 log).** The run used `b89cc87c535` with *Faster graphics passes* on. The user saw no gain, and the new game stopped again.
 

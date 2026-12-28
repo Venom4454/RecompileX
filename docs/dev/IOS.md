@@ -393,7 +393,10 @@ pass declares one shared 16-byte buffer. A Vulkan barrier no longer ends a compu
 barrier inside it is enough, one pass instead of four connects a command buffer with the next, and
 command buffers are committed under the lock that guards the residency set. The environment
 variable `RX_LIST_GPU_BUFFERS` (any value) brings the old way back, and *Faster graphics passes*
-in the player's settings sets it when it is off. Two more scripts change SPIRV-Cross:
+in the player's settings sets it when it is off.
+[`size_tessellation_buffers.py`](../../tools/ios/size_tessellation_buffers.py) sizes the
+temporary buffers of tessellated draws by what the shaders really write; MoltenVK takes
+the largest size that Vulkan allows, 512 bytes for each vertex. Two more scripts change SPIRV-Cross:
 [`localize_mesh_outputs.py`](../../tools/ios/localize_mesh_outputs.py) keeps mesh outputs in
 each thread's own memory, and [`keep_loop_values.py`](../../tools/ios/keep_loop_values.py)
 corrects loops that end in more than one block. MoltenVK and SPIRV-Cross are under the
