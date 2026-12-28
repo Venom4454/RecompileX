@@ -125,23 +125,34 @@ reset or discard unique commits or edits to recover repository access.
   `loop guard` lines for a program of more than 100,000 words mean that groups still wait for each other.
 - **P0 — PRAGMATA: GPU memory in the second loading screen.** The 13:15 run passed it. If a later run stops there: hold
   fewer batches in flight while the device is short, and look at the 875 MB of sampled textures.
-- **P0 — PRAGMATA: load a new game.** The 16:34 run stopped there for GPU memory. Look for `[working-set]`: the driver now
-  makes room from 7,680 MiB on. If it says `without enough room`, the imports of title memory (5.0 GB) are next.
+- **P0 — PRAGMATA: load a new game.** The 16:34 and 17:58 runs stopped there for GPU memory. Look for `[working-set]`: the
+  driver now makes room from 7,424 MiB on, or below 704 MiB left on the phone. If it says `without enough room`, the imports
+  of title memory (4.8 GB) are next: which of it no program reads.
+- **P0 — PRAGMATA: images outside the cache.** `[detached-images]` lists them with their holders, `[depth-memory]` the layered
+  copies. About 250 MiB had no known owner in the 17:58 run.
+- **P0 — PRAGMATA: storage images at the limit.** `[storage] ... evictions by reason` should show no `cache eviction` on the
+  title screen (2,324 in ten seconds in the 17:58 run).
 - **P0 — PRAGMATA: the picture after the new conversion.** Compare the Moon, the keys of the ray tracing trees and the
   picture before and after.
-- **P0 — PRAGMATA: does the new order between passes hold?** The log says `graphics passes are ordered by one shared buffer`.
+- **P0 — PRAGMATA: does the new order between passes hold?** It did in the 17:58 run, up to the stop for memory. The log says
+  `graphics passes are ordered by one shared buffer`.
   If a program is reported with `left a loop that did not end`, the GPU hangs or the picture has new faults, repeat the
   run with *Faster graphics passes* off. If only the new way fails, compare the list, the shared buffer and the fences on
   the Mac, with a clear, a scan whose groups wait for each other and a sort in eight passes that use only addresses.
 - **P0 — PRAGMATA: texture tables.** Look at `[textures] image tables replayed`: the counts after it say why a table was
-  resolved again. In the 16:34 run it happened about five times a frame, 10 ms each.
-- **P0, first priority — PRAGMATA: frame rate.** The title screen runs at 3.0 to 3.2 frames a second
-  (`e48c2601a7e`), and at about 2 with "prioritize frame rate". In the log look at:
+  resolved again. In both runs of December 27 it happened about five times a frame, 10 ms each, after changes of
+  depth surfaces elsewhere.
+- **PRAGMATA: indirect dispatches wait for the draw thread.** The queue worker stops until `draw-commit` has recorded all
+  before it: `packet drains by opcode` 0x16 (indirect dispatch) 174 and 0x93 (wait for memory) 145 times in ten
+  seconds, 3.5 seconds in all. Record indirect dispatches on that thread too, as direct ones are.
+- **P0, first priority — PRAGMATA: frame rate.** The title screen runs at 2.7 to 2.9 frames a second
+  (`b89cc87c535`), at 3.0 to 3.2 with fewer dispatches a frame (`e48c2601a7e`). The title keeps its graphics option, so
+  compare runs with the same count of `DISPATCH_INDIRECT` a submission on queue 0x0. In the log look at:
   - `player: processor ms`: which threads use the time besides `draw-commit`, and the sum of all.
   - `[draw] pipelined`: the time per recorded draw (665 us before) and the drains of the queue.
   - `[present]`: the GPU's share of a frame (118 to 160 of 380 ms now, 20 to 50 before).
   - `[refresh-waits]`: images that still wait for the GPU. There is no such line when none did.
-  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them (7.3 of ten seconds in the 16:34 log).
+  - `unnamed` in `player: processor ms`: MoltenVK's thread is among them (2.6 of ten seconds in the 17:58 log).
 
   Compile the driver for the A12 and newer (`-march=armv8.3-a`, for faster atomic operations) together with the next
   change that discards the stored shaders: the instruction set is part of their key.

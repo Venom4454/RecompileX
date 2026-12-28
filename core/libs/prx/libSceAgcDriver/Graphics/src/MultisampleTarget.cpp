@@ -2712,6 +2712,14 @@ std::uint64_t MultisampleTargetRangeGeneration() {
     return guardedGeneration().load(std::memory_order_acquire);
 }
 
+bool MultisampleTargetOverlapsAny(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges) {
+    if (ranges.empty() || !anyGuarded().load(std::memory_order_acquire)) return false;
+    std::shared_lock lock(guardedMutex());
+    return std::ranges::any_of(guarded(), [&](const auto& target) {
+        return std::ranges::any_of(ranges, [&](const auto& range) { return range.first < target.address + target.bytes && target.address < range.second; });
+    });
+}
+
 std::uint64_t MultisampleClaimSerial() {
     return guardedGeneration().load(std::memory_order_acquire) + claimsReleased().load(std::memory_order_acquire);
 }

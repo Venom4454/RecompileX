@@ -4347,15 +4347,17 @@ void Recorder::finishInFlight(const std::function<bool()>& more, std::uint64_t& 
 void Recorder::keepWorkingSetRoom() {
     const auto now = WorkingSetRoom::Clock::now();
     if (!room.Due(now)) return;
+    bool finished = false;
     room.Keep(now, {
         [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
         [&](std::uint64_t missing) {
             const std::uint64_t retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained() : 0u;
-            if (retained < missing) static_cast<void>(ReleaseTextureCaches(missing - retained));
+            if (retained < missing) static_cast<void>(finished ? ReleaseTextureCaches(missing - retained) : ReleaseOldTextures(missing - retained));
             DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
         },
         [&] {
             std::uint64_t waited = 0;
+            finished = true;
             Submit();
             finishInFlight([] { return true; }, waited);
             if (DeferredBytes() != 0) DestroyDeferred(TakeDeferred(), false);

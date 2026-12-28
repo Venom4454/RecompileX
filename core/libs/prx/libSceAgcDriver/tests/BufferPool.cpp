@@ -1262,6 +1262,21 @@ void IdleRelease() {
         Expect(trim.ReleaseIdle(context, start + 41s) == 5 * MiB && mock.liveBytes == 3 * MiB && mock.liveBuffers.contains(active.Handle()), "unused buffers were kept although memory was almost gone, or a used one was released");
         AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(std::nullopt);
         Expect(trim.ReleaseIdle(context, start + 60s) == 0, "a process without a limit released idle buffers");
+        const auto hold = [&](std::size_t bytes, int buffers) {
+            std::vector<std::unique_ptr<Buffer>> held;
+            for (int buffer = 0; buffer < buffers; ++buffer) held.push_back(std::make_unique<Buffer>(context, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+        };
+        hold(32 * MiB, 4);
+        Expect(mock.liveBytes == 131 * MiB, "finished buffers were not kept with enough memory left");
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(512ull * MiB);
+        Expect(trim.ReleaseIdle(context, start + 70s) == 128 * MiB, "kept buffers were not released although memory was almost gone");
+        hold(32 * MiB, 4);
+        Expect(mock.liveBytes == 67 * MiB, "more than 64 MiB of finished buffers were kept although memory was almost gone");
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(4096ull * MiB);
+        static_cast<void>(trim.ReleaseIdle(context, start + 80s));
+        hold(32 * MiB, 4);
+        Expect(mock.liveBytes == 131 * MiB, "finished buffers were not kept again once memory was back");
+        AgcDriver::Graphics::OverrideProcessMemoryLeftForTest(std::nullopt);
     }
     Expect(mock.liveBytes == 0 && mock.liveBuffers.empty(), "an idle release leaked a resource");
 }

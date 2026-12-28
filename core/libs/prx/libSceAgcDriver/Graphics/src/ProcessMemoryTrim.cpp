@@ -52,10 +52,13 @@ std::uint64_t idlePresents(std::uint64_t left) {
 }
 
 std::uint64_t ProcessMemoryTrim::ReleaseIdle(const Context& context, std::chrono::steady_clock::time_point now) {
-    if (now - idleReleased < IdleInterval || !memoryLow()) return 0;
+    if (now - idleReleased < IdleInterval) return 0;
+    const auto measured = ProcessMemoryLeft();
+    if (context.bufferPool != nullptr) context.bufferPool->LimitRetained(measured && *measured < CriticalProcessMemory);
+    if (!measured || *measured >= LowProcessMemory) return 0;
     idleReleased = now;
     ReportDepthSurfaceMemory();
-    const auto left = ProcessMemoryLeft().value_or(LowProcessMemory);
+    const auto left = *measured;
     const auto presents = idlePresents(left);
     const auto images = ReleaseIdleStorageImages(presents) + ReleaseIdleDepthPlaneCopies(presents) + ReleaseIdleSampledTextures(presents);
     std::uint64_t buffers = ReleaseIdleUploadCopies(CopyIdleRounds);

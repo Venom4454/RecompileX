@@ -27,6 +27,12 @@ std::uint64_t WorkingSetRoom::Missing(const GpuWorkingSet& set) noexcept {
     return std::max(set.used > allowed ? set.used - allowed : 0u, deviceMissing(set));
 }
 
+std::uint64_t WorkingSetRoom::Spare(const GpuWorkingSet& set) noexcept {
+    if (Missing(set) != 0) return 0;
+    const auto allowed = set.limit - std::min(Reserve, set.limit / 8u);
+    return std::min(allowed - set.used, set.deviceFree - DeviceReserve);
+}
+
 void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps) {
     if (working || !Due(now)) return;
     working = true;

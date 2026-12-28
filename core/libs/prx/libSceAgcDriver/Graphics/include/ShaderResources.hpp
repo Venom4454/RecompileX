@@ -47,6 +47,9 @@ struct WriteIndexOutcomes {
 };
 WriteIndexOutcomes WriteIndexOutcomesCounted();
 std::uint64_t ReleaseTextureCaches(std::uint64_t bytes, bool newImage = false);
+std::uint64_t ReleaseOldTextures(std::uint64_t bytes);
+std::uint64_t RecentStorageLimit(std::uint64_t budget, std::uint64_t held, std::uint64_t spare, std::uint64_t missing);
+void OverrideRecentStorageRoomForTest(std::uint64_t bytes);
 std::uint64_t ReleaseIdleStorageImages(std::uint64_t idlePresents);
 std::uint64_t ReleaseIdleSampledTextures(std::uint64_t idlePresents);
 std::vector<std::pair<std::uint64_t, std::uint64_t>> SampledSurfaceSpans();

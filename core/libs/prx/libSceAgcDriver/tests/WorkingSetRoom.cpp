@@ -59,12 +59,14 @@ struct Gpu {
 };
 
 void MissingTests() {
-    Expect(WorkingSetRoom::Missing({7680 * MiB, 8192 * MiB}) == 0, "room was missing below the reserve");
-    Expect(WorkingSetRoom::Missing({8000 * MiB, 8192 * MiB}) == 320 * MiB, "the missing bytes are wrong");
-    Expect(WorkingSetRoom::Missing({9000 * MiB, 8192 * MiB}) == 1320 * MiB, "the missing bytes above the limit are wrong");
+    Expect(WorkingSetRoom::Missing({7424 * MiB, 8192 * MiB}) == 0, "room was missing below the reserve");
+    Expect(WorkingSetRoom::Missing({8000 * MiB, 8192 * MiB}) == 576 * MiB, "the missing bytes are wrong");
+    Expect(WorkingSetRoom::Missing({9000 * MiB, 8192 * MiB}) == 1576 * MiB, "the missing bytes above the limit are wrong");
+    Expect(WorkingSetRoom::Spare({7000 * MiB, 8192 * MiB}) == 424 * MiB && WorkingSetRoom::Spare({7000 * MiB, 8192 * MiB, 804 * MiB}) == 100 * MiB, "the spare memory is wrong");
+    Expect(WorkingSetRoom::Spare({7500 * MiB, 8192 * MiB}) == 0 && WorkingSetRoom::Spare({100 * MiB, 8192 * MiB, 300 * MiB}) == 0, "a short device has spare memory");
     Expect(WorkingSetRoom::Missing({100 * MiB, 80 * MiB}) == 30 * MiB && WorkingSetRoom::Missing({0, 1}) == 0, "a small limit keeps too large a reserve");
-    Expect(WorkingSetRoom::Missing({7000 * MiB, 8192 * MiB, 512 * MiB}) == 0 && WorkingSetRoom::Missing({7000 * MiB, 8192 * MiB, 200 * MiB}) == 312 * MiB, "the memory left for the whole device is ignored");
-    Expect(WorkingSetRoom::Missing({8000 * MiB, 8192 * MiB, 500 * MiB}) == 320 * MiB && WorkingSetRoom::Missing({100 * MiB, 8192 * MiB, 0}) == 100 * MiB, "the larger shortage does not count, or more than the GPU holds is missing");
+    Expect(WorkingSetRoom::Missing({7000 * MiB, 8192 * MiB, 704 * MiB}) == 0 && WorkingSetRoom::Missing({7000 * MiB, 8192 * MiB, 200 * MiB}) == 504 * MiB, "the memory left for the whole device is ignored");
+    Expect(WorkingSetRoom::Missing({8000 * MiB, 8192 * MiB, 500 * MiB}) == 576 * MiB && WorkingSetRoom::Missing({100 * MiB, 8192 * MiB, 0}) == 100 * MiB, "the larger shortage does not count, or more than the GPU holds is missing");
 }
 
 void KeepTests() {
@@ -77,33 +79,33 @@ void KeepTests() {
     Expect(far.reads == 1, "the working set was read before it was due");
 
     Gpu close;
-    close.held = 7600 * MiB;
+    close.held = 7400 * MiB;
     close.Keep();
     Expect(close.releases == 0 && close.room.Due(close.now + 1ms) && !close.room.Due(close.now + 999us), "a working set close to the limit is not checked every millisecond");
 
     Gpu unused;
-    unused.held = 7300 * MiB;
-    unused.unused = 800 * MiB;
+    unused.held = 7100 * MiB;
+    unused.unused = 1000 * MiB;
     unused.Keep();
-    Expect(unused.releases == 1 && unused.waits == 0 && unused.Used() == 7680 * MiB - WorkingSetRoom::Extra, "unused memory was not released once and with some extra");
+    Expect(unused.releases == 1 && unused.waits == 0 && unused.Used() == 7424 * MiB - WorkingSetRoom::Extra, "unused memory was not released once and with some extra");
     Expect(unused.room.Totals().rounds == 1 && unused.room.Totals().without == 0 && unused.room.Totals().most == 8100 * MiB, "the counts of a round are wrong");
 
     Gpu device;
-    device.held = 7200 * MiB;
-    device.unused = 380 * MiB;
+    device.held = 6800 * MiB;
+    device.unused = 580 * MiB;
     device.deviceFree = 1400 * MiB;
     device.Keep();
     Expect(device.releases == 0 && device.room.Due(device.now + 1ms), "a device that is nearly short is not checked every millisecond");
     device.deviceFree = 250 * MiB;
     device.Later(1ms);
     device.Keep();
-    Expect(device.releases == 1 && device.waits == 0 && device.deviceFree == 250 * MiB + 262 * MiB + WorkingSetRoom::Extra && device.room.Totals().deviceShort == 1, "a short device did not get unused memory back");
+    Expect(device.releases == 1 && device.waits == 0 && device.deviceFree == 250 * MiB + 454 * MiB + WorkingSetRoom::Extra && device.room.Totals().deviceShort == 1, "a short device did not get unused memory back");
 
     Gpu pending;
-    pending.held = 7300 * MiB;
-    pending.pending = 900 * MiB;
+    pending.held = 7100 * MiB;
+    pending.pending = 1100 * MiB;
     pending.Keep();
-    Expect(pending.releases == 2 && pending.waits == 1 && pending.Used() <= 7680 * MiB, "memory of finished GPU work was not released");
+    Expect(pending.releases == 2 && pending.waits == 1 && pending.Used() <= 7424 * MiB, "memory of finished GPU work was not released");
 
     Gpu full;
     full.held = 8150 * MiB;

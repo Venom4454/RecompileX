@@ -131,6 +131,7 @@ void SetMultisampleDccPublishHookForTest(void (*hook)());
 void SetMultisampleDccCopyHookForTest(void (*hook)());
 std::uint64_t MultisampleTargetRangeGeneration();
 std::uint64_t MultisampleClaimSerial();
+bool MultisampleTargetOverlapsAny(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges);
 std::optional<std::vector<ShaderRecompiler::BdaAbi::Range>> ExcludeMultisampleTargetRanges(
     VkDevice device, std::span<const ShaderRecompiler::BdaAbi::Range> ranges, std::uint64_t& generation);
 void InstallResidentImageReadGuard_nid_no_patch();

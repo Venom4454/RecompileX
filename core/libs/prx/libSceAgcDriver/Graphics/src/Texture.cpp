@@ -8515,6 +8515,17 @@ std::shared_ptr<StorageTexture> StorageTexture::FindLive(std::uint64_t address, 
     return nullptr;
 }
 
+std::vector<std::shared_ptr<StorageTexture>> StorageTexture::DetachedImages() {
+    std::vector<std::shared_ptr<StorageTexture>> images;
+    auto& live = Live();
+    std::lock_guard lock(live.mutex);
+    for (const auto* texture : live.textures) {
+        if (texture->Cached()) continue;
+        if (auto held = std::const_pointer_cast<StorageTexture>(texture->weak_from_this().lock())) images.push_back(std::move(held));
+    }
+    return images;
+}
+
 bool StorageTexture::SameSurfaceShape(const StorageTexture& other) const {
     const auto& mine = descriptor;
     const auto& theirs = other.descriptor;

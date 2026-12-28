@@ -19,10 +19,10 @@ struct WorkingSetSteps {
 class WorkingSetRoom {
 public:
     using Clock = std::chrono::steady_clock;
-    static constexpr std::uint64_t Reserve = std::uint64_t{512} << 20u;
+    static constexpr std::uint64_t Reserve = std::uint64_t{768} << 20u;
     static constexpr std::uint64_t Extra = std::uint64_t{64} << 20u;
     static constexpr std::uint64_t Close = std::uint64_t{1} << 30u;
-    static constexpr std::uint64_t DeviceReserve = std::uint64_t{512} << 20u;
+    static constexpr std::uint64_t DeviceReserve = std::uint64_t{704} << 20u;
     static constexpr auto CloseInterval = std::chrono::milliseconds(1);
     static constexpr auto FarInterval = std::chrono::milliseconds(20);
     static constexpr auto ShortestPause = std::chrono::milliseconds(100);
@@ -40,6 +40,7 @@ public:
     };
 
     static std::uint64_t Missing(const GpuWorkingSet& set) noexcept;
+    static std::uint64_t Spare(const GpuWorkingSet& set) noexcept;
     bool Due(Clock::time_point now) const noexcept { return now >= next; }
     void Keep(Clock::time_point now, const WorkingSetSteps& steps);
     void ReportLost(const std::optional<GpuWorkingSet>& set) const;

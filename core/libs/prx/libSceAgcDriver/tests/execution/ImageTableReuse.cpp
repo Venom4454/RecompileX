@@ -752,6 +752,33 @@ bool RunRetiredDepthSurface(AgcDriver::VulkanDevice& device, const GuestBlock& b
     return true;
 }
 
+bool RunDepthSurfaceElsewhere(AgcDriver::VulkanDevice& device, const GuestBlock& block, const GuestBlock& elsewhere) {
+    const auto context = device.graphicsContext();
+    const auto entry = AddressOf(block.Texels(RetakenEntry));
+    if (!AgcDriver::GuestMemory::WriteWatched() || AgcDriver::Graphics::HostImportCovers(context, entry, TextureBytes)) return false;
+    const auto result = CompileTable(device, block);
+    AgcDriver::GuestMemory::BumpCollectEpoch();
+    const auto remembered = Dispatch(device, result, RetakenEntry);
+    Require(remembered == Row(block.Texels(RetakenEntry)), "image table reuse: the first dispatch sampled the wrong entry");
+    auto before = AgcDriver::Graphics::ImageTableReuses();
+    Require(Dispatch(device, result, RetakenEntry) == remembered, "image table reuse: the kept table sampled the wrong entry");
+    Expect(before, 1, 0, "a table without a surface change");
+    const auto take = [&](std::uint64_t address) {
+        const auto serial = AgcDriver::Graphics::DepthSurfacesSerial();
+        const AgcDriver::Graphics::DepthTarget target{address, 0, {Width, Height}, VK_FORMAT_D32_SFLOAT, RetakenClearDepth, 0};
+        Require(AgcDriver::Graphics::DepthSurfaceView(context, target, false) != VK_NULL_HANDLE && AgcDriver::Graphics::DepthSurfacesSerial() != serial, "image table reuse: a depth surface was not created");
+    };
+    take(AddressOf(elsewhere.Texels(RetakenEntry)));
+    before = AgcDriver::Graphics::ImageTableReuses();
+    Require(Dispatch(device, result, RetakenEntry) == remembered, "image table reuse: a depth surface elsewhere changed a kept table");
+    Expect(before, 1, 0, "a depth surface that is not under the table");
+    take(entry);
+    before = AgcDriver::Graphics::ImageTableReuses();
+    static_cast<void>(Dispatch(device, result, RetakenEntry));
+    Expect(before, 0, 1, "a depth surface under an entry of the table");
+    return true;
+}
+
 bool RunSharedTable(AgcDriver::VulkanDevice& device, const GuestBlock& block) {
     if (!AgcDriver::GuestMemory::WriteWatched() || AgcDriver::Graphics::HostImportCovers(device.graphicsContext(), AddressOf(block.Texels(0)), TextureBytes)) return false;
     Fill(block, Moved, 0.5f);
@@ -894,6 +921,14 @@ int main(int argc, char** argv) {
             const auto device = OpenVulkanTestDevice();
             if (!device || !RunSharedTable(*device, block)) return VulkanTestSkipped;
             std::puts("image table reuse: the shared table test passed");
+            return 0;
+        }
+        if (selected == "--depth-surface-elsewhere") {
+            GuestBlock block(UnimportableBytes);
+            GuestBlock elsewhere(UnimportableBytes);
+            const auto device = OpenVulkanTestDevice();
+            if (!device || !RunDepthSurfaceElsewhere(*device, block, elsewhere)) return VulkanTestSkipped;
+            std::puts("image table reuse: the depth surface elsewhere test passed");
             return 0;
         }
         if (selected == "--retaken-depth-surface" || selected == "--retaken-cleared-depth-surface" || selected == "--retaken-mirrored-depth-surface" || selected == "--retired-depth-surface") {

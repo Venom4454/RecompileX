@@ -3774,6 +3774,15 @@ public:
     const VkFormat hostFormat;
     std::uint64_t layerPitchBytes = 0;
     std::shared_ptr<StorageTexture> storage;
+    std::uint64_t lastPresent = Recorder::Presents();
+
+    bool IdleSince(std::uint64_t present, std::uint64_t idlePresents) const {
+        return std::max(lastPresent, storage->ProvedPresent()) + idlePresents < present && !storage->Dirty();
+    }
+
+    VkDeviceSize HeldBytes() const {
+        return storage->AllocationBytes() + (staging != nullptr ? staging->Size() : 0u) + (conversion != nullptr ? conversion->Size() : 0u);
+    }
 
 private:
     std::shared_ptr<DeviceBuffer> staging;
@@ -6542,6 +6551,7 @@ std::shared_ptr<StorageTexture> layeredDepthStorage(const Context& context, Dept
     if (found == layeredStorages().end()) found = layeredStorages().emplace(key, std::make_unique<LayeredDepthStorage>(context, resource, target, bytesPerTexel, resource.baseArray, layers)).first;
     else static_cast<void>(found->second->storage->Refresh());
     auto& entry = found->second;
+    entry->lastPresent = Recorder::Presents();
     const auto slices = layeredSlices(context, *entry);
     for (const auto& slice : slices) slice.surface->ApplyFastClear();
     entry->Copy(slices, true);
@@ -6595,6 +6605,7 @@ bool DepthSurfaceStoreBack(const Context& context, const StorageTexture& storage
     std::lock_guard lock(surfacesMutex());
     for (auto& [key, entry] : layeredStorages()) {
         if (std::get<0>(key) != context.device || entry->storage.get() != &storage) continue;
+        entry->lastPresent = Recorder::Presents();
         const auto slices = layeredSlices(context, *entry);
         entry->Copy(slices, false);
         for (const auto& slice : slices) {
@@ -6639,6 +6650,25 @@ bool Depth16SurfaceAt(std::uint64_t address) {
 bool DepthSurfaceOverlaps(VkDevice device, std::uint64_t address, std::uint64_t bytes) {
     std::lock_guard lock(surfacesMutex());
     return std::any_of(surfaces().begin(), surfaces().end(), [&](const auto& surface) { return surface->active->load(std::memory_order_acquire) && !surface->retired && surface->context.device == device && surface->Overlaps(address, bytes); });
+}
+
+bool DepthSurfaceOverlapsAny(VkDevice device, std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges) {
+    if (ranges.empty()) return false;
+    auto [first, last] = ranges.front();
+    for (const auto& [begin, end] : ranges) {
+        first = std::min(first, begin);
+        last = std::max(last, end);
+    }
+    std::lock_guard lock(surfacesMutex());
+    return std::any_of(surfaces().begin(), surfaces().end(), [&](const auto& surface) {
+        if (!surface->active->load(std::memory_order_acquire) || surface->retired || surface->context.device != device || !surface->Overlaps(first, last - first)) return false;
+        return std::any_of(ranges.begin(), ranges.end(), [&](const auto& range) { return surface->Overlaps(range.first, range.second - range.first); });
+    });
+}
+
+std::size_t LayeredDepthCopyCount() {
+    std::lock_guard lock(surfacesMutex());
+    return layeredStorages().size();
 }
 
 void RetireDepthSurfaces(VkDevice device, std::uint64_t address, std::uint64_t bytes) {
@@ -6871,15 +6901,45 @@ void ReportDepthSurfaceMemory() {
         retired += surface->retired ? 1u : 0u;
     }
     const auto copies = DepthPlaneCopyBytes();
+    VkDeviceSize layered = 0;
+    for (const auto& [key, entry] : layeredStorages()) layered += entry->HeldBytes();
     const auto order = DepthSampleOrderCounts();
-    std::fprintf(stderr, "[depth-memory] %zu surfaces (%zu retired): images %llu MiB, mirrors %llu MiB, staging %llu MiB; %zu plane copies %llu MiB; samples (cumulative): %llu imports and %llu stores in the GPU's order, %llu stores waited for\n", surfaces().size(), retired, static_cast<unsigned long long>(total.images >> 20u), static_cast<unsigned long long>(total.mirrors >> 20u), static_cast<unsigned long long>(total.staging >> 20u), DepthPlaneCopyCount(), static_cast<unsigned long long>(copies >> 20u), static_cast<unsigned long long>(order.imports), static_cast<unsigned long long>(order.stores), static_cast<unsigned long long>(order.waitedStores));
+    std::fprintf(stderr, "[depth-memory] %zu surfaces (%zu retired): images %llu MiB, mirrors %llu MiB, staging %llu MiB; %zu plane copies %llu MiB; %zu layered copies %llu MiB; samples (cumulative): %llu imports and %llu stores in the GPU's order, %llu stores waited for\n", surfaces().size(), retired, static_cast<unsigned long long>(total.images >> 20u), static_cast<unsigned long long>(total.mirrors >> 20u), static_cast<unsigned long long>(total.staging >> 20u), DepthPlaneCopyCount(), static_cast<unsigned long long>(copies >> 20u), layeredStorages().size(), static_cast<unsigned long long>(layered >> 20u), static_cast<unsigned long long>(order.imports), static_cast<unsigned long long>(order.stores), static_cast<unsigned long long>(order.waitedStores));
+}
+
+static std::uint64_t releaseIdleLayeredCopies(std::uint64_t idlePresents) {
+    const auto present = Recorder::Presents();
+    std::vector<std::shared_ptr<StorageTexture>> idle;
+    {
+        std::lock_guard lock(surfacesMutex());
+        for (const auto& [key, entry] : layeredStorages()) {
+            if (entry->IdleSince(present, idlePresents)) idle.push_back(entry->storage);
+        }
+    }
+    if (idle.empty()) return 0;
+    {
+        std::vector<std::shared_ptr<ShaderResources>> readers;
+        for (const auto& image : idle) SharedResourceCache().RemoveImage(image.get(), &readers);
+        if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) {
+            for (auto& reader : readers) recorder->Keep(std::move(reader));
+        }
+    }
+    std::uint64_t released = 0;
+    std::lock_guard lock(surfacesMutex());
+    std::erase_if(layeredStorages(), [&](const auto& item) {
+        const auto& entry = item.second;
+        if (std::ranges::find(idle, entry->storage) == idle.end() || entry->storage.use_count() > 2 || !entry->IdleSince(present, idlePresents)) return false;
+        released += entry->HeldBytes();
+        return true;
+    });
+    return released;
 }
 
 std::uint64_t ReleaseIdleDepthPlaneCopies(std::uint64_t idlePresents) {
     std::lock_guard gpu(GuestMemory::GpuMutex());
+    auto released = releaseIdleLayeredCopies(idlePresents);
     std::lock_guard lock(surfacesMutex());
     const auto present = Recorder::Presents();
-    std::uint64_t released = 0;
     std::erase_if(planeCopies(), [&](const auto& entry) {
         if (entry.second->lastPresent + idlePresents >= present) return false;
         released += entry.second->HeldBytes();

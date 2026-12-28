@@ -130,6 +130,62 @@ int RetainedBatch() {
     return 0;
 }
 
+int Recent() {
+#ifdef _WIN32
+    Require(_putenv_s("APS5_TEXTURE_CACHE_MIB", "32") == 0, "cannot set the test cache budget");
+#else
+    Require(setenv("APS5_TEXTURE_CACHE_MIB", "32", 1) == 0, "cannot set the test cache budget");
+#endif
+    using AgcDriver::Graphics::RecentStorageLimit;
+    constexpr std::uint64_t MiB = 1ull << 20u;
+    Require(RecentStorageLimit(512 * MiB, 500 * MiB, 0, 0) == 512 * MiB, "images may exceed the budget without spare memory");
+    Require(RecentStorageLimit(512 * MiB, 500 * MiB, 300 * MiB, 0) == 800 * MiB, "the spare memory does not raise the limit");
+    Require(RecentStorageLimit(512 * MiB, 500 * MiB, 4096 * MiB, 0) == 1024 * MiB, "images may exceed the budget without an end");
+    Require(RecentStorageLimit(512 * MiB, 900 * MiB, 0, 100 * MiB) == 800 * MiB && RecentStorageLimit(512 * MiB, 900 * MiB, 0, 4096 * MiB) == 512 * MiB, "missing memory does not lower the limit to the budget");
+    const auto device = OpenVulkanTestDevice();
+    if (!device) return VulkanTestSkipped;
+    std::vector<std::uint32_t> storage((SurfaceBytes + MaxSurfaces * Stride + Stride) / 4u, 0u);
+    auto* texels = reinterpret_cast<std::uint32_t*>((reinterpret_cast<std::uintptr_t>(storage.data()) + Stride - 1u) & ~std::uintptr_t{Stride - 1u});
+    const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(texels));
+    const auto blockBytes = static_cast<std::size_t>(SurfaceBytes + (MaxSurfaces - 1u) * Stride);
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(texels, blockBytes, true, true, true);
+    }
+    const auto release = [&] {
+        AgcDriver::Graphics::OverrideRecentStorageRoomForTest(0);
+        device->WaitIdle();
+        AgcDriver::Graphics::ClearCachedTextures(device->Device());
+        GuestAllocations::Mutation mutation;
+        mutation.Remove(texels);
+    };
+    const auto cached = [&](std::uint32_t surface) { return StorageTexture::FindLive(base + surface * Stride, SurfaceBytes) != nullptr; };
+    try {
+        for (int present = 0; present < 4; ++present) Recorder::CountPresent();
+        const auto first = Store(*device, base, 0);
+        Require(first != nullptr, "surface 0 has no cached storage image");
+        const auto capacity = static_cast<std::uint32_t>(TestBudget / first->BudgetBytes());
+        constexpr std::uint32_t Extra = 6;
+        Require(capacity + 2u * Extra < MaxSurfaces, "the recent set exceeds the test storage");
+        AgcDriver::Graphics::OverrideRecentStorageRoomForTest(Extra * first->BudgetBytes());
+        for (std::uint32_t surface = 1; surface < capacity + Extra; ++surface) static_cast<void>(Store(*device, base, surface));
+        for (std::uint32_t surface = 0; surface < capacity + Extra; ++surface) Require(cached(surface), "surface " + std::to_string(surface) + " of the present's own images was evicted although there was room");
+        static_cast<void>(Store(*device, base, capacity + Extra));
+        Require(!cached(0) && cached(capacity + Extra), "the room for recent images has no end");
+        for (int present = 0; present < 3; ++present) Recorder::CountPresent();
+        static_cast<void>(Store(*device, base, capacity + Extra + 1u));
+        std::uint32_t kept = 0;
+        for (std::uint32_t surface = 0; surface < capacity + Extra + 2u; ++surface) kept += cached(surface) ? 1u : 0u;
+        Require(kept <= capacity, "images of earlier presents stayed above the budget");
+    } catch (...) {
+        release();
+        throw;
+    }
+    release();
+    std::puts("recent storage image tests passed");
+    return 0;
+}
+
 int Idle() {
     using AgcDriver::Graphics::ReleaseIdleStorageImages;
     constexpr std::uint64_t Presents = 5;
@@ -319,6 +375,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--retained-batch") return RetainedBatch();
         if (argc == 2 && std::string(argv[1]) == "--idle") return Idle();
+        if (argc == 2 && std::string(argv[1]) == "--recent") return Recent();
         if (argc == 2 && std::string(argv[1]) == "--stalled") return Stalled(true);
         if (argc == 2 && std::string(argv[1]) == "--stalled-unset") return Stalled(false);
         const bool budgetOnly = argc == 2 && std::string(argv[1]) == "--budget-only";

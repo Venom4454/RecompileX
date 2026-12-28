@@ -57,7 +57,7 @@ constexpr VkBufferUsageFlags deviceUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | 
 BufferPool::BufferPool(const Context& context) : maxSlots(std::max<std::size_t>(1, std::min<std::size_t>(MaxSlots(), context.limits.maxMemoryAllocationCount / 8u))), cacheReclaim(context.cacheReclaim), device(context.device), unmap(context.Resolved(&DeviceFunctions::unmapMemory, "vkUnmapMemory")), destroyBuffer(context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")), freeMemory(context.Resolved(&DeviceFunctions::freeMemory, "vkFreeMemory")), allocateMemory(context.Resolved(&DeviceFunctions::allocateMemory, "vkAllocateMemory")), mapMemory(context.Resolved(&DeviceFunctions::mapMemory, "vkMapMemory")), physical(context.physical), memoryProperties(context.memory), memoryProperties2(context.memoryProperties2) {
     smallTier.budget = smallBudget;
     largeTier.budget = budget;
-    deviceTier.budget = deviceBudget(context);
+    deviceTier.budget = wholeDeviceBudget = deviceBudget(context);
     smallDeviceTier.budget = std::max<VkDeviceSize>(smallBudget, deviceTier.budget / 8u);
     memoryProperties = context.memory;
     physical = context.physical;
@@ -681,6 +681,12 @@ VkDeviceSize BufferPool::reclaimIdleDevice(std::uint32_t heap, VkDeviceSize byte
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     if (profile && released != 0) AgcDriver::ProfilePrint_nid_no_patch("[bufferpool] idle device reclaim: %llu bytes released from heap %u for %llu bytes of cache pressure\n", static_cast<unsigned long long>(released), heap, static_cast<unsigned long long>(bytes));
     return released;
+}
+
+void BufferPool::LimitRetained(bool shortOfMemory) {
+    std::lock_guard lock(mutex);
+    largeTier.budget = shortOfMemory ? std::min(budget, shortBudget) : budget;
+    deviceTier.budget = shortOfMemory ? std::min(wholeDeviceBudget, shortBudget) : wholeDeviceBudget;
 }
 
 VkDeviceSize BufferPool::ReleaseIdle(std::chrono::steady_clock::duration idle, std::chrono::steady_clock::time_point now) {

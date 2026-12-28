@@ -1207,6 +1207,20 @@ void RunMode(AgcDriver::VulkanDevice& device, const Context& base, const Shaders
     ExpectRaw(afterValues, StoredBits, std::string(name) + ": layered depth write-back layer 0");
     Load(device, reinterpret_cast<std::uint8_t*>(arrayDepth), Shape{Format16Uint, Width, Height, Type2DArray, 1u, 0}, 1, afterValues);
     ExpectRaw(afterValues, 0x4000u, std::string(name) + ": layered depth write-back layer 1");
+    layered.reset();
+    device.WaitIdle();
+    Require(AgcDriver::Graphics::LayeredDepthCopyCount() != 0, std::string(name) + ": the layered depth copy was not kept");
+    constexpr std::uint64_t IdlePresents = 5;
+    static_cast<void>(AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents));
+    Require(AgcDriver::Graphics::LayeredDepthCopyCount() != 0, std::string(name) + ": a layered depth copy was released in the present that used it");
+    for (std::uint64_t present = 0; present < IdlePresents + 2u; ++present) AgcDriver::Graphics::Recorder::CountPresent();
+    Require(AgcDriver::Graphics::ReleaseIdleDepthPlaneCopies(IdlePresents) != 0 && AgcDriver::Graphics::LayeredDepthCopyCount() == 0, std::string(name) + ": an unused layered depth copy was kept");
+    layered = DepthSurfaceStorage(context, layeredWords, layeredResource, 0);
+    Require(layered != nullptr, std::string(name) + ": the layered storage view was not served again");
+    device.WaitIdle();
+    const auto servedAgain = ReadStorage(base, layered, Width, Height, 2);
+    Expect(servedAgain, StoredBits, std::string(name) + ": layered storage layer 0 after its copy was released", 0);
+    Expect(servedAgain, 0x4000u, std::string(name) + ": layered storage layer 1 after its copy was released", 1);
 
     const auto guestDepth = Address(block.Plane(5));
     const auto guestWords = StorageView(guestDepth, Format16Uint, Type2DArray, 1u, 0);

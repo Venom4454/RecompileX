@@ -61,6 +61,7 @@ public:
     static VkDeviceSize DeviceBudget(const VkPhysicalDeviceMemoryProperties& memory, const VkPhysicalDeviceMemoryBudgetPropertiesEXT* reported = nullptr, bool integratedGpu = false);
     static VkDeviceSize ReclaimTarget(VkDeviceSize bytes);
     VkDeviceSize ReleaseRetained() { return trim(); }
+    void LimitRetained(bool shortOfMemory);
     VkDeviceSize ReleaseIdle(std::chrono::steady_clock::duration idle, std::chrono::steady_clock::time_point now);
     ~BufferPool();
     BufferPool(const BufferPool&) = delete;
@@ -251,6 +252,8 @@ private:
     // The small tier's own budget (slots of at most half a MiB each): pinned host memory the large
     // tier's budget does not count.
     static constexpr VkDeviceSize smallBudget = 64ull * 1024 * 1024;
+    static constexpr VkDeviceSize shortBudget = 64ull * 1024 * 1024;
+    VkDeviceSize wholeDeviceBudget = 0;
     // Requests of this size and more keep their exact size and go to the large tier.
     static constexpr std::size_t classLimit = std::size_t{1} << 20u;
     static constexpr unsigned deviceClassBits = 3;

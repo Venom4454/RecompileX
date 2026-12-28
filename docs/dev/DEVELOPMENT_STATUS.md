@@ -191,13 +191,39 @@ and samples the game without pause. Its signature check is tested against a sign
 a changed and an unsigned library. Its phone-only code ran on Linux against
 stand-ins for the Apple functions, and has not run on a phone.
 
+**PRAGMATA: images rebuilt in every frame, and the second stop for GPU memory (December 27, 2026, from the 17:58
+log).** The run used `b89cc87c535` with *Faster graphics passes* on. The user saw no gain, and the new game stopped again.
+
+- *Finding.* The title screen ran at 2.7 to 2.9 frames a second, against 3.0 to 3.2 in the 16:34 run, but it did more work
+  a frame: 17 instead of 2 indirect dispatches on the main queue. Most likely the title had saved "prioritize frame rate" at the end
+  of the run before, so the two are not comparable. In and after the options menu it was 2.1 to 2.3 against 1.5 to 2.0.
+- *Confirmed.* One shared buffer keeps the passes in order: no loop had to be ended, and the GPU did not hang. The threads
+  without a name, MoltenVK's among them, took 2.6 instead of 7.3 of ten seconds. The stored shader text fell from 354
+  to 54 MiB.
+- *Finding.* With this setting the scene needs a little more than the 512 MiB that storage images may always hold. While memory is
+  short they get no more. So each frame evicted about 80 images that the same frame needed again: 350 MiB of uploads
+  and 400 MiB of write-backs a frame, 57 instead of 38 batches, and 1.6 of ten seconds waiting for the GPU.
+- *Finding.* The GPU ran out of memory at 7,673 MiB, just below the 7,680 from which the driver makes room. In the last
+  sample before it, 483 MiB were finished buffers in the pools, and 629 MiB were left on the phone.
+- *Finding.* Copies of layered depth surfaces for storage access were kept until the end of the run. About 250 MiB of images
+  outside the cache had no known owner; these copies may be part of them.
+- *Finding.* Resolved texture tables were dropped 4,942 times because some depth surface was created or taken again. The title
+  does that in every frame, elsewhere in memory. Resolving one table again takes about 10 ms.
+- *Change.* While the GPU and the phone have room, images that this or the last frame used may exceed the budget, by at most
+  512 MiB.
+- *Change.* The driver makes room from 7,424 MiB of GPU memory on, or when the phone has less than 704 MiB left. It first
+  releases textures that no recent frame used. While memory is critical the pools of larger buffers keep 64 MiB each.
+- *Change.* Layered depth copies are released once they are idle. `[detached-images]` lists images outside the cache.
+- *Change.* A texture table stays when no changed depth surface or multisampled target lies under its textures.
+- *Checked.* Driver tests on Linux as before, with new ones for each change. Nothing of this ran on a phone.
+
 **PRAGMATA: options fixed, still about 3 frames a second, and a stop for GPU memory (December 27, 2026, from the
 16:34 log).** The run used `e48c2601a7e`. The user could change the options and start a new game; sound was better.
 
 - *Confirmed.* All 1,212 stored pipelines were built at the start, none was refused, and "prioritize frame rate" no longer
   closes the game. Converting the shaders again took 512 s once. There was no GPU hang.
-- *Finding.* The title screen runs at 3.0 to 3.2 frames a second (2.3 to 2.9 before), and at about 2 with "prioritize frame
-  rate", which sends 71 instead of 38 batches a frame.
+- *Finding.* The title screen runs at 3.0 to 3.2 frames a second (2.3 to 2.9 before), and at 1.5 to 2.0 in and after the options
+  menu, which sends 71 instead of 38 batches a frame.
 - *Finding.* The largest part of a frame is MoltenVK's thread: about 240 of 320 ms, more than half of it in the system.
   In the same loading stage the list of every addressable buffer costs about 4 ms for each submission. A frame has
   about 490 passes, 300 of them for compute, because every Vulkan barrier ends a pass.
