@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 
@@ -19,6 +20,8 @@ namespace {
 constexpr std::size_t LargePipelineWords = 65536;
 constexpr std::uint64_t CompilerRoom = 1536ull << 20u;
 constexpr std::uint64_t CompilerRelease = 4096ull << 20u;
+constexpr std::uint64_t CompilerLeastRoom = 512ull << 20u;
+constexpr std::int64_t OldTextureReleaseNanoseconds = 1000000000;
 std::atomic<VkResult (*)(VkResult)> createResultForTest{nullptr};
 
 struct RunningBuilds {
@@ -57,6 +60,19 @@ std::uint64_t MakeRoomForShaderCompiler(const Context& context) {
     return released;
 }
 
+static void makeRoomBeforeBuild(const Context& context, std::uint64_t left) {
+    static const bool whole = std::getenv("APS5_RELEASE_ALL_BEFORE_PIPELINES") != nullptr;
+    if (whole || left < CompilerLeastRoom) {
+        MakeRoomForShaderCompiler(context);
+        return;
+    }
+    static std::atomic<std::int64_t> next{0};
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto due = next.load(std::memory_order_relaxed);
+    if (now < due || !next.compare_exchange_strong(due, now + OldTextureReleaseNanoseconds, std::memory_order_relaxed)) return;
+    ReleaseOldTextures(CompilerRoom - left);
+}
+
 void PauseBeforePipelineRetry(const std::function<bool()>& stop) {
     const auto end = std::chrono::steady_clock::now() + RefusedPipelinePause();
     for (auto now = std::chrono::steady_clock::now(); now < end && !(stop && stop()); now = std::chrono::steady_clock::now()) {
@@ -71,7 +87,7 @@ RefusedPipelineBuild::RefusedPipelineBuild(const Context& context, std::size_t w
         started = builds.starts.insert(std::chrono::steady_clock::now());
     }
     if (retries == 0 || words < LargePipelineWords) return;
-    if (const auto left = ProcessMemoryLeft(); left && *left < CompilerRoom) MakeRoomForShaderCompiler(context);
+    if (const auto left = ProcessMemoryLeft(); left && *left < CompilerRoom) makeRoomBeforeBuild(context, *left);
 }
 
 RefusedPipelineBuild::~RefusedPipelineBuild() {

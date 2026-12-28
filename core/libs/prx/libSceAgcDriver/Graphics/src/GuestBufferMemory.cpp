@@ -7194,6 +7194,10 @@ GuestBufferMemory::OwnParts GuestBufferMemory::OwnPartsBesideSpace() const {
     return std::any_of(regions.begin(), regions.end(), [](const Region& region) { return !region.snapshot.empty(); }) ? OwnParts::Snapshot : OwnParts::OutsideSpace;
 }
 
+bool GuestBufferMemory::OwnPartsDirect() const {
+    return std::all_of(regions.begin(), regions.end(), [](const Region& region) { return region.direct != nullptr; });
+}
+
 bool GuestBufferMemory::SpaceHeld() const {
     GuestMemory::AssertGpuLockHeld("GuestBufferMemory::SpaceHeld");
     return space != nullptr;

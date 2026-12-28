@@ -146,7 +146,7 @@ thread_local const char* uploadReason = "first";
 // selections widened to every pending unit (the hysteresis in writeBack), units dropped as dead
 // (DiscardPendingInside) and units an alias's own results superseded (markLayersPending); relaxed,
 // reported only.
-std::atomic<std::uint64_t> singlePassMoves{0}, slabRetiles{0}, paddingSeedCopies{0}, linearImportRetiles{0};
+std::atomic<std::uint64_t> singlePassMoves{0}, slabRetiles{0}, importRetiles{0}, paddingSeedCopies{0}, linearImportRetiles{0};
 std::atomic<std::uint64_t> importRouteDirect{0}, importRouteHostBlocked{0}, importRouteOther{0};
 
 static void noteImportRoute(std::atomic<std::uint64_t>& route) {
@@ -241,7 +241,7 @@ void reportStorageTraffic(StorageTraffic& traffic) {
     const auto take = [](std::atomic<std::uint64_t>& counter) { return static_cast<unsigned long long>(counter.exchange(0, std::memory_order_relaxed)); };
     const auto partialUploadCount = take(partialUploads), partialWriteBackCount = take(partialWriteBacks);
     const auto uploadMiB = take(partialUploadBytes) / 1048576.0, writeBackMiB = take(partialWriteBackBytes) / 1048576.0;
-    AgcDriver::ProfilePrint_nid_no_patch( "[storage] uploads by path (count/MiB, 10 s):%s; %llu write-backs GPU-direct, %llu stored nothing; block units: partial uploads %llu/%.1f, partial write-backs %llu/%.1f, %llu widened to every pending unit, units dropped %llu, superseded %llu, handed over at %llu clear-key refreshes and %llu image creations (%llu units superseded), dropped unregistered %llu, kept over a key flip %llu%s, pretest skipped %llu, held for a queued draw read %llu, evicted stale %llu; refreshes proved %llu, %llu of them over pending driver key stores (cumulative); drawn linear targets: stores by reason (count/MiB):%s, pending %zu images / %.1f MiB, oldest %.1f ms\n", line.c_str(), static_cast<unsigned long long>(traffic.directWriteBacks), take(emptyWriteBacks), partialUploadCount, uploadMiB, partialWriteBackCount, writeBackMiB, take(coalescedWriteBacks), take(unitsDropped), take(unitsSuperseded), take(clearHandOvers), take(creationHandOvers), take(handedOverSuperseded), take(unregisteredDropped), take(keyFlipKept), ShadowReport().c_str(), take(pretestSkipped), take(queuedReadHeld), take(staleEvicted), static_cast<unsigned long long>(refreshesProved.load(std::memory_order_relaxed)), static_cast<unsigned long long>(refreshesProvedPendingKeys.load(std::memory_order_relaxed)), drawnLine.c_str(), drawn.images, drawn.bytes / 1048576.0, drawn.oldestMs);
+    AgcDriver::ProfilePrint_nid_no_patch( "[storage] uploads by path (count/MiB, 10 s):%s; %llu write-backs GPU-direct, %llu windows retiled straight into title memory (cumulative), %llu stored nothing; block units: partial uploads %llu/%.1f, partial write-backs %llu/%.1f, %llu widened to every pending unit, units dropped %llu, superseded %llu, handed over at %llu clear-key refreshes and %llu image creations (%llu units superseded), dropped unregistered %llu, kept over a key flip %llu%s, pretest skipped %llu, held for a queued draw read %llu, evicted stale %llu; refreshes proved %llu, %llu of them over pending driver key stores (cumulative); drawn linear targets: stores by reason (count/MiB):%s, pending %zu images / %.1f MiB, oldest %.1f ms\n", line.c_str(), static_cast<unsigned long long>(traffic.directWriteBacks), static_cast<unsigned long long>(importRetiles.load(std::memory_order_relaxed)), take(emptyWriteBacks), partialUploadCount, uploadMiB, partialWriteBackCount, writeBackMiB, take(coalescedWriteBacks), take(unitsDropped), take(unitsSuperseded), take(clearHandOvers), take(creationHandOvers), take(handedOverSuperseded), take(unregisteredDropped), take(keyFlipKept), ShadowReport().c_str(), take(pretestSkipped), take(queuedReadHeld), take(staleEvicted), static_cast<unsigned long long>(refreshesProved.load(std::memory_order_relaxed)), static_cast<unsigned long long>(refreshesProvedPendingKeys.load(std::memory_order_relaxed)), drawnLine.c_str(), drawn.images, drawn.bytes / 1048576.0, drawn.oldestMs);
     std::vector<std::pair<std::string, std::pair<std::uint64_t, std::uint64_t>>> pairs(traffic.imagePairs.begin(), traffic.imagePairs.end());
     std::ranges::sort(pairs, [](const auto& left, const auto& right) { return left.second.second > right.second.second; });
     if (pairs.size() > 24) pairs.resize(24);
@@ -2884,6 +2884,13 @@ bool StorageTexture::singlePass() {
     return singlePassState == 1;
 }
 
+bool StorageTexture::retilesIntoImports(std::span<const ImportSegment> segments) const {
+    static const bool enabled = std::getenv("APS5_NO_IMPORT_RETILE") == nullptr;
+    static const bool host = std::getenv("APS5_LINEAR_IMPORT_RETILE_HOST") != nullptr;
+    if (!enabled || UnitShadowEnabled()) return false;
+    return host || std::all_of(segments.begin(), segments.end(), [&](const ImportSegment& segment) { return HostImportDeviceLocal(context, *segment.import); });
+}
+
 VkImageView StorageTexture::elementLayerView(std::uint32_t level, std::uint32_t layer) {
     const auto key = (level << 16) | layer;
     if (const auto found = elementLayerViews.find(key); found != elementLayerViews.end()) return found->second;
@@ -3634,6 +3641,10 @@ std::uint64_t StorageTexture::SinglePassMoves() {
 
 std::uint64_t StorageTexture::SlabRetiles() {
     return slabRetiles.load(std::memory_order_relaxed);
+}
+
+std::uint64_t StorageTexture::ImportRetiles() {
+    return importRetiles.load(std::memory_order_relaxed);
 }
 
 std::uint64_t StorageTexture::PaddingSeedCopies() {
@@ -5112,8 +5123,8 @@ std::uint64_t StorageTexture::writeBackWindows(std::span<const ImportSegment> se
                 if (!shadowed.empty() && shadowed.back().end == guestBegin && shadowed.back().slab == destination->slab) shadowed.back().end = pieceEnd;
                 else shadowed.push_back({guestBegin, pieceEnd, destination->slab});
             } else {
-                added.push_back({0, 0, guestBegin - descriptor.baseAddress, pieceEnd - descriptor.baseAddress, false, false});
                 importCopies[segment].push_back({scratchOffset, HostImportOffset(import, guestBegin), pieceEnd - guestBegin});
+                added.push_back({segment, importCopies[segment].size() - 1, guestBegin - descriptor.baseAddress, pieceEnd - descriptor.baseAddress, false, false});
                 if (!imported.empty() && imported.back().second == guestBegin) imported.back().second = pieceEnd;
                 else imported.emplace_back(guestBegin, pieceEnd);
             }
@@ -5126,7 +5137,8 @@ std::uint64_t StorageTexture::writeBackWindows(std::span<const ImportSegment> se
         std::size_t first;
         std::size_t last;
     };
-    std::vector<SlabRetile> slabRetiled;
+    std::vector<SlabRetile> slabRetiled, importRetiled;
+    const bool intoImport = retilesIntoImports(segments);
     const auto blockBytes = ThinBlockLayout(descriptor.tileMode, elementBytes)[0];
     for (std::size_t i = 0; i < windows.size(); ++i) {
         const auto& window = windows[i];
@@ -5147,12 +5159,10 @@ std::uint64_t StorageTexture::writeBackWindows(std::span<const ImportSegment> se
         const auto last = added.size();
         const auto parts = std::span<const AddedPiece>(added).subspan(first, last - first);
         const auto sliceBegin = window.tiledBegin - window.window.rangeBegin;
-        const auto intoSlabs = std::all_of(parts.begin(), parts.end(), [&](const AddedPiece& part) {
-            if (!part.slab || part.seeded) return false;
-            const auto& copy = slabPieces[part.pieces].copies[part.copy];
-            return copy.dstOffset % 4 == 0 && copy.size % 4 == 0 && (part.begin - sliceBegin) % blockBytes == 0 && (part.end - sliceBegin) % blockBytes == 0;
-        });
+        const auto blocks = [&](const AddedPiece& part, const VkBufferCopy& copy) { return copy.dstOffset % 4 == 0 && copy.size % 4 == 0 && (part.begin - sliceBegin) % blockBytes == 0 && (part.end - sliceBegin) % blockBytes == 0; };
+        const auto intoSlabs = std::all_of(parts.begin(), parts.end(), [&](const AddedPiece& part) { return part.slab && !part.seeded && blocks(part, slabPieces[part.pieces].copies[part.copy]); });
         if (intoSlabs) slabRetiled.push_back({i, first, last});
+        else if (intoImport && std::all_of(parts.begin(), parts.end(), [&](const AddedPiece& part) { return !part.slab && blocks(part, importCopies[part.pieces][part.copy]); })) importRetiled.push_back({i, first, last});
     }
     std::sort(seeds.begin(), seeds.end(), [](const SeedUnit& a, const SeedUnit& b) { return a.begin < b.begin; });
     std::vector<CopiedBytes> copied;
@@ -5249,6 +5259,31 @@ std::uint64_t StorageTexture::writeBackWindows(std::span<const ImportSegment> se
         }
         for (auto& pieces : slabPieces) std::erase_if(pieces.copies, [](const VkBufferCopy& copy) { return copy.size == 0; });
         for (auto& entry : padding.copies) std::erase_if(entry.second, [](const VkBufferCopy& copy) { return copy.size == 0; });
+        std::erase_if(padding.copies, [](const auto& entry) { return entry.second.empty(); });
+    }
+    if (!importRetiled.empty()) {
+        for (const auto& retiled : importRetiled) {
+            const auto& window = windows[retiled.window];
+            const auto parts = std::span<const AddedPiece>(added).subspan(retiled.first, retiled.last - retiled.first);
+            const auto position = scratchPositions[retiled.window];
+            const auto length = window.tiledEnd - window.tiledBegin;
+            for (auto& entry : padding.copies) std::erase_if(entry.second, [&](const VkBufferCopy& hole) { return hole.dstOffset >= position && hole.dstOffset + hole.size <= position + length; });
+            directRanges[retiled.window] = {directPieces.size(), directPieces.size() + parts.size()};
+            for (const auto& part : parts) {
+                auto& copy = importCopies[part.pieces][part.copy];
+                if (parts.size() == 1) {
+                    directPieces.push_back({segments[part.pieces].import->buffer, copy.dstOffset, window.window, 0});
+                } else {
+                    const std::pair<std::uint64_t, std::uint64_t> run{part.begin, part.end};
+                    const auto narrowed = sliceWindows(std::span(&run, 1));
+                    Require(narrowed.size() == 1, "a storage write-back import piece is not one window");
+                    directPieces.push_back({segments[part.pieces].import->buffer, copy.dstOffset, narrowed.front().window, narrowed.front().window.linearBase - window.window.linearBase});
+                }
+                copy.size = 0;
+            }
+            importRetiles.fetch_add(1, std::memory_order_relaxed);
+        }
+        for (auto& copies : importCopies) std::erase_if(copies, [](const VkBufferCopy& copy) { return copy.size == 0; });
         std::erase_if(padding.copies, [](const auto& entry) { return entry.second.empty(); });
     }
     // A queued label or key store inside a seeded unit lands before the seed copies the import.

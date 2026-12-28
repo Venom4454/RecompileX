@@ -60,7 +60,10 @@
 #include <tuple>
 #include <unordered_map>
 #include "Optimization/ShaderStageInputInfo.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/PicturePace.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/RegistrationPreparationBudget.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
@@ -2572,7 +2575,7 @@ public:
                 auto owner = owned.end();
                 try {
                     if (prepared != nullptr) owner = owned.emplace(prepared, sequence);
-                    if (urgent || (prepared != nullptr && prepared->demanded.load())) tasks.push_front({std::move(task), prepared, sequence, budgeted, program});
+                    if (urgent || (prepared != nullptr && prepared->demanded.load())) tasks.push_front({std::move(task), prepared, sequence, budgeted, program, true});
                     else tasks.push_back({std::move(task), prepared, sequence, budgeted, program});
                 } catch (...) {
                     if (owner != owned.end()) owned.erase(owner);
@@ -2620,7 +2623,13 @@ public:
     void Prioritize(std::span<const std::uint64_t> programs) {
         const auto bound = [&](const Task& task) { return task.program != 0 && std::ranges::binary_search(programs, task.program); };
         std::lock_guard lock(mutex);
-        if (std::ranges::any_of(tasks, bound)) std::stable_partition(tasks.begin(), tasks.end(), bound);
+        if (!std::ranges::any_of(tasks, bound)) return;
+        std::stable_partition(tasks.begin(), tasks.end(), bound);
+        for (auto& task : tasks) {
+            if (!bound(task)) break;
+            task.demanded = true;
+        }
+        if (heldBack) ready.notify_all();
     }
 
     bool ProgramsWaiting() const {
@@ -2630,7 +2639,10 @@ public:
     void AwaitSubmitted() {
         std::unique_lock lock(mutex);
         const auto ticket = submitted;
+        ++awaited;
+        ready.notify_all();
         idle.wait(lock, [&] { return unfinished.empty() || *unfinished.begin() > ticket; });
+        --awaited;
     }
 
     void Close(bool dropQueued) {
@@ -2664,6 +2676,8 @@ private:
     void moveToFront(const PreparedShaders& prepared) {
         const auto found = std::ranges::find_if(tasks, [&](const auto& task) { return task.prepared == &prepared; });
         if (found == tasks.end()) return;
+        found->demanded = true;
+        if (heldBack) ready.notify_all();
         if (std::getenv("APS5_TRACE_PREPARATION_WAIT") != nullptr) std::fprintf(stderr, "[shader-prepare] demanded queued task at position %zu of %zu\n", static_cast<std::size_t>(std::distance(tasks.begin(), found)), tasks.size());
         std::rotate(tasks.begin(), found, std::next(found));
     }
@@ -2740,8 +2754,9 @@ private:
                 auto next = pool.tasks.end();
                 bool fromBackground = false;
                 pool.ready.wait(lock, [&] {
-                    next = std::ranges::find_if(pool.tasks, [&](const Task& queued) { return !queued.budgeted || pool.budgetedRunning < pool.budgetedLimit; });
-                    fromBackground = !pool.background.empty() && (next == pool.tasks.end() || pool.foregroundRun >= ForegroundBeforeBackground);
+                    pool.heldBack = pool.holdsBack();
+                    next = std::ranges::find_if(pool.tasks, [&](const Task& queued) { return (!queued.budgeted || pool.budgetedRunning < pool.budgetedLimit) && (queued.demanded || !pool.heldBack); });
+                    fromBackground = !pool.heldBack && !pool.background.empty() && (next == pool.tasks.end() || pool.foregroundRun >= ForegroundBeforeBackground);
                     return fromBackground || next != pool.tasks.end() || (pool.closed && pool.tasks.empty());
                 });
                 if (fromBackground) {
@@ -2765,17 +2780,18 @@ private:
             const auto* const prepared = task.prepared;
             task.function();
             task = {};
-            bool drained = false;
+            bool drained = false, heldBack = false;
             {
                 std::lock_guard lock(pool.mutex);
                 --pool.running;
                 if (budgeted) --pool.budgetedRunning;
                 pool.unfinished.erase(sequence);
                 pool.disown(prepared, sequence);
+                heldBack = pool.heldBack;
                 drained = pool.tasks.empty() && pool.background.empty() && pool.running == 0;
                 pool.idle.notify_all();
             }
-            if (budgeted) pool.ready.notify_all();
+            if (budgeted || heldBack) pool.ready.notify_all();
 #ifdef __GLIBC__
             if (drained) trimFreedMemory();
 #endif
@@ -2789,7 +2805,14 @@ private:
         std::uint64_t sequence = 0;
         bool budgeted = false;
         std::uint64_t program = 0;
+        bool demanded = false;
     };
+
+    bool holdsBack() {
+        static const bool enabled = Graphics::ProcessMemoryLimited() && std::getenv("APS5_PREPARE_AT_FULL_SPEED") == nullptr;
+        if (!enabled || closed || awaited != 0 || running == 0) return false;
+        return pace.Late(Graphics::Recorder::Presents(), PicturePace::Clock::now());
+    }
 
     std::mutex mutex;
     std::condition_variable ready;
@@ -2804,6 +2827,9 @@ private:
     unsigned running = 0;
     unsigned budgetedRunning = 0;
     unsigned budgetedLimit = 1;
+    unsigned awaited = 0;
+    bool heldBack = false;
+    PicturePace pace;
     std::uint64_t submitted = 0;
     std::set<std::uint64_t> unfinished;
     std::unordered_multimap<const PreparedShaders*, std::uint64_t> owned;

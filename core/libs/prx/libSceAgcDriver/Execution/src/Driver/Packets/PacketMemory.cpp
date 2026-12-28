@@ -461,9 +461,23 @@ bool Driver::enqueueDmaPacket(std::span<const std::uint32_t> packet, std::uint32
     return true;
 }
 
-bool Driver::enqueueConstantRamDump(std::span<const std::uint32_t> packet, std::uint32_t opcode, std::uint32_t queue, const QueueState& state) {
-    static const bool enabled = std::getenv("APS5_PIPELINE_DRAIN_DUMPS") == nullptr && std::getenv("APS5_CPU_STORES") == nullptr;
-    if (!enabled || opcode != 0x83 || queue != 0 || !DrawPipeline::Active() || !deferredLabels().labels.empty()) return false;
+namespace {
+
+bool queuesKnownStore(std::span<const std::uint32_t> packet, std::uint32_t opcode) {
+    static const bool enabled = std::getenv("APS5_CPU_STORES") == nullptr;
+    static const bool dumps = std::getenv("APS5_PIPELINE_DRAIN_DUMPS") == nullptr;
+    static const bool copies = std::getenv("APS5_NO_QUEUED_COPY_DATA") == nullptr;
+    if (!enabled) return false;
+    if (opcode == 0x83) return dumps;
+    if (!copies || opcode != 0x40 || packet.size() < 6 || Pm4::CopyDataToRegister(packet)) return false;
+    const auto source = Pm4::CopyDataSource(packet);
+    return source == Pm4::CopyDataGpuClockSource || Pm4::CopyDataImmediate(source);
+}
+
+}
+
+bool Driver::enqueueKnownStore(std::span<const std::uint32_t> packet, std::uint32_t opcode, std::uint32_t queue, const QueueState& state) {
+    if (!queuesKnownStore(packet, opcode) || queue != 0 || !DrawPipeline::Active() || !deferredLabels().labels.empty()) return false;
     constexpr std::size_t gpuStoreLimit = 65536;
     const auto store = Pm4::ResolveStore(packet, state, gpuStoreLimit);
     if (!store.has_value()) return false;
@@ -473,8 +487,8 @@ bool Driver::enqueueConstantRamDump(std::span<const std::uint32_t> packet, std::
     const auto address = store->address;
     std::vector<std::byte> bytes(stored.begin(), stored.end());
     auto queued = bytes;
-    DrawPipeline::Queue0().EnqueueStore([this, queue, address, bytes = std::move(bytes)] {
-        GuestMemory::SetCurrentPacket(0x83, queue);
+    DrawPipeline::Queue0().EnqueueStore([this, queue, opcode, address, bytes = std::move(bytes)] {
+        GuestMemory::SetCurrentPacket(opcode, queue);
         commitStore(queue, address, bytes);
     }, address, std::move(queued));
     return true;

@@ -1,5 +1,50 @@
 # RecompileX development status
 
+## PRAGMATA after the first run of the December 28 pass: causes found, fixes awaiting a player build
+
+The log of `a8277875` is the first run after the shader recompiler changed: 0 of 8,174 shaders came from
+the disk cache and 7,979 were written. Six preparation threads used 15 to 23 seconds of processor time in
+every 10 seconds through the whole opening. The phone lowered its processor clock from about 4 GHz to
+1.3 to 1.5 GHz, and the GPU clock fell too: one small dispatch went from 3.3 ms to 12.8 ms. That is the
+cause of 10 to 14 pictures per second where 30 had been seen; the second run is the one to compare. No
+player was built after this change, and nothing below was measured on the phone.
+
+**What the log showed**
+
+- *Second loading screen.* 100 releases of the texture caches, each asking for 4,096 MiB, dropped about
+  10,000 textures. Each large pipeline build caused one while less than 1,536 MiB were free on the phone.
+- *Title screen*, 4.7 to 4.9 pictures per second (2.6 to 3.6 the day before), about 210 ms per picture.
+  The GPU is busy for 71 to 73 ms, so it alone caps the title near 14 pictures per second. The entry
+  below was wrong to say that GPU time does not limit the picture rate.
+- The packet thread waits about 25 ms per picture for the GPU mutex just to read the inputs of buffer
+  fills, about 7 ms in `COPY_DATA`, 26 ms for indirect arguments and 32 ms for the async compute queue.
+- One of the three 3840x2160 display images was evicted in every picture and made again: the cache only
+  protected images used in this or the last present, and a title with three display images uses each in
+  every third.
+- `[gputime]` had no program times after the first 10 seconds. The rule that detects empty stamps fired
+  on 463 short batches whose ranges covered 198 of 211 ms.
+
+**Changes** (none touches the shader recompiler, so saved shaders stay valid)
+
+- Shader preparation runs on one thread while the title shows under 45 pictures a second on a device with
+  a memory limit. Shaders the title waits for still start at once (`APS5_PREPARE_AT_FULL_SPEED`).
+- Before a large pipeline build only textures that no present used lately are dropped, at most once a
+  second. Everything goes only under 512 MiB or after a real refusal (`APS5_RELEASE_ALL_BEFORE_PIPELINES`).
+- Storage images used within three presents stay cached while there is room.
+- Storage image write-backs retile straight into title memory that is imported as device memory, without
+  a scratch buffer and a second copy (`APS5_NO_IMPORT_RETILE`).
+- Fill inputs are read without the GPU mutex (`APS5_LOCKED_FILL_INPUTS`). A `COPY_DATA` of an immediate or
+  of the GPU clock is queued behind the draws like a label (`APS5_NO_QUEUED_COPY_DATA`).
+- The empty-stamp rule also needs ranges under a quarter of the batch time. `[rescache]` now separates
+  views across imports that had to be copied from those bound in place.
+
+**Validation** on Linux with lavapipe: 108 registered tests of fills, `COPY_DATA`, labels, shader
+preparation, storage images, the pipeline journal and write-backs passed, one was skipped and one is not
+built by default. The preparation tests also ran with the throttle forced on; only the ones that wait for
+every worker at once stopped, as they must. The write-back test ran with host imports treated as device
+memory. The 62 driver test programs gave the same results as before the change in three modes. The other
+programs of the full regression were not repeated. Nothing ran on an Apple GPU.
+
 ## PRAGMATA performance pass of December 28: source changes awaiting a player build
 
 One pass over the paths that hold PRAGMATA back, with the user's approval to discard the saved

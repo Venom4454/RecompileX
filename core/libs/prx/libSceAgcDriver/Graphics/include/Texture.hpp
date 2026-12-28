@@ -693,6 +693,7 @@ public:
     inline static std::atomic<std::uint64_t> epochRefreshes{0};
     static std::uint64_t SinglePassMoves();
     static std::uint64_t SlabRetiles();
+    static std::uint64_t ImportRetiles();
     static std::uint64_t PaddingSeedCopies();
     static std::uint64_t LinearImportRetiles();
     static std::uint64_t RefreshesProved();
@@ -994,6 +995,7 @@ private:
     VkImageView createView(std::uint32_t mip, bool firstLayer, VkFormat format, bool layered = false) const;
     VkImageView layeredView(std::uint32_t mip);
     bool singlePass();
+    bool retilesIntoImports(std::span<const ImportSegment> segments) const;
     VkImageView elementLayerView(std::uint32_t level, std::uint32_t layer);
     void recordDirectUploadBarrier(VkCommandBuffer commands, bool discard);
     void recordDirectUploadDone(VkCommandBuffer commands);

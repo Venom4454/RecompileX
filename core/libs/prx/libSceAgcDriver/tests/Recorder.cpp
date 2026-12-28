@@ -12030,6 +12030,7 @@ void writeBackPaddingTests(const Device& device, Recorder& recorder, bool watche
                 RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
                 image->MarkDirty();
                 const auto slabRetilesBefore = StorageTexture::SlabRetiles();
+                const auto windowRetilesBefore = StorageTexture::ImportRetiles();
                 const auto paddingSeedsBefore = StorageTexture::PaddingSeedCopies();
                 const auto importRetilesBefore = StorageTexture::LinearImportRetiles();
                 image->WriteBack();
@@ -12038,6 +12039,9 @@ void writeBackPaddingTests(const Device& device, Recorder& recorder, bool watche
                 recorder.Sync();
                 const auto slabRetiled = StorageTexture::SlabRetiles() - slabRetilesBefore;
                 if (test.direct && importWatched && UnitShadowEnabled() && slabRetiled == 0) failures += what + ": no window was retiled straight into its unit-shadow slab\n";
+                const auto windowRetiled = StorageTexture::ImportRetiles() - windowRetilesBefore;
+                static const bool windowRetile = std::getenv("APS5_NO_IMPORT_RETILE") == nullptr && !UnitShadowEnabled();
+                if (!windowRetile && windowRetiled != 0) failures += what + ": a window was retiled straight into title memory without being asked to\n";
                 const auto paddingSeeded = StorageTexture::PaddingSeedCopies() - paddingSeedsBefore;
                 if (test.tileMode == TextureTileMode::kLinear && importWatched && paddingSeeded != 0) failures += what + ": the write-back copied " + std::to_string(paddingSeeded) + " pieces of row padding from the import through its scratch\n";
                 const auto importRetiled = StorageTexture::LinearImportRetiles() - importRetilesBefore;
@@ -12045,6 +12049,7 @@ void writeBackPaddingTests(const Device& device, Recorder& recorder, bool watche
                 const auto* surfaceImport = watched ? HostImportFor(context, address, surfaceBytes) : nullptr;
                 const bool deviceLocalImport = surfaceImport != nullptr && HostImportDeviceLocal(context, *surfaceImport);
                 static const bool hostRetile = std::getenv("APS5_LINEAR_IMPORT_RETILE_HOST") != nullptr;
+                if (windowRetile && test.direct && importWatched && (deviceLocalImport || hostRetile) && test.tileMode != TextureTileMode::kLinear && windowRetiled == 0) failures += what + ": no window was retiled straight into title memory\n";
                 const bool expectImportRetile = importRetile && (deviceLocalImport || hostRetile) && test.tileMode == TextureTileMode::kLinear && importWatched;
                 if (expectImportRetile && importRetiled == 0) failures += what + ": the linear write-back went through its scratch instead of retiling into the import\n";
                 if (!importRetile && importRetiled != 0) failures += what + ": the linear write-back retiled into the import with APS5_NO_LINEAR_IMPORT_RETILE set\n";

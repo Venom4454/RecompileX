@@ -905,6 +905,7 @@ std::uint64_t storageBudget(const Context& context, std::uint64_t required = 0, 
 }
 
 constexpr std::size_t StorageCapEvictionsPerSurface = 4;
+constexpr std::uint64_t StorageRecentPresents = 3;
 std::atomic<std::uint64_t> recentStorageRoomForTest{0};
 
 std::uint64_t recentStorageLimit(const Context& context, std::uint64_t budget) {
@@ -2236,7 +2237,7 @@ std::shared_ptr<StorageTexture> cachedStorageTexture(const Context& context, std
                 const bool atAllocationLimit = !configuredCap && cache.entries.size() >= allocations;
                 if (!overBudget && (cache.entries.size() < cap || (!atAllocationLimit && capped == StorageCapEvictionsPerSurface))) break;
                 const auto back = std::prev(cache.entries.end());
-                if (overBudget && !atAllocationLimit && present != 0u && cache.bytes + entry.accounted <= recentLimit && std::max(back->lastPresent, back->texture->ProvedPresent()) + 1u >= present) break;
+                if (overBudget && !atAllocationLimit && present != 0u && cache.bytes + entry.accounted <= recentLimit && std::max(back->lastPresent, back->texture->ProvedPresent()) + StorageRecentPresents >= present) break;
                 if (!overBudget && !atAllocationLimit && !configuredCap && GuestMemory::GpuMutex().HeldByThisThread() && back->lastHold == cache.hold) break;
                 if (!overBudget && !atAllocationLimit && present != 0u) {
                     if (back->lastPresent + StorageTexture::CapIdlePresents >= present) break;
@@ -4032,7 +4033,7 @@ std::optional<BorderColor> ShaderResources::readBorderColor(std::span<const std:
 
 namespace {
 
-constexpr std::array<const char*, 13> SpaceRefusalNames{"another reason", "no shared space", "copied ranges in the space", "sparse heaps in the space", "a snapshot outside the space", "a view across imports", "a view outside the space", "copied writes", "a border color table", "textures refreshed per use", "large data blocks", "multisample sources", "a cleared depth surface"};
+constexpr std::array<const char*, 14> SpaceRefusalNames{"another reason", "no shared space", "copied ranges in the space", "sparse heaps in the space", "a snapshot outside the space", "a view across imports", "a view outside the space", "copied writes", "a border color table", "textures refreshed per use", "large data blocks", "multisample sources", "a cleared depth surface", "a copied view across imports"};
 std::array<std::atomic<std::uint64_t>, SpaceRefusalNames.size()> spaceRefusals{};
 
 }
@@ -4040,7 +4041,7 @@ std::array<std::atomic<std::uint64_t>, SpaceRefusalNames.size()> spaceRefusals{}
 void ShaderResources::countSpaceRefusal(bool perUse, bool largeData) const {
     if (!drawBuild || !usesBda || !bdaReadOnly || reusable) return;
     const auto parts = guestMemory.OwnPartsBesideSpace();
-    const std::size_t reason = parts != GuestBufferMemory::OwnParts::None ? static_cast<std::size_t>(parts) : guestMemory.HasCopiedWrites() ? 7u : readsBorderColorTable || unresolvedLiveTableEntry ? 8u : perUse ? 9u : largeData ? 10u : !multisampleSources.empty() ? 11u : htileClear.has_value() ? 12u : 0u;
+    const std::size_t reason = parts == GuestBufferMemory::OwnParts::AcrossImports && !guestMemory.OwnPartsDirect() ? 13u : parts != GuestBufferMemory::OwnParts::None ? static_cast<std::size_t>(parts) : guestMemory.HasCopiedWrites() ? 7u : readsBorderColorTable || unresolvedLiveTableEntry ? 8u : perUse ? 9u : largeData ? 10u : !multisampleSources.empty() ? 11u : htileClear.has_value() ? 12u : 0u;
     spaceRefusals[reason].fetch_add(1, std::memory_order_relaxed);
 }
 

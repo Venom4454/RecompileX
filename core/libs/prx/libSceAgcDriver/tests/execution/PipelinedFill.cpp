@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -101,7 +102,15 @@ struct Blocker {
     }
 };
 
+bool lockedInputs = false;
+
 void SubmitBehind(Blocker& blocker, std::vector<std::uint32_t>& words) {
+    if (!lockedInputs) {
+        blocker.Enqueue();
+        Packet packet{words.data(), static_cast<std::uint32_t>(words.size()), 0, {}};
+        AgcDriver::Submit(&packet, 0);
+        return;
+    }
     std::unique_lock gpuLock(AgcDriver::GuestMemory::GpuMutex());
     Packet packet{words.data(), static_cast<std::uint32_t>(words.size()), 0, {}};
     AgcDriver::Submit(&packet, 0);
@@ -245,11 +254,14 @@ void SatisfiedWaitDrainsOverlappingQueuedWork() {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
+    lockedInputs = argc == 2 && std::string_view(argv[1]) == "--locked-inputs";
 #ifdef _WIN32
     _putenv_s("APS5_PIPELINED_DRAWS", "1");
+    if (lockedInputs) _putenv_s("APS5_LOCKED_FILL_INPUTS", "1");
 #else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
+    if (lockedInputs) setenv("APS5_LOCKED_FILL_INPUTS", "1", 1);
 #endif
     try {
         {

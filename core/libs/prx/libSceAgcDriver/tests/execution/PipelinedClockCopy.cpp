@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -43,15 +44,49 @@ void Hold(Gate& gate, std::uint64_t address, std::size_t bytes) {
     }, {{address, address + bytes}});
 }
 
+std::array<std::uint32_t, 6> ImmediateCopy(std::uint64_t destination, std::uint32_t value) {
+    return {0xc0044000u, 0x00000505u, value, 0u, static_cast<std::uint32_t>(destination), static_cast<std::uint32_t>(destination >> 32u)};
 }
 
-int main() {
+void QueuedCopies() {
+    alignas(256) static std::array<std::uint64_t, 4> stored{};
+    const auto base = reinterpret_cast<std::uint64_t>(stored.data());
+    constexpr std::uint32_t Value = 0x55667788u;
+    const auto before = DrawPipeline::DrainRequestsByOpcode(0x40);
+    {
+        Gate gate;
+        Hold(gate, base, sizeof(stored));
+        std::vector<std::uint32_t> words;
+        for (const auto& packet : {ClockCopy(base), ClockCopy(base + 8), ImmediateCopy(base + 16, 1), ImmediateCopy(base + 16, Value)}) words.insert(words.end(), packet.begin(), packet.end());
+        Submit(words);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (DrawPipeline::Queue0().Outstanding() < 5 && DrawPipeline::DrainRequestsByOpcode(0x40) == before && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(DrawPipeline::Queue0().Outstanding() >= 5 && DrawPipeline::DrainRequestsByOpcode(0x40) == before, "a COPY_DATA with a known value drained the pipeline");
+        check(std::atomic_ref<std::uint64_t>(stored[2]).load() == 0, "a queued COPY_DATA was stored before the work ahead of it");
+    }
+    AgcDriverWaitIdle_nid_postfix();
+    check(stored[0] != 0 && stored[1] >= stored[0], "queued clock copies did not store an increasing clock");
+    check(stored[2] == Value && stored[3] == 0, "queued immediate copies were not stored in order");
+}
+
+}
+
+int main(int argc, char** argv) {
+    const bool queued = argc == 2 && std::string_view(argv[1]) == "--queued";
 #ifdef _WIN32
     _putenv_s("APS5_PIPELINED_DRAWS", "1");
+    if (!queued) _putenv_s("APS5_NO_QUEUED_COPY_DATA", "1");
 #else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
+    if (!queued) setenv("APS5_NO_QUEUED_COPY_DATA", "1", 1);
 #endif
     try {
+        if (queued) {
+            QueuedCopies();
+            LibcRunShutdown_nid_postfix();
+            std::puts("queued copy data tests passed");
+            return 0;
+        }
         alignas(256) static std::array<std::uint64_t, 2> pending{};
         alignas(256) static std::array<std::uint64_t, 2> elsewhere{};
         const auto held = reinterpret_cast<std::uint64_t>(pending.data());

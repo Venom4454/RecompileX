@@ -1,6 +1,26 @@
 # Development tasks
 
-## PRAGMATA performance: next steps after the December 28 pass
+## PRAGMATA performance: next steps after the second December 28 pass
+
+**P0.** The user builds the player, starts PRAGMATA twice and sends the second log. The first start may
+still build shaders the last run did not reach. No saved shader is discarded by this pass.
+
+1. Compare with the log of `a8277875`: pictures per second in the opening, `shader prepare` in the
+   processor lines, `texture caches released`, `[storage]` evictions by reason (71 and 1,611 MiB per
+   10 seconds on the title), `[lock] queue 0x0` at site `fill` (1,177 ms per 10 seconds), and `[gputime]`.
+2. Ask the user to choose the frame-rate mode in the game's own graphics options. It turns off ray-traced
+   reflections and strand hair. This is the title's setting, not a change in RecompileX.
+3. Commit thread: 625 address-based draws per 10 seconds cost 1.9 ms each against 0.3 ms for a reused one.
+   Let `ShaderResources::noteReusable` accept a space with extra parts that are all direct imports, and
+   record them in `directRegions`. `[rescache]` says if they are copied instead. Test on a GPU that runs
+   `agc_driver_address_draw_space_reuse`; lavapipe crashes there.
+4. Async compute queue: 21 indirect dispatches per picture at 3.3 ms each, and the packet thread waits for
+   them. The content key takes 0.6 ms, the prologue 0.2 ms, the device call 0.4 ms.
+5. GPU: render targets that share memory are written back and loaded again, about 270 MiB per picture. A
+   proof that the later target is fully overwritten would remove most of it.
+6. StopReport: scan title memory less often and time 1 picture in 30 instead of 1 in 5.
+
+## PRAGMATA performance: next steps after the first December 28 pass (historical)
 
 **P0.** Picture rate on the title screen and in gameplay. Keep StopReport, the game libraries, object
 caches, saves and the working memory limits as they are.

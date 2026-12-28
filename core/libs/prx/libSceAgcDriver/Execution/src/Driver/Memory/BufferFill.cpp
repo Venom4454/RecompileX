@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DwordPatternFill.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/DeferredLabels.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include <algorithm>
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
@@ -289,13 +290,21 @@ void drainPendingInputWrites(std::uint32_t queueId, std::initializer_list<std::p
 
 }
 
+bool Driver::readsFillInputsUnlocked(std::uint32_t queueId) {
+    static const bool enabled = std::getenv("APS5_LOCKED_FILL_INPUTS") == nullptr;
+    return enabled && queueId == 0 && DrawPipeline::Active() && deferredLabels().labels.empty();
+}
+
 std::optional<Graphics::MemoryValueFill> Driver::readTableValueFill(std::uint32_t queueId, const TableValueFill& fill, const std::shared_ptr<VulkanDevice>& localDevice) {
     std::array<std::uint32_t, 2> pointer{};
     std::array<std::uint32_t, 4> buffer{};
     drainPendingInputWrites(queueId, {{fill.valueTable, sizeof(pointer)}, {fill.bufferTable, sizeof(buffer)}});
-    GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
-    std::lock_guard inputLock(GuestMemory::GpuMutex());
-    recordLabelsForPacket(localDevice.get(), queueId);
+    std::unique_lock inputLock(GuestMemory::GpuMutex(), std::defer_lock);
+    if (!readsFillInputsUnlocked(queueId)) {
+        GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
+        inputLock.lock();
+        recordLabelsForPacket(localDevice.get(), queueId);
+    }
     if (!GuestMemory::Accessible(reinterpret_cast<const void*>(fill.valueTable), sizeof(pointer)) || !GuestMemory::Accessible(reinterpret_cast<const void*>(fill.bufferTable), sizeof(buffer))) return std::nullopt;
     GuestMemory::Read(fill.valueTable, std::as_writable_bytes(std::span(pointer)), 4);
     GuestMemory::Read(fill.bufferTable, std::as_writable_bytes(std::span(buffer)), 4);
@@ -328,9 +337,11 @@ bool Driver::fillBuffer(QueueState& queue, std::uint32_t queueId, std::span<cons
         pattern = dwordFill->pattern;
     } else if (memoryFill) {
         drainPendingInputWrites(queueId, {{memoryFill->valueAddress, 4}});
-        GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
-        inputLock.lock();
-        recordLabelsForPacket(localDevice.get(), queueId);
+        if (!readsFillInputsUnlocked(queueId)) {
+            GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
+            inputLock.lock();
+            recordLabelsForPacket(localDevice.get(), queueId);
+        }
         if (!GuestMemory::Accessible(reinterpret_cast<const void*>(memoryFill->valueAddress), 4)) return false;
         GuestMemory::Read(memoryFill->valueAddress, std::as_writable_bytes(std::span(pattern).first(1)), 4);
         std::fill(pattern.begin() + 1, pattern.end(), pattern[0]);
@@ -341,9 +352,11 @@ bool Driver::fillBuffer(QueueState& queue, std::uint32_t queueId, std::span<cons
         if (!range) return false;
         if (range->invocations == 0) return true;
         drainPendingInputWrites(queueId, {{range->control, 8}, {range->source, 4}});
-        GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
-        inputLock.lock();
-        recordLabelsForPacket(localDevice.get(), queueId);
+        if (!readsFillInputsUnlocked(queueId)) {
+            GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
+            inputLock.lock();
+            recordLabelsForPacket(localDevice.get(), queueId);
+        }
         if (!GuestMemory::Accessible(reinterpret_cast<const void*>(range->control), 8)) return false;
         std::array<std::uint32_t, 2> control;
         GuestMemory::Read(range->control, std::as_writable_bytes(std::span(control)), 4);
@@ -371,9 +384,11 @@ bool Driver::fillBuffer(QueueState& queue, std::uint32_t queueId, std::span<cons
         if (MatchesBufferPatternFillKernel(code)) {
             const auto source = userData[4] | (static_cast<std::uint64_t>(userData[5] & 0xffffu) << 32u);
             drainPendingInputWrites(queueId, {{source, sizeof(pattern)}});
-            GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
-            inputLock.lock();
-            recordLabelsForPacket(localDevice.get(), queueId);
+            if (!readsFillInputsUnlocked(queueId)) {
+                GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Fill);
+                inputLock.lock();
+                recordLabelsForPacket(localDevice.get(), queueId);
+            }
             if (!GuestMemory::Accessible(reinterpret_cast<const void*>(source), sizeof(pattern))) return false;
             GuestMemory::Read(source, std::as_writable_bytes(std::span(pattern)), 4);
         } else {

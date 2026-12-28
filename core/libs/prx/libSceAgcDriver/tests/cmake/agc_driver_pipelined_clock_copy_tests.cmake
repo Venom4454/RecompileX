@@ -1,0 +1,7 @@
+if(BUILD_TESTING)
+    add_test(NAME agc_driver_queued_copy_data COMMAND agc_driver_pipelined_clock_copy_tests --queued)
+    set_tests_properties(agc_driver_queued_copy_data PROPERTIES TIMEOUT 60)
+    if(WIN32)
+        set_tests_properties(agc_driver_queued_copy_data PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
+    endif()
+endif()

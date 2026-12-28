@@ -1,3 +1,8 @@
 if(BUILD_TESTING)
     agc_add_draw_pipeline_test(agc_driver_pipelined_fill)
+    add_test(NAME agc_driver_pipelined_fill_locked_inputs COMMAND agc_driver_pipelined_fill_tests --locked-inputs)
+    set_tests_properties(agc_driver_pipelined_fill_locked_inputs PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    if(WIN32)
+        set_tests_properties(agc_driver_pipelined_fill_locked_inputs PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
+    endif()
 endif()

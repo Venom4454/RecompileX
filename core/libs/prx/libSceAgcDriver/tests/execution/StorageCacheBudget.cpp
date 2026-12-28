@@ -172,11 +172,15 @@ int Recent() {
         for (std::uint32_t surface = 0; surface < capacity + Extra; ++surface) Require(cached(surface), "surface " + std::to_string(surface) + " of the present's own images was evicted although there was room");
         static_cast<void>(Store(*device, base, capacity + Extra));
         Require(!cached(0) && cached(capacity + Extra), "the room for recent images has no end");
-        for (int present = 0; present < 3; ++present) Recorder::CountPresent();
-        static_cast<void>(Store(*device, base, capacity + Extra + 1u));
-        std::uint32_t kept = 0;
-        for (std::uint32_t surface = 0; surface < capacity + Extra + 2u; ++surface) kept += cached(surface) ? 1u : 0u;
-        Require(kept <= capacity, "images of earlier presents stayed above the budget");
+        const auto keptAfter = [&](int presents, std::uint32_t surface) {
+            for (int present = 0; present < presents; ++present) Recorder::CountPresent();
+            static_cast<void>(Store(*device, base, surface));
+            std::uint32_t kept = 0;
+            for (std::uint32_t other = 0; other <= surface; ++other) kept += cached(other) ? 1u : 0u;
+            return kept;
+        };
+        Require(keptAfter(3, capacity + Extra + 1u) == capacity + Extra, "images a title may use again after three presents were evicted although there was room");
+        Require(keptAfter(4, capacity + Extra + 2u) <= capacity, "images of earlier presents stayed above the budget");
     } catch (...) {
         release();
         throw;
