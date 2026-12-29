@@ -1,5 +1,36 @@
 # RecompileX development status
 
+## Local Mac mini Linux Vulkan environment (2026-12-29)
+
+The separate `RecompileX-dev` checkout is at `35aa44a0510e349f8685acbd4f9f263642896cd1`. The original
+`~/RecompileX`, its `recompilex-build.sh`, and the host's existing configuration, credentials, game data and caches
+were left alone. A persistent Debian 13 ARM64 Lima VM uses Apple's native Virtualization backend with Rosetta for
+x86-64 Linux binaries. It has 4 vCPUs, 6 GiB RAM and an 80 GiB virtual disk. The host has 101 GiB free after setup;
+the guest retains about 72 GiB free. Ccache is persistent on the guest disk with a 12 GiB limit, and build trees
+remain there for incremental reuse. The VM mounts only the development checkout and this environment directory.
+
+Recursive submodules match the checkout's recorded pins. LLVM and QuickJS test262 remain absent because the
+repository marks them optional. The cross compiler targets `x86_64-linux-gnu`. The checked-out Vulkan-Headers
+reports `VK_HEADER_VERSION 335`; the x86-64 Khronos validation layer is SDK 1.4.335.0, and the lavapipe ICD
+reports llvmpipe on Vulkan 1.4.354. The Vulkan loader inserted the Khronos layer in the focused run.
+
+The clean Release baseline built `libs`, `agc_driver_recorder_tests` and `agc_compute_pipeline_replay_tests`.
+The focused run then reported 19 selected tests, 18 passed and one skipped. The skip was
+`agc_driver_pipeline_journal_cache_switches`: llvmpipe produced only the pipeline-cache header, so the test had
+no cache data to reload. The run log is `RecompileX-linux-env/validation-runs/main-focused-ctest.log`; it contains
+no VUID, synchronization-hazard or `UNASSIGNED-` diagnostics. Lavapipe cannot open `/dev/udmabuf` in this guest,
+so host imports use comparison or copies. Address-draw GPU cases were not run because the repository documents
+their null-address behavior as unsafe on lavapipe.
+
+At this revision, direct views spanning imports already have reuse, depth storage already reuses exact full keys,
+settled imported indirect ranges already avoid the broader lease finish, and realtime scheduling remains opt-in.
+The regression suite covered depth reuse, indirect read ordering, pipeline replay and the thread-priority default.
+Sparse multi-extent reuse, cross-key depth allocation sharing and decoded-module replay caching remain unimplemented
+because each needs additional ownership, ordering or workload evidence. No current physical PRAGMATA StopReport
+or same-scene trace was available, so this validation establishes neither title compatibility nor a frame-rate
+gain. Stable 30 FPS remains the first performance target, followed by 45–60 FPS. StopReport stays enabled.
+No player build, CI workflow, remote build, release or game upload was started.
+
 ## Source review after `f42273424e963b645f59e37492ccfaee95ad8d52`
 
 P0 remains PRAGMATA rendering performance, with stable 30 FPS as the first target. The user reports the latest title
@@ -26,12 +57,9 @@ module cache may reduce repeated CPU work but also keeps data resident during re
 implementing it. The experimental thread-priority policy is disabled by default. The referenced StopReport v24 handoff
 was not included in this checkout.
 
-This environment has a Vulkan loader but no visible Vulkan device, ICD, validation layer or initialized Vulkan-Headers
-submodule. It cannot satisfy the repository's required `ANYPS5_REQUIRE_VULKAN=1`, validation-layer comparison on the
-same GPU. No rendering or shader edits were made, shader-cache inputs and StopReport remain unchanged, and no player
-build, workflow, release, game upload or cache operation was run. The next implementation step needs a current
-same-scene StopReport trace and a same-GPU validation environment; compare `main` and the change with the existing
-AGC focused tests before making a performance claim.
+At the time of this source review, the host had no visible Vulkan device, ICD, validation layer or initialized
+Vulkan-Headers submodule. The local environment described above supersedes that setup limitation. A current
+same-scene StopReport trace is still needed before making a performance claim or widening the guarded runtime paths.
 
 ## PRAGMATA after the third December 28 pass: the first scene runs out of memory
 

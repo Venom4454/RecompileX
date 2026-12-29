@@ -31,6 +31,14 @@ phases before retaining decoded modules. `APS5_REALTIME_AFTER_SLOW_WINDOWS` rema
 StopReport v24 handoff is not in this checkout. Obtain a current physical trace and same-GPU validation before widening
 these paths.
 
+The local Apple Silicon validation environment is now available: the current main baseline builds in an ARM64 Linux
+guest with x86-64 Rosetta translation, lavapipe and Khronos validation 1.4.335. The focused current-main suite had
+18 passes and one intentional pipeline-cache-data skip. This verifies the existing depth-storage reuse, settled
+indirect-read ordering, pipeline replay and opt-in thread-priority behavior on llvmpipe. The address-draw GPU cases
+remain unvalidated there because lavapipe does not guard the null-address loads those cases exercise. The host
+cannot provide a PRAGMATA frame-time comparison or a current title trace. Keep StopReport enabled and compare the
+same title scene and interval before widening sparse reuse, sharing distinct depth keys or retaining decoded modules.
+
 ## PRAGMATA performance: next steps after 0de32fdd (historical)
 
 **P0.** The user builds the player and sends the log of a run that stays on the title screen for a minute.
