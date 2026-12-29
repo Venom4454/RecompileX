@@ -15,6 +15,22 @@ and then starts a new game.
    One of these reads covers a 2 MiB range whose bytes never change.
 5. GPU: 63 to 68 ms per picture cap the title at about 15 pictures per second.
 
+Source review at `f42273424e963b645f59e37492ccfaee95ad8d52` confirms direct views spanning imports can be reused.
+Sparse cut views are only accepted when one committed range exactly covers the exposed prefix. The current
+“partly mapped view across imports” refusal count also combines sparse and cut topologies, so it does not prove
+that every refusal has the same cause. A safe multi-run path must split BDA entries at committed extents, leave
+holes as validated zero ranges or faults, and revalidate the range topology and import identity. `collectUnbacked`
+only creates zero ranges for bounded gaps; removing the current check alone is unsafe.
+
+The depth-storage cache already shares identical full keys. Distinct-key allocation sharing needs evidence that
+guest ownership, format, mapping, layer coverage and write ordering are equivalent. Indirect draw processing already
+uses the GPU path for imported ranges with unresolved writers and takes the settled CPU path only with a no-pending-write
+proof. The reported unchanged 2 MiB range is not identifiable from source alone. Pipeline replay rereads, hashes,
+expands and decodes modules per use, but the 47.1-second total also contains Vulkan pipeline creation; measure those
+phases before retaining decoded modules. `APS5_REALTIME_AFTER_SLOW_WINDOWS` remains disabled by default. The proposed
+StopReport v24 handoff is not in this checkout. Obtain a current physical trace and same-GPU validation before widening
+these paths.
+
 ## PRAGMATA performance: next steps after 0de32fdd (historical)
 
 **P0.** The user builds the player and sends the log of a run that stays on the title screen for a minute.

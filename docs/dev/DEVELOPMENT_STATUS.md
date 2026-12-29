@@ -1,5 +1,38 @@
 # RecompileX development status
 
+## Source review after `f42273424e963b645f59e37492ccfaee95ad8d52`
+
+P0 remains PRAGMATA rendering performance, with stable 30 FPS as the first target. The user reports the latest title
+screen at 2–4 FPS; the source review did not include a new StopReport capture or comparable frame trace. No new rate,
+transfer, replay-time or timestamp measurement is claimed here.
+
+The address-space implementation already reuses direct views that span imports. It accepts a sparse cut only when
+one committed range covers the exposed in-place prefix; a sparse region with multiple committed extents is refused.
+The refusal label combines sparse and cut cases and cannot identify the exact check for each counted draw. Widening
+reuse safely requires one BDA range per committed extent, a safe representation for every intervening hole, and
+revalidation of both range topology and import identity. `collectUnbacked` only materializes bounded gaps, so removing
+the existing rejection without changing range construction could expose unmapped guest memory. No source change was
+made.
+
+`layeredDepthStorage` already memoizes allocations by a key including device, base address, dimensions, layer range,
+format, tiling and layout fields. Sharing between distinct keys has no source-backed ownership or synchronization
+proof yet. Indirect draws already avoid CPU record reads when imported arguments are proven settled; unresolved GPU
+writers select the GPU path when possible, while ordered fallbacks remain for pending writes or unavailable imports.
+The 2 MiB range reported unchanged in one device interval cannot be identified from source alone.
+
+Pipeline replay rereads, hashes, expands and decodes serialized modules for each use before finding or creating the
+Vulkan pipeline. The historical 47.1-second figure includes both module work and pipeline creation. A bounded decoded
+module cache may reduce repeated CPU work but also keeps data resident during replay; profile those phases before
+implementing it. The experimental thread-priority policy is disabled by default. The referenced StopReport v24 handoff
+was not included in this checkout.
+
+This environment has a Vulkan loader but no visible Vulkan device, ICD, validation layer or initialized Vulkan-Headers
+submodule. It cannot satisfy the repository's required `ANYPS5_REQUIRE_VULKAN=1`, validation-layer comparison on the
+same GPU. No rendering or shader edits were made, shader-cache inputs and StopReport remain unchanged, and no player
+build, workflow, release, game upload or cache operation was run. The next implementation step needs a current
+same-scene StopReport trace and a same-GPU validation environment; compare `main` and the change with the existing
+AGC focused tests before making a performance claim.
+
 ## PRAGMATA after the third December 28 pass: the first scene runs out of memory
 
 The log of `0de32fdd` shows 30 to 40 pictures per second for the first 30 seconds, 5.3 to 5.4 in the title (4.9
