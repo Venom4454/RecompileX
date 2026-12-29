@@ -2,7 +2,7 @@
 
 ## change Reused depth storage
 
-- [Reused depth storage](../../../core/libs/prx/libSceAgcDriver/Graphics/src/DepthSurface.cpp) (libSceAgcDriver) - level-zero 2D storage views and one-layer 2D-array views of layer zero with matching extent and format now use one canonical depth-plane storage image, avoiding a duplicate allocation and allowing store-back through either view. Tests cover both descriptor orders and writes through both views. Other depth formats, extents, tile modes, later layers and multi-layer views retain their existing behavior; incompatible overlapping storage views can still replace one another, and device behavior is not measured on PRAGMATA.
+- [Reused depth storage](../../../core/libs/prx/libSceAgcDriver/Graphics/src/DepthSurface.cpp) (libSceAgcDriver) - adapts upstream PR #34376: level-zero 2D storage views and one-layer 2D-array views of layer zero with matching extent and format now use one canonical depth-plane storage image, avoiding a duplicate allocation and allowing store-back through either view. Tests cover both descriptor orders and writes through both views. Other depth formats, extents, tile modes, later layers and multi-layer views retain their existing behavior; incompatible overlapping storage views can still replace one another, and device behavior is not measured on PRAGMATA.
 
 ## change Reused sparse address views
 
