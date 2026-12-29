@@ -2,7 +2,7 @@
 
 ## Local Mac mini Linux Vulkan environment (2026-12-29)
 
-The separate `RecompileX-dev` checkout is at `35aa44a0510e349f8685acbd4f9f263642896cd1`. The original
+The separate `RecompileX-dev` checkout is on `codex/pragmata-performance`, based on current main `3c4a9868`. The original
 `~/RecompileX`, its `recompilex-build.sh`, and the host's existing configuration, credentials, game data and caches
 were left alone. A persistent Debian 13 ARM64 Lima VM uses Apple's native Virtualization backend with Rosetta for
 x86-64 Linux binaries. It has 4 vCPUs, 6 GiB RAM and an 80 GiB virtual disk. The host has 101 GiB free after setup;
@@ -30,6 +30,33 @@ because each needs additional ownership, ordering or workload evidence. No curre
 or same-scene trace was available, so this validation establishes neither title compatibility nor a frame-rate
 gain. Stable 30 FPS remains the first performance target, followed by 45–60 FPS. StopReport stays enabled.
 No player build, CI workflow, remote build, release or game upload was started.
+
+## Performance branch update (2026-12-29)
+
+The only runtime change in this pass removes `APS5_REALTIME_AFTER_SLOW_WINDOWS` from `RxDrawThreads::apply` in
+`Player.mm`. The policy remains disabled by default and can still be selected explicitly through the environment.
+StopReport was left enabled and unchanged; its installer continues to enable memory, exit and pipeline-build-start
+diagnostics. No player binary was built.
+
+The baseline and candidate regression runs selected the same 19 CTests: 18 passed and the pipeline-cache-data test
+skipped in both. The Khronos layer was inserted 104 times in each run; neither run logged a missing layer, VUID,
+synchronization hazard or `UNASSIGNED-` diagnostic. The candidate build compiled the libraries and focused AGC test
+targets, but it does not compile the Apple-only `Player.mm` change. No player binary was built. The source diff
+contains only the removed environment assignment. The baseline log is
+`RecompileX-linux-env/validation-runs/main-focused-ctest.log`; the candidate log is
+`RecompileX-linux-env/validation-runs/player-priority-candidate-ctest.log`.
+
+Sparse address reuse, cross-key depth allocation sharing, indirect synchronization and saved pipeline replay were
+not changed. Open upstream proposals overlap those implementation areas: #34320 touches address-space reuse,
+#34376 touches layered depth storage, and #5609, #5925 and #6188 touch draw or pipeline paths. The full branch
+overlap scan also has unresolved older PR comparisons; the focused `RxDrawThreads::apply` check found no matching
+upstream export. Reconcile those proposals before editing their overlapping files.
+
+The candidate needed a broad build because generated objects are not reusable across CMake trees. It completed in a
+separate persistent guest directory using the existing ccache; the main build and cache were preserved. The full
+guest build-ID scan now passes. No result here measures PRAGMATA performance. Lavapipe still cannot validate the
+null-address draw cases or substitute for a device trace; `/dev/udmabuf` is also unavailable in this guest. Stable
+30 FPS remains the first target, followed by 45–60 FPS.
 
 ## Source review after `f42273424e963b645f59e37492ccfaee95ad8d52`
 

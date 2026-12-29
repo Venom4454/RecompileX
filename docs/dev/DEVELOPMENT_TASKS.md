@@ -1,5 +1,30 @@
 # Development tasks
 
+## Current local pass (2026-12-29)
+
+This checkout is on `codex/pragmata-performance`, based on main `3c4a9868`. `Player.mm` no longer implicitly opts
+into realtime scheduling when draw pipelining is enabled. StopReport remains enabled and its monitoring behavior was
+left unchanged pending a current physical trace. The baseline and candidate Vulkan CTest logs select the same 19
+tests; both report 18 passed and one lavapipe pipeline-cache-data skip, with no validation diagnostics. The
+candidate build compiles the focused AGC targets but not Apple-only `Player.mm`; no player build is permitted in this
+task.
+
+Before working in the other performance areas, reconcile active upstream overlap: #34320 covers address-space reuse,
+#34376 covers layered depth storage, and #5609, #5925 and #6188 cover draw or pipeline paths. The branch scan has
+unresolved comparisons against older PRs, while the focused Player function check found no matching export. Keep the
+following work open until the overlapping proposals are resolved or independently shown to be disjoint:
+
+1. Prove sparse multi-extent BDA entries, safe hole behavior and topology/import revalidation.
+2. Prove ownership, format, layer coverage and write ordering before sharing distinct depth-storage keys.
+3. Identify the unchanged indirect range from a current trace and tie it to a precise writer/read dependency.
+4. Measure saved module read, hash, expansion, decode and Vulkan pipeline creation separately before retaining replay
+   data.
+5. Compare StopReport memory-scan and per-frame sampling cost on the same title scene; keep StopReport enabled.
+
+Lavapipe cannot provide PRAGMATA frame-time evidence and does not safely execute the null-address address-draw cases.
+The next performance claim needs a comparable physical trace, and every code change in the guarded graphics paths
+still needs the regression procedures in `AGENTS.md`.
+
 ## PRAGMATA performance: next steps after the third December 28 pass
 
 **P0.** The user builds the player and sends the log of a run that stays on the title screen for a minute
