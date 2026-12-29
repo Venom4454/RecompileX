@@ -34,22 +34,28 @@ const char* IndirectPathName(int path) {
 
 }
 
-void Driver::countIndirect(int path, double readMs) {
+void Driver::countIndirect(int path, double readMs, double leaseWaitMs) {
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     if (!profile || path < 0 || path >= IndirectPaths) return;
     static AgcDriver::Mutex countsMutex;
     static std::uint64_t counts[IndirectPaths] = {};
     static double readWaitedMs = 0;
+    static std::uint64_t leaseFinishes = 0;
+    static double leaseWaitedMs = 0;
     static auto lastReport = std::chrono::steady_clock::now();
     std::lock_guard lock(countsMutex);
     ++counts[path];
     readWaitedMs += readMs;
+    if (leaseWaitMs >= 0) {
+        ++leaseFinishes;
+        leaseWaitedMs += leaseWaitMs;
+    }
     const auto now = std::chrono::steady_clock::now();
     if (now - lastReport < std::chrono::seconds(10)) return;
     lastReport = now;
     std::uint64_t cpu = 0;
     for (int i = 1; i < IndirectPaths; ++i) cpu += counts[i];
-    AgcDriver::ProfilePrint_nid_no_patch("[indirect] (cumulative): gpu-side %llu, cpu-side %llu (thread dimensions %llu, fill kernel %llu, pending image results %llu, pending label or copied write %llu, not imported %llu, misaligned %llu, disabled %llu, device memory LDS %llu, groups in a chain %llu); CPU argument reads took %.1f s\n", static_cast<unsigned long long>(counts[IndirectGpu]), static_cast<unsigned long long>(cpu), static_cast<unsigned long long>(counts[IndirectThreadDimensions]), static_cast<unsigned long long>(counts[IndirectFillKernel]), static_cast<unsigned long long>(counts[IndirectPendingImage]), static_cast<unsigned long long>(counts[IndirectCopiedWrite]), static_cast<unsigned long long>(counts[IndirectNotImported]), static_cast<unsigned long long>(counts[IndirectMisaligned]), static_cast<unsigned long long>(counts[IndirectDisabled]), static_cast<unsigned long long>(counts[IndirectWorkgroupMemory]), static_cast<unsigned long long>(counts[IndirectChain]), readWaitedMs / 1000);
+    AgcDriver::ProfilePrint_nid_no_patch("[indirect] (cumulative): gpu-side %llu, cpu-side %llu (thread dimensions %llu, fill kernel %llu, pending image results %llu, pending label or copied write %llu, not imported %llu, misaligned %llu, disabled %llu, device memory LDS %llu, groups in a chain %llu); CPU argument reads took %.1f s, full lease finishes %llu / %.1f s\n", static_cast<unsigned long long>(counts[IndirectGpu]), static_cast<unsigned long long>(cpu), static_cast<unsigned long long>(counts[IndirectThreadDimensions]), static_cast<unsigned long long>(counts[IndirectFillKernel]), static_cast<unsigned long long>(counts[IndirectPendingImage]), static_cast<unsigned long long>(counts[IndirectCopiedWrite]), static_cast<unsigned long long>(counts[IndirectNotImported]), static_cast<unsigned long long>(counts[IndirectMisaligned]), static_cast<unsigned long long>(counts[IndirectDisabled]), static_cast<unsigned long long>(counts[IndirectWorkgroupMemory]), static_cast<unsigned long long>(counts[IndirectChain]), readWaitedMs / 1000, static_cast<unsigned long long>(leaseFinishes), leaseWaitedMs / 1000);
 }
 
 int Driver::indirectArgumentsPath(std::span<const std::uint32_t> packet, std::uint64_t arguments) {
@@ -80,12 +86,16 @@ std::string Driver::describeIndirectSource() {
     return text;
 }
 
-std::array<std::uint32_t, 5> Driver::readDispatchArguments(std::uint32_t queue, std::uint64_t arguments, std::uint32_t initiator) {
+std::array<std::uint32_t, 5> Driver::readDispatchArguments(std::uint32_t queue, std::uint64_t arguments, std::uint32_t initiator, double* leaseWaitMs) {
+    static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     recordQueuedLabelsBeforeRead(queue);
+    if (leaseWaitMs != nullptr) *leaseWaitMs = -1.0;
     if (!resolvingAhead()) {
         GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Indirect);
         std::lock_guard gpuLock(GuestMemory::GpuMutex());
+        const auto start = profile && leaseWaitMs != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         Graphics::FinishLeaseWork();
+        if (profile && leaseWaitMs != nullptr) *leaseWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
     return Pm4::ReadDispatchArguments(arguments, initiator);
 }
@@ -127,8 +137,9 @@ Driver::IndirectDispatchResult Driver::dispatchIndirect(QueueState& queue, std::
     if (path != IndirectGpu) {
         if (!resolvingAhead() && submission.queue == 0 && DrawPipeline::Active() && DrawPipeline::Queue0().Busy()) DrawPipeline::Queue0().Drain(DrawPipeline::DrainReason::Packet, 0x16, "indirect_arguments");
         const auto readStart = std::chrono::steady_clock::now();
-        const auto direct = readDispatchArguments(submission.queue, arguments, initiator);
-        countIndirect(path, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
+        double leaseWaitMs = -1.0;
+        const auto direct = readDispatchArguments(submission.queue, arguments, initiator, &leaseWaitMs);
+        countIndirect(path, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count(), leaseWaitMs);
         const bool empty = direct[1] == 0 || direct[2] == 0 || direct[3] == 0;
         if (!resolvingAhead()) {
             const auto offset = currentPacketOffset();

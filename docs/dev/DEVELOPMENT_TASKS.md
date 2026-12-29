@@ -2,28 +2,28 @@
 
 ## Current local pass (2026-12-29)
 
-This checkout is on `codex/pragmata-performance`, based on main `3c4a9868`. `Player.mm` no longer implicitly opts
-into realtime scheduling when draw pipelining is enabled. StopReport remains enabled and its monitoring behavior was
-left unchanged pending a current physical trace. The baseline and candidate Vulkan CTest logs select the same 19
-tests; both report 18 passed and one lavapipe pipeline-cache-data skip, with no validation diagnostics. The
-candidate build compiles the focused AGC targets but not Apple-only `Player.mm`; no player build is permitted in this
-task.
+This checkout is on `codex/pragmata-performance`, based on current main `3c4a9868`. PRs #34320, #34376, #5609,
+#5925 and #6188 were reviewed individually. The candidate adapts #34320's retained immutable address spaces and
+adds exact committed-range topology checks for sparse run-cut reuse. It adapts #34376's one-layer depth view key
+canonicalization. #5609 remains deferred because its stacked stage relocation changes serialized shader-cache data;
+#5925's submission lookahead remains tied to its dependency stack; #6188 requires an Apple Mach-memory read path
+and an iOS ordering proof. No proposal was blindly cherry-picked.
 
-Before working in the other performance areas, reconcile active upstream overlap: #34320 covers address-space reuse,
-#34376 covers layered depth storage, and #5609, #5925 and #6188 cover draw or pipeline paths. The branch scan has
-unresolved comparisons against older PRs, while the focused Player function check found no matching export. Keep the
-following work open until the overlapping proposals are resolved or independently shown to be disjoint:
+Opt-in profiling now splits saved pipeline replay into read/hash, expansion, decode/identity and Vulkan creation
+times, and indirect CPU reads into broad lease-finish and total read time. Synchronization and StopReport sampling
+remain unchanged until a comparable physical trace identifies a cost. StopReport stays enabled.
 
-1. Prove sparse multi-extent BDA entries, safe hole behavior and topology/import revalidation.
-2. Prove ownership, format, layer coverage and write ordering before sharing distinct depth-storage keys.
-3. Identify the unchanged indirect range from a current trace and tie it to a precise writer/read dependency.
-4. Measure saved module read, hash, expansion, decode and Vulkan pipeline creation separately before retaining replay
-   data.
-5. Compare StopReport memory-scan and per-frame sampling cost on the same title scene; keep StopReport enabled.
+The same 19 safe CTests ran on current main and candidate: 18 passed and one pipeline-cache-data case skipped on
+both. The validation layer was inserted 55 times in each log. The 40 recorder barrier VUID lines, in two types, are
+identical between the runs; no synchronization hazards, `UNASSIGNED-` messages or missing-layer warnings appeared.
+The address-draw GPU tests compiled but were not run because lavapipe lacks safe null-address behavior. Both build
+trees pass the identifier screen after correcting two generated identifiers in the fresh baseline tree. GCC 14
+emits the same existing `-Wstringop-overread` warning in `PipelineLibrary.cpp` on both builds. No PRAGMATA frame
+trace was available, so there is no FPS or title-compatibility claim. No player build was started.
 
-Lavapipe cannot provide PRAGMATA frame-time evidence and does not safely execute the null-address address-draw cases.
-The next performance claim needs a comparable physical trace, and every code change in the guarded graphics paths
-still needs the regression procedures in `AGENTS.md`.
+The full branch overlap scan could not automatically confirm 452 open-PR comparisons. The five requested PRs were
+manually reviewed, and their overlapping source was examined directly. Keep the original checkout, build script,
+game libraries, saves and caches intact. The first target remains stable 30 FPS, followed by 45–60 FPS.
 
 ## PRAGMATA performance: next steps after the third December 28 pass
 

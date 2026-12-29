@@ -1,5 +1,53 @@
 # RecompileX development status
 
+## Upstream performance review and current changes (2026-12-29)
+
+I reviewed upstream PRs #34320, #34376, #5609, #5925 and #6188 individually against the iOS-facing source and
+the local Linux Vulkan tests. The address-space change adapts #34320: read-only address draws and dispatches can
+share an immutable address space while batches retain it, and reuse checks the current address space, device,
+allocation generation and import epoch. Sparse run-cut views now preserve the full committed-range topology and
+recheck it with import identity before reuse. This keeps the existing import path and refuses reuse if any extent
+changes or falls beyond the import. The regression covers two committed extents and a later hole change; its GPU
+path compiled but was not run on lavapipe. The depth change adapts #34376 by canonicalizing a one-layer 2D-array
+view to its matching 2D depth-plane key, preventing a duplicate image allocation and stale store-back. The
+upstream patches were individually reviewed and adapted; stacked proposals were not cherry-picked.
+
+The other reviews found #5609 potentially useful for relocating cached draw stages when buffer bases change, but
+its proposal depends on stacked work and extends serialized shader-cache data. It is not included; ask the user
+before changing or publishing that cache format. #5925 adds broad submission lookahead on a dependency stack and
+asks reviewers to isolate its final commit; it is deferred while targeted replay measurements are added. #6188's
+speculative draw reads use Windows/Linux process-memory APIs and require an Apple Mach-memory design and ordering
+proof before any iOS adaptation. It is deferred. The new source uses standard C++ containers and clocks; no
+Apple-only implementation was changed in this pass.
+
+Pipeline-journal profiling now separates module read/hash, expansion, decode/identity validation and Vulkan
+pipeline creation under `APS5_PROFILE_DRAW`. Indirect CPU-read profiling separates time in the broad lease finish
+from total argument-read time. These opt-in measurements do not change synchronization or shader-cache
+serialization. No current physical trace was available to justify changing indirect synchronization, broader
+pipeline replay caching, or StopReport sampling. StopReport stays enabled.
+
+The same 19 safe CTests ran on current main and the candidate with Vulkan required, shader caching disabled for
+the tests, Khronos validation 1.4.335 enabled, and loader logging active: 18 passed and one pipeline-cache-data
+test skipped on each. The validation layer was inserted 55 times in each run, with no missing-layer, synchronization,
+or `UNASSIGNED-` diagnostics. Each log contains the same 40 pre-existing barrier VUID lines from the recorder
+suite, in the same two types. The address-draw GPU cases were excluded because lavapipe in this VM lacks the
+required host-import setup and does not safely cover the null-address loads; their updated target compiled but
+remains unvalidated at runtime. Both build trees pass the build-identifier screen after correcting two generated
+IDs in the new current-main validation tree. GCC 14 emits the same existing `-Wstringop-overread` warning in
+`PipelineLibrary.cpp` in both builds.
+
+The Apple source review found only standard C++20 additions (vectors, pairs, atomics and clocks); the test's
+`mprotect` path is POSIX-guarded and available on macOS. Xcode Clang's C++20 syntax check for atomic floating
+point addition passed. No Apple player target was built. Validation logs are in
+`RecompileX-linux-env/validation-runs/main-pr-review-final-ctest.log`, `candidate-final-ctest.log`,
+`main-build-id-check-final.log`, `candidate-build-id-check-final.log` and `pr-overlap-final.log`.
+
+The full branch overlap scan found 452 open-PR comparisons it could not automatically confirm; the five requested
+PRs were reviewed individually and the related source was compared directly. No current physical PRAGMATA trace
+was available, so these checks establish no frame-rate gain or title compatibility. No player build was started.
+The original checkout, Mac build script, game data, saves, caches and StopReport remain untouched. Stable 30 FPS
+remains the first target, followed by 45–60 FPS.
+
 ## Local Mac mini Linux Vulkan environment (2026-12-29)
 
 The separate `RecompileX-dev` checkout is on `codex/pragmata-performance`, based on current main `3c4a9868`. The original

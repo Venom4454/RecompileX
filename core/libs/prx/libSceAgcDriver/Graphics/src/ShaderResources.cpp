@@ -4089,16 +4089,16 @@ void ShaderResources::noteReusable() {
     }
     if (spaceReusable) {
         if (spaceParts.has_value()) {
-            for (const auto& [begin, end, viewEnd] : *spaceParts) {
-                const auto serial = HostImportSerial(context, begin, static_cast<std::size_t>(end - begin), false);
+            for (const auto& part : *spaceParts) {
+                const auto serial = HostImportSerial(context, part.begin, static_cast<std::size_t>(part.end - part.begin), false);
                 if (serial == 0) {
                     directRegions.clear();
                     return;
                 }
-                directRegions.push_back({begin, end, serial});
-                if (viewEnd != 0) {
-                    directRegions.back().regionEnd = viewEnd;
-                    directRegions.back().committedEnd = end;
+                directRegions.push_back({part.begin, part.end, serial});
+                if (part.viewEnd != 0) {
+                    directRegions.back().regionEnd = part.viewEnd;
+                    directRegions.back().committed = part.committed;
                 }
             }
         }
@@ -5950,7 +5950,9 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
             if (serial != region.serial) return false;
             if (region.regionEnd != 0) {
                 const auto committed = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.regionEnd - region.begin));
-                if (committed.ranges.size() != 1 || committed.ranges.front().first != region.begin || committed.ranges.front().second != region.committedEnd) return false;
+                if (!region.committed.empty()) {
+                    if (committed.ranges != region.committed || std::any_of(committed.ranges.begin(), committed.ranges.end(), [&](const auto& range) { return range.second > region.end; })) return false;
+                } else if (committed.ranges.size() != 1 || committed.ranges.front().first != region.begin || committed.ranges.front().second != region.committedEnd) return false;
             }
         }
         return true;

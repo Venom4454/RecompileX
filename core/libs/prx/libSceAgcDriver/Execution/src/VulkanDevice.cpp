@@ -7734,7 +7734,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
         ~HeldSpace() {
             if (resources == nullptr || !resources->SpaceReuse() || !resources->SpaceHeld()) return;
             if (kept != nullptr) *kept = resources->ReleaseSpace();
-            else resources->HoldSpaceThrough(recorder->Id(), recorder->OpenSerial());
+            else resources->RetainSpace(recorder->Id(), recorder->OpenSerial());
         }
     } heldSpace{resources, state->recorder, nullptr};
     // The batches the pre-sync (PrepareDispatch) waited for are reaped first: their completions
@@ -7838,7 +7838,6 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
         if (takesSpace) refusedSpace = Graphics::TakeReusedSpace(*cached, snapshots);
         const auto releaseSpace = [](Graphics::ShaderResources* held) { static_cast<void>(held->ReleaseSpace()); };
         std::unique_ptr<Graphics::ShaderResources, decltype(releaseSpace)> takenSpace(takesSpace && !refusedSpace.has_value() ? cached.get() : nullptr, releaseSpace);
-        if (refusedSpace == Graphics::AddressDrawReuse::InUse) cached.reset();
         if (cached != nullptr) {
             if (!refusedSpace.has_value() && cached->Revalidate(shaders[0])) {
                 bool usable = true;

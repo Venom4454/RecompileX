@@ -326,7 +326,7 @@ private:
     void traceCopyRefused(const VulkanDevice::CopyOutcome& outcome, std::uint64_t source, std::uint64_t destination, std::size_t bytes, const std::shared_ptr<VulkanDevice>& localDevice);
     static bool traceCopy();
     void traceCopyPending(const char* what, std::uint64_t address, std::size_t bytes, std::uint64_t source, std::uint64_t destination, std::size_t copyBytes, const std::shared_ptr<VulkanDevice>& localDevice);
-    static void countIndirect(int path, double readMs);
+    static void countIndirect(int path, double readMs, double leaseWaitMs = -1.0);
     static int indirectArgumentsPath(std::span<const std::uint32_t> packet, std::uint64_t arguments);
     enum class IndirectDispatchResult { DispatchPath, SkippedEmpty };
     IndirectDispatchResult dispatchIndirect(QueueState& queue, std::span<const std::uint32_t> packet, const Submission& submission);
@@ -340,7 +340,7 @@ private:
     };
     static IndirectSource& indirectSource();
     static std::string describeIndirectSource();
-    std::array<std::uint32_t, 5> readDispatchArguments(std::uint32_t queue, std::uint64_t arguments, std::uint32_t initiator);
+    std::array<std::uint32_t, 5> readDispatchArguments(std::uint32_t queue, std::uint64_t arguments, std::uint32_t initiator, double* leaseWaitMs = nullptr);
     static bool sampledRead();
     static void setSampledRead(bool sampled);
     static bool writeEvidenceEnabled();

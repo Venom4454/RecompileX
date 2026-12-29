@@ -396,8 +396,7 @@ public:
     bool SpaceHeld() const { return guestMemory.SpaceHeld(); }
     SnapshotService SnapshotsServedInPlace(std::span<const GuestMemorySnapshot> snapshots) const { return guestMemory.SnapshotsServedInPlace(snapshots); }
     std::shared_ptr<const void> ReleaseSpace() { return guestMemory.ReleaseSpace(); }
-    void HoldSpaceThrough(std::uint64_t recorder, std::uint64_t serial) { guestMemory.HoldSpaceThrough(recorder, serial); }
-    bool ReleaseCompletedSpace(std::uint64_t recorder, std::uint64_t completedThrough) { return guestMemory.ReleaseCompletedSpace(recorder, completedThrough); }
+    void RetainSpace(std::uint64_t recorder, std::uint64_t serial) { guestMemory.RetainSpace(recorder, serial); }
     bool UsesAddressTable() const { return usesBda; }
     std::span<const std::byte> AddressTableBytes() const;
     bool AddressTableGuardCurrent();
@@ -636,6 +635,7 @@ private:
         std::uint64_t end;
         std::uint64_t serial;
         std::uint64_t regionEnd = 0;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> committed;
         std::uint64_t committedEnd = 0;
     };
 

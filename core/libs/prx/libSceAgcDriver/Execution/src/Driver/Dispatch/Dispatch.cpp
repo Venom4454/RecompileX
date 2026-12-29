@@ -471,8 +471,9 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
         indirectSource().path = IndirectFillKernel;
         if (DrawPipeline::Active() && DrawPipeline::Queue0().Busy()) DrawPipeline::Queue0().Drain(DrawPipeline::DrainReason::Packet, 0x16, "indirect_fill");
         const auto readStart = std::chrono::steady_clock::now();
-        resolved = readDispatchArguments(submission.queue, indirectArguments, packet[4]);
-        countIndirect(IndirectFillKernel, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count());
+        double leaseWaitMs = -1.0;
+        resolved = readDispatchArguments(submission.queue, indirectArguments, packet[4], &leaseWaitMs);
+        countIndirect(IndirectFillKernel, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count(), leaseWaitMs);
         stopOverLimit(queue, resolved, indirectArguments, submission);
         packet = resolved;
         indirectArguments = 0;
