@@ -362,6 +362,7 @@ public:
     struct IndirectOutcome {
         int cpuReason;
         double argumentReadMs;
+        double leaseWaitMs = -1.0;
     };
     IndirectOutcome DispatchIndirect(const ShaderRecompiler::RecompileResult& shader, std::uint64_t arguments, std::span<const Graphics::GuestMemorySnapshot> snapshots = {}, std::uint64_t programAddress = 0, std::shared_ptr<PreparedDispatch> prepared = nullptr, std::shared_ptr<const Recipe>* recipe = nullptr, const std::array<std::uint32_t, 3>& threadGroup = {}, const std::vector<ShaderRecompiler::RegisteredImageView>* registeredImageViews = nullptr, std::optional<std::uint64_t> borderColorTable = std::nullopt);
     // A value-equal dispatch-cache hit with a recipe (design_cpu_final M4), in two steps.

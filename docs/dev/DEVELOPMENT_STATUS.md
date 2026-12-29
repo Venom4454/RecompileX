@@ -1,56 +1,65 @@
 # RecompileX development status
 
-## Upstream performance review and current changes (2026-12-29)
+## Final PRAGMATA preflight (2026-12-29)
 
-I reviewed upstream PRs #34320, #34376, #5609, #5925 and #6188 individually against the iOS-facing source and
-the local Linux Vulkan tests. The address-space change adapts #34320: read-only address draws and dispatches can
-share an immutable address space while batches retain it, and reuse checks the current address space, device,
-allocation generation and import epoch. Sparse run-cut views now preserve the full committed-range topology and
-recheck it with import identity before reuse. This keeps the existing import path and refuses reuse if any extent
-changes or falls beyond the import. The regression covers two committed extents and a later hole change; its GPU
-path compiled but was not run on lavapipe. The depth change adapts #34376 by canonicalizing a one-layer 2D-array
-view to its matching 2D depth-plane key, preventing a duplicate image allocation and stale store-back. The
-upstream patches were individually reviewed and adapted; stacked proposals were not cherry-picked.
+The candidate continues from current main `291f7fa0`. Sparse address reuse retains the existing immutable address
+space and batch lifetime rules. The host-only topology test now checks sorted, nonempty, in-import committed
+extents, holes between extents, hole fill/move changes, shortening, overlap and ordering errors, and recorder
+completion ownership. Full import identity is still checked by the existing host-import serial proof. The GPU
+multi-extent draw test compiled; lavapipe did not execute its null-address path. The `agc_host_import_sparse` and
+`agc_host_import_retire_snapshot` cases skip because the Lima guest cannot access `/dev/udmabuf`.
 
-The other reviews found #5609 potentially useful for relocating cached draw stages when buffer bases change, but
-its proposal depends on stacked work and extends serialized shader-cache data. It is not included; ask the user
-before changing or publishing that cache format. #5925 adds broad submission lookahead on a dependency stack and
-asks reviewers to isolate its final commit; it is deferred while targeted replay measurements are added. #6188's
-speculative draw reads use Windows/Linux process-memory APIs and require an Apple Mach-memory design and ordering
-proof before any iOS adaptation. It is deferred. The new source uses standard C++ containers and clocks; no
-Apple-only implementation was changed in this pass.
+The canonical depth-plane one-layer alias still resolves to the same storage image for 2D and one-layer 2D-array
+views. Vulkan tests cover `DepthSurfaceStoreBack`, depth and stencil dispatch writes, subsequent depth/stencil
+tests, readback after pending stores, layered views, and rejection of a replaced or incompatible view. Those
+tests pass on llvmpipe; they do not establish PRAGMATA behavior on Apple GPUs.
 
-Pipeline-journal profiling now separates module read/hash, expansion, decode/identity validation and Vulkan
-pipeline creation under `APS5_PROFILE_DRAW`. Indirect CPU-read profiling separates time in the broad lease finish
-from total argument-read time. These opt-in measurements do not change synchronization or shader-cache
-serialization. No current physical trace was available to justify changing indirect synchronization, broader
-pipeline replay caching, or StopReport sampling. StopReport stays enabled.
+I reviewed the requested upstream PRs and the relevant open overlaps individually. #34320's immutable address-space
+retention is already adapted in the branch; this pass adds explicit topology validation and host checks. #34376 is
+merged upstream and its one-layer depth-view canonicalization is present with store-back coverage. #5609 remains
+deferred because stage relocation changes serialized shader-cache data; ask before changing or publishing that
+format. #5925's broad submission lookahead remains tied to its stack. #6188 needs an Apple Mach-memory read design
+and ordering proof. Other directly relevant open proposals were also checked: #33946 adds broad import-change
+history, #34213 expands 16-bit depth-plane synchronization, #34229 adds deferred resident copy-back, #33175 changes
+sampled HTILE-clear handling, #33537 adds a broad device-mirror path, and #34383 changes multisampled depth under
+multiple color targets. They are separate, larger changes and were not blindly applied. #21649 is Linux DMA-BUF
+specific; #32784 is Windows-specific. The branch scanner checked 911 open PRs but could not confirm 439 comparisons;
+the targeted PR patches and overlapping code paths above were manually reviewed.
 
-The same 19 safe CTests ran on current main and the candidate with Vulkan required, shader caching disabled for
-the tests, Khronos validation 1.4.335 enabled, and loader logging active: 18 passed and one pipeline-cache-data
-test skipped on each. The validation layer was inserted 55 times in each run, with no missing-layer, synchronization,
-or `UNASSIGNED-` diagnostics. Each log contains the same 40 pre-existing barrier VUID lines from the recorder
-suite, in the same two types. The address-draw GPU cases were excluded because lavapipe in this VM lacks the
-required host-import setup and does not safely cover the null-address loads; their updated target compiled but
-remains unvalidated at runtime. Both build trees pass the build-identifier screen after correcting two generated
-IDs in the new current-main validation tree. GCC 14 emits the same existing `-Wstringop-overread` warning in
-`PipelineLibrary.cpp` in both builds.
+The required 19-test baseline and candidate Vulkan suites both pass with one identical pipeline-cache-data skip.
+The baseline verbose log contains 20 validation error callbacks (40 VUID text occurrences, including each rule's
+specification reference). Ten reports flag the unsupported mesh destination stage; ten flag the same invalid
+stage-mask combination. The stage-only intermediate correction exposed ten `dstAccessMask-02816` reports because
+shader-read access remained paired with the draw-indirect-only stage. Both destination stage and access masks are
+now conditional on mesh-shader support. The final candidate verbose log has zero validation warnings or errors
+and zero VUIDs. The host import-retirement test passes on baseline and candidate, and the new address-space
+topology test passes on candidate. The retirement-credit regression restores the test-local override to the
+configured default after its case.
 
-The Apple source review found only standard C++20 additions (vectors, pairs, atomics and clocks); the test's
-`mprotect` path is POSIX-guarded and available on macOS. Xcode Clang's C++20 syntax check for atomic floating
-point addition passed. No Apple player target was built. Validation logs are in
-`RecompileX-linux-env/validation-runs/main-pr-review-final-ctest.log`, `candidate-final-ctest.log`,
-`main-build-id-check-final.log`, `candidate-build-id-check-final.log` and `pr-overlap-final.log`.
+The retained evidence is in `../RecompileX-linux-env/validation-runs/`: `main-final-preflight-vulkan-verbose.log`,
+`candidate-final-preflight-vulkan-clean.log`, `main-final-host-import-retire.log`,
+`candidate-final-host-import-retire-clean.log`, `candidate-final-address-space-topology-clean.log`,
+`candidate-final-host-import-device-skips-clean.log` and `pr-overlap-final-preflight.log`.
 
-The full branch overlap scan found 452 open-PR comparisons it could not automatically confirm; the five requested
-PRs were reviewed individually and the related source was compared directly. No current physical PRAGMATA trace
-was available, so these checks establish no frame-rate gain or title compatibility. No player build was started.
-The original checkout, Mac build script, game data, saves, caches and StopReport remain untouched. Stable 30 FPS
+`APS5_PROFILE_DRAW` must be set before process startup. The next phone report will separate indirect CPU argument
+read time from broad lease-finish count/time, and pipeline replay read/hash, expansion, decode/identity and Vulkan
+creation totals. These are measurements, not an FPS claim. StopReport remains enabled.
+
+Xcode 27.3 and the iPhoneOS SDK pass the repository SDK preflight. Strict iOS-target syntax checks pass for the new
+host helper and the touched Vulkan flag expressions; the iOS build and packaging scripts pass shell syntax checks.
+The host-only CTest target is excluded from the player configuration (`BUILD_TESTING=OFF`). No player build, full
+Apple link, or IPA packaging run was made, as required. No shader source or cache format changed. The old checkout,
+one-script build environment, compiled games, caches, configuration, credentials and saves remain untouched.
+
+There is no current physical PRAGMATA trace, so no speed or compatibility claim is made. The next required
+performance milestone is the physical iPhone run with profiling enabled. Lavapipe still cannot validate the GPU
+null-address/hole behavior, and a full Apple link/package remains unverified without a player build. Stable 30 FPS
 remains the first target, followed by 45–60 FPS.
 
 ## Local Mac mini Linux Vulkan environment (2026-12-29)
 
-The separate `RecompileX-dev` checkout is on `codex/pragmata-performance`, based on current main `3c4a9868`. The original
+The separate `RecompileX-dev` checkout is on `codex/pragmata-performance`; its latest validated candidate follows main
+`291f7fa0`. The original
 `~/RecompileX`, its `recompilex-build.sh`, and the host's existing configuration, credentials, game data and caches
 were left alone. A persistent Debian 13 ARM64 Lima VM uses Apple's native Virtualization backend with Rosetta for
 x86-64 Linux binaries. It has 4 vCPUs, 6 GiB RAM and an 80 GiB virtual disk. The host has 101 GiB free after setup;

@@ -4,6 +4,7 @@
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTrace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/FileMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/AddressSpaceTopology.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MapImportGate.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/AdaptiveStaging.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
@@ -7214,7 +7215,7 @@ std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::Spac
         std::vector<std::pair<std::uint64_t, std::uint64_t>> committed;
         if (region.runCut) {
             const auto present = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.end - region.begin));
-            if (present.ranges.empty() || present.ranges.front().first != region.begin || std::any_of(present.ranges.begin(), present.ranges.end(), [end](const auto& range) { return range.second > end; })) return std::nullopt;
+            if (!CommittedRangesFitImport(present.ranges, region.begin, end)) return std::nullopt;
             committed = present.ranges;
         }
         parts.push_back({region.begin, end, region.runCut ? region.end : 0u, std::move(committed)});
@@ -7295,7 +7296,10 @@ void GuestBufferMemory::ensureRetention() {
 void GuestBufferMemory::ReleaseRetainedSpaces(std::uint64_t recorder, std::uint64_t completedThrough) {
     GuestMemory::AssertGpuLockHeld("GuestBufferMemory::ReleaseRetainedSpaces");
     if (retainedSpaces.load(std::memory_order_acquire) == nullptr) return;
-    pruneRetained([&](const RetainedAddressSpace& node) { return node.recorder == recorder ? node.serial <= completedThrough : !Recorder::Alive(node.recorder); });
+    pruneRetained([&](const RetainedAddressSpace& node) {
+        const bool sameRecorder = node.recorder == recorder;
+        return RetainedAddressSpaceComplete(sameRecorder, node.serial, completedThrough, sameRecorder || Recorder::Alive(node.recorder));
+    });
 }
 
 void ClearRetainedSpaces(VkDevice device) {

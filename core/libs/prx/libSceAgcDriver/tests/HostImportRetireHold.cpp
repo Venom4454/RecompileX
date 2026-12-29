@@ -430,6 +430,15 @@ struct RestoreBudget {
     ~RestoreBudget() { SetHostImportBudget(0); }
 };
 
+struct RestoreImportRetireCredit {
+    bool enabled = [] {
+        const auto* configured = std::getenv("APS5_IMPORT_RETIRE_CREDIT");
+        return configured == nullptr || *configured != '0';
+    }();
+
+    ~RestoreImportRetireCredit() { SetImportRetireCredit(enabled); }
+};
+
 void PinnedBytesBoundTheBudget() {
     constexpr std::uint64_t budget = 8 * RangeBytes;
     const RestoreBudget restore;
@@ -483,9 +492,10 @@ void PinnedBytesBoundTheBudget() {
     ClearHostImports(context.device);
 }
 
-void RepeatedPromotionsStayInTheBudget() {
+void RepeatedPromotionsRespectRetireCredit() {
     constexpr std::uint64_t budget = 4 * RangeBytes;
     const RestoreBudget restore;
+    const RestoreImportRetireCredit restoreCredit;
     const auto context = mockContext();
     ClearHostImports(context.device);
     const auto baseline = PhysicalImportBytes();
@@ -493,6 +503,7 @@ void RepeatedPromotionsStayInTheBudget() {
     ActiveRecorder active;
     auto& recorder = *active.recorder;
     SetHostImportBudget(budget);
+    SetImportRetireCredit(true);
     std::uint64_t peak = 0;
     std::uint64_t promoted = 0;
     {
@@ -510,8 +521,8 @@ void RepeatedPromotionsStayInTheBudget() {
         recorder.Commands();
         recorder.Submit();
     }
-    Expect(peak <= budget, "repeated promotions with their old imports held pinned " + std::to_string(peak) + " bytes of a " + std::to_string(budget) + " byte budget");
-    Expect(promoted >= 1 && promoted < 3, "the promotions did not fill the budget and then stay queued: " + std::to_string(promoted) + " of 3 promoted");
+    Expect(peak <= budget + budget / 4, "repeated promotions exceeded the documented retirement credit: " + std::to_string(peak) + " bytes of a " + std::to_string(budget + budget / 4) + " byte allowance");
+    Expect(promoted >= 1 && promoted < 3, "the promotions did not use a limited part of the retirement credit: " + std::to_string(promoted) + " of 3 promoted");
     {
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         recorder.Sync();
@@ -585,7 +596,7 @@ int main() {
         AgcDriver::Tests::RunHostImportFailureTests(mockContext(), false);
         RecentImportFollowsReplacement();
         PinnedBytesBoundTheBudget();
-        RepeatedPromotionsStayInTheBudget();
+        RepeatedPromotionsRespectRetireCredit();
         RetiredBytesReleaseOnce();
         ParkedImportsStayPinned();
     } catch (const std::exception& error) {

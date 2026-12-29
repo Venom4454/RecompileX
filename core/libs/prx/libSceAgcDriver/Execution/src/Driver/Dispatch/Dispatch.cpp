@@ -317,7 +317,7 @@ void Driver::dispatchSplitTableCall(QueueState& queue, std::span<const std::uint
             try {
                 if (indirectArguments != 0) {
                     const auto outcome = localDevice->DispatchIndirect(compiled, indirectArguments, partSnapshots[part], address, std::move(prepared), nullptr, threadGroup, views, borderColorTable);
-                    countIndirect(outcome.cpuReason, outcome.argumentReadMs);
+                    countIndirect(outcome.cpuReason, outcome.argumentReadMs, outcome.leaseWaitMs);
                 } else {
                     localDevice->Dispatch(compiled, groups[0], groups[1], groups[2], partSnapshots[part], address, std::move(prepared), nullptr, std::nullopt, views, borderColorTable);
                 }
@@ -1073,10 +1073,10 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
                             itemRebuilds.fetch_add(1, std::memory_order_relaxed);
                             continue;
                         }
-                        if (indirectArguments != 0) countIndirect(outcome.cpuReason, outcome.argumentReadMs);
+                        if (indirectArguments != 0) countIndirect(outcome.cpuReason, outcome.argumentReadMs, outcome.leaseWaitMs);
                     } else if (indirectArguments != 0) {
                         const auto outcome = localDevice->DispatchIndirect(compiledCommit, indirectArguments, snapshots, address, std::move(prepared), attach == nullptr ? nullptr : &builtRecipe, threadGroup, registeredViews, borderColorTable);
-                        countIndirect(outcome.cpuReason, outcome.argumentReadMs);
+                        countIndirect(outcome.cpuReason, outcome.argumentReadMs, outcome.leaseWaitMs);
                     } else {
                         localDevice->Dispatch(compiledCommit, groups[0], groups[1], groups[2], snapshots, address, std::move(prepared), htileClearCompletion.has_value() || attach == nullptr ? nullptr : &builtRecipe, htileClearCompletion, registeredViews, borderColorTable);
                     }
@@ -1191,10 +1191,10 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
                     VulkanDevice::NoteRecipe(VulkanDevice::RecipeEvent::Restart, indirectArguments != 0);
                     continue;
                 }
-                if (indirectArguments != 0) countIndirect(outcome.cpuReason, outcome.argumentReadMs);
+                if (indirectArguments != 0) countIndirect(outcome.cpuReason, outcome.argumentReadMs, outcome.leaseWaitMs);
             } else if (indirectArguments != 0) {
                 const auto outcome = localDevice->DispatchIndirect(compiled, indirectArguments, snapshots, address, std::move(prepared), attachTo != nullptr ? &builtRecipe : nullptr, threadGroup, registeredViews, borderColorTable);
-                countIndirect(outcome.cpuReason, outcome.argumentReadMs);
+                countIndirect(outcome.cpuReason, outcome.argumentReadMs, outcome.leaseWaitMs);
             } else {
                 localDevice->Dispatch(compiled, groups[0], groups[1], groups[2], snapshots, address, std::move(prepared), htileClearCompletion.has_value() ? nullptr : (attachTo != nullptr ? &builtRecipe : nullptr), htileClearCompletion, registeredViews, borderColorTable);
             }

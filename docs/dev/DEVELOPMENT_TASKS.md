@@ -2,28 +2,34 @@
 
 ## Current local pass (2026-12-29)
 
-This checkout is on `codex/pragmata-performance`, based on current main `3c4a9868`. PRs #34320, #34376, #5609,
-#5925 and #6188 were reviewed individually. The candidate adapts #34320's retained immutable address spaces and
-adds exact committed-range topology checks for sparse run-cut reuse. It adapts #34376's one-layer depth view key
-canonicalization. #5609 remains deferred because its stacked stage relocation changes serialized shader-cache data;
-#5925's submission lookahead remains tied to its dependency stack; #6188 requires an Apple Mach-memory read path
-and an iOS ordering proof. No proposal was blindly cherry-picked.
+This checkout is on `codex/pragmata-performance`, based on current main `291f7fa0`. PRs #34320, #34376, #5609,
+#5925 and #6188 were compared individually. #34320's immutable address-space retention is already adapted;
+the current pass adds exact committed-range topology checks and host-side hole, topology-change and recorder-owner
+coverage. #34376's one-layer depth-view canonicalization remains in place with store-back and synchronization
+coverage. #5609 remains deferred because stage relocation changes serialized shader-cache data; #5925's submission
+lookahead is tied to a broader stack; #6188 requires an Apple Mach-memory read path and ordering proof. The current
+relevant open overlaps (#33946, #34213, #34229, #33175, #33537 and #34383) were reviewed and remain separate
+proposals. No upstream stack was blindly cherry-picked.
 
 Opt-in profiling now splits saved pipeline replay into read/hash, expansion, decode/identity and Vulkan creation
 times, and indirect CPU reads into broad lease-finish and total read time. Synchronization and StopReport sampling
 remain unchanged until a comparable physical trace identifies a cost. StopReport stays enabled.
 
-The same 19 safe CTests ran on current main and candidate: 18 passed and one pipeline-cache-data case skipped on
-both. The validation layer was inserted 55 times in each log. The 40 recorder barrier VUID lines, in two types, are
-identical between the runs; no synchronization hazards, `UNASSIGNED-` messages or missing-layer warnings appeared.
-The address-draw GPU tests compiled but were not run because lavapipe lacks safe null-address behavior. Both build
-trees pass the identifier screen after correcting two generated identifiers in the fresh baseline tree. GCC 14
-emits the same existing `-Wstringop-overread` warning in `PipelineLibrary.cpp` on both builds. No PRAGMATA frame
-trace was available, so there is no FPS or title-compatibility claim. No player build was started.
+The same 19 Vulkan CTests pass on baseline and candidate: 18 pass and the pipeline-cache-data case skips in both.
+The final verbose candidate log contains zero validation warnings or VUID errors after correcting both the
+unsupported mesh-stage bit and its unmatched shader-read access bit. The host retirement test passes on both
+trees, and `agc_address_space_topology` passes on the candidate. `agc_host_import_sparse` and
+`agc_host_import_retire_snapshot` skip because `/dev/udmabuf` is inaccessible in Lima. The GPU address-draw test
+target compiled but was not executed because lavapipe cannot safely validate its null-address path. No PRAGMATA
+frame trace was available; there is no FPS or title-compatibility claim. No player build was started.
 
-The full branch overlap scan could not automatically confirm 452 open-PR comparisons. The five requested PRs were
-manually reviewed, and their overlapping source was examined directly. Keep the original checkout, build script,
-game libraries, saves and caches intact. The first target remains stable 30 FPS, followed by 45–60 FPS.
+The branch overlap scan checked 911 open PRs and could not confirm 439 comparisons. The requested PRs and the
+directly relevant overlapping proposals were inspected from their current patches; those targeted comparisons are
+resolved, while the broad scan still has 439 unconfirmed comparisons. Xcode 27.3/iPhoneOS SDK preflight, strict
+iOS-target syntax checks for the new helper and Vulkan flag expressions, and shell syntax checks for build/package
+scripts pass. No iOS player link or package was built. Set `APS5_PROFILE_DRAW` before process startup to collect
+indirect lease-finish/read totals and pipeline replay phase totals. StopReport remains enabled. The next performance
+milestone is physical iPhone validation; stable 30 FPS remains the first target, followed by 45–60 FPS.
 
 ## PRAGMATA performance: next steps after the third December 28 pass
 

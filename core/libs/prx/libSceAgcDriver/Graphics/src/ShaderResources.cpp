@@ -13,6 +13,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/PlaceholderImages.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DescriptorValidation.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/AddressSpaceTopology.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/StorageArrayReplacement.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -5951,7 +5952,7 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
             if (region.regionEnd != 0) {
                 const auto committed = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.regionEnd - region.begin));
                 if (!region.committed.empty()) {
-                    if (committed.ranges != region.committed || std::any_of(committed.ranges.begin(), committed.ranges.end(), [&](const auto& range) { return range.second > region.end; })) return false;
+                    if (!CommittedRangesStillMatch(region.committed, committed.ranges, region.begin, region.end)) return false;
                 } else if (committed.ranges.size() != 1 || committed.ranges.front().first != region.begin || committed.ranges.front().second != region.committedEnd) return false;
             }
         }

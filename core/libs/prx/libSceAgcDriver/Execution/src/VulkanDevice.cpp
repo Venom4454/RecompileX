@@ -6929,7 +6929,10 @@ void VulkanDevice::decideIndirect(RecordedDispatch& record, IndirectOutcome& out
     timer.phase(PhaseDecide);
     if (outcome.cpuReason == 0) return;
     const auto readStart = std::chrono::steady_clock::now();
+    const bool profileIndirect = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+    const auto leaseStart = profileIndirect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     Graphics::FinishLeaseWork();
+    if (profileIndirect) outcome.leaseWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - leaseStart).count();
     std::array<std::uint32_t, 3> groups{};
     GuestMemory::Read(arguments, std::as_writable_bytes(std::span(groups)), 4);
     if (threadDimensions) {
