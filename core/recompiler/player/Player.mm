@@ -639,7 +639,6 @@ BOOL AttachWindow(UIWindow* window) {
     if (!enabled) return;
     setenv("APS5_DRAW_PIPELINE", "1", 0);
     setenv("APS5_PIPELINED_DRAWS", "96", 0);
-    setenv("APS5_REALTIME_AFTER_SLOW_WINDOWS", "4", 0);
     setenv("APS5_PIPELINE_DISPATCH", "1", 0);
     setenv("APS5_PIPELINE_DISPATCH_MISSES", "1", 0);
 }
