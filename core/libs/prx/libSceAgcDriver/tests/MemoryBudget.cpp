@@ -260,6 +260,33 @@ void readBudget() {
     std::puts("device-local budget read tests passed");
 }
 
+void aggregateWorkingSet() {
+    const auto card = DiscreteCard(24 * GiB);
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    reported.heapBudget[0] = 22 * GiB;
+    reported.heapUsage[0] = 3 * GiB;
+    reported.heapBudget[1] = 60 * GiB;
+    reported.heapUsage[1] = 2 * GiB;
+    reported.heapBudget[2] = 240 * MiB;
+    reported.heapUsage[2] = 16 * MiB;
+    const auto aggregate = AggregateDeviceLocalWorkingSet(card, reported, std::nullopt, 900 * MiB);
+    Require(aggregate && aggregate->used == 3 * GiB + 16 * MiB && aggregate->limit == 22 * GiB + 240 * MiB && aggregate->deviceFree == 900 * MiB,
+        "working-set telemetry did not aggregate every device-local heap while excluding host-only heaps");
+    auto cappedReport = reported;
+    CapDeviceLocalBudget(card, cappedReport, 6 * GiB);
+    const auto capped = AggregateDeviceLocalWorkingSet(card, cappedReport, std::nullopt, 900 * MiB);
+    Require(capped && capped->limit == 6 * GiB + 240 * MiB, "working-set telemetry ignored the configured per-heap device-local cap");
+    const auto overridden = AggregateDeviceLocalWorkingSet(card, reported, 6 * GiB, 700 * MiB);
+    Require(overridden && overridden->used == aggregate->used && overridden->limit == 6 * GiB && overridden->deviceFree == 700 * MiB,
+        "the configured working-set ceiling did not override the aggregated device-local budget");
+    Require(!AggregateDeviceLocalWorkingSet(card, reported, 0, 0), "a zero working-set override enabled telemetry");
+    auto hostOnly = card;
+    hostOnly.memoryHeapCount = 1;
+    hostOnly.memoryHeaps[0].flags = 0;
+    Require(!AggregateDeviceLocalWorkingSet(hostOnly, reported, std::nullopt, 0), "a host-only device reported a GPU working set");
+    std::puts("device-local working-set aggregation tests passed");
+}
+
 void processLimit() {
     VkPhysicalDeviceMemoryProperties phone{};
     phone.memoryHeapCount = 1;
@@ -452,6 +479,7 @@ int main(int argc, char** argv) {
             heapCap();
             heapCapTie();
             readBudget();
+            aggregateWorkingSet();
             processLimit();
             sameWall();
             bounds();

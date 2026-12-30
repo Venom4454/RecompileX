@@ -30,6 +30,7 @@ std::optional<std::uint64_t> ProcessMemoryLeft();
 bool ProcessMemoryLimited();
 void OverrideProcessMemoryLeftForTest(std::optional<std::uint64_t> left);
 void LimitBudgetToProcess(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::optional<std::uint64_t> left);
+std::optional<GpuWorkingSet> AggregateDeviceLocalWorkingSet(const VkPhysicalDeviceMemoryProperties& memory, const VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::optional<std::uint64_t> limitOverride, std::uint64_t deviceFree);
 VkPhysicalDeviceMemoryProperties CappedDeviceLocalHeaps(const VkPhysicalDeviceMemoryProperties& memory, std::uint64_t cap = DeviceLocalBudgetCapBytes());
 VkPhysicalDeviceMemoryBudgetPropertiesEXT ReadMemoryBudget(PFN_vkGetPhysicalDeviceMemoryProperties2 query, VkPhysicalDevice physical, const VkPhysicalDeviceMemoryProperties& memory, std::uint64_t cap = DeviceLocalBudgetCapBytes());
 std::optional<GpuWorkingSet> ReadGpuWorkingSet(PFN_vkGetPhysicalDeviceMemoryProperties2 query, VkPhysicalDevice physical, const VkPhysicalDeviceMemoryProperties& memory);

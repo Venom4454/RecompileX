@@ -112,6 +112,24 @@ void LimitBudgetToProcess(const VkPhysicalDeviceMemoryProperties& memory, VkPhys
     }
 }
 
+std::optional<GpuWorkingSet> AggregateDeviceLocalWorkingSet(const VkPhysicalDeviceMemoryProperties& memory, const VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, std::optional<std::uint64_t> limitOverride, std::uint64_t deviceFree) {
+    if (limitOverride && *limitOverride == 0) return std::nullopt;
+    std::uint64_t used = 0;
+    std::uint64_t limit = 0;
+    bool deviceLocal = false;
+    const auto add = [](std::uint64_t left, std::uint64_t right) { return right > std::numeric_limits<std::uint64_t>::max() - left ? std::numeric_limits<std::uint64_t>::max() : left + right; };
+    for (std::uint32_t heap = 0; heap < std::min<std::uint32_t>(memory.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++heap) {
+        if ((memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0) continue;
+        deviceLocal = true;
+        used = add(used, reported.heapUsage[heap]);
+        limit = add(limit, reported.heapBudget[heap]);
+    }
+    if (!deviceLocal) return std::nullopt;
+    if (limitOverride) limit = *limitOverride;
+    if (limit == 0) return std::nullopt;
+    return GpuWorkingSet{used, limit, deviceFree};
+}
+
 VkPhysicalDeviceMemoryProperties CappedDeviceLocalHeaps(const VkPhysicalDeviceMemoryProperties& memory, std::uint64_t cap) {
     auto capped = memory;
     if (cap == 0) return capped;
@@ -152,17 +170,11 @@ std::optional<GpuWorkingSet> ReadGpuWorkingSet(PFN_vkGetPhysicalDeviceMemoryProp
         return std::nullopt;
     }();
     if (query == nullptr || physical == VK_NULL_HANDLE || (forced ? *forced == 0 : !ProcessMemoryLimited())) return std::nullopt;
-    std::optional<std::uint32_t> largest;
-    for (std::uint32_t heap = 0; heap < std::min<std::uint32_t>(memory.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++heap) {
-        if ((memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 && (!largest || memory.memoryHeaps[heap].size > memory.memoryHeaps[*largest].size)) largest = heap;
-    }
-    if (!largest) return std::nullopt;
     VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &reported};
     query(physical, &properties);
-    const GpuWorkingSet set{reported.heapUsage[*largest], forced.value_or(reported.heapBudget[*largest]), DeviceMemoryFree().value_or(std::numeric_limits<std::uint64_t>::max())};
-    if (set.limit == 0) return std::nullopt;
-    return set;
+    CapDeviceLocalBudget(memory, reported, DeviceLocalBudgetCapBytes());
+    return AggregateDeviceLocalWorkingSet(memory, reported, forced, DeviceMemoryFree().value_or(std::numeric_limits<std::uint64_t>::max()));
 }
 
 }

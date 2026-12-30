@@ -3505,6 +3505,7 @@ std::shared_ptr<Buffer> findUploaded(const Context& context, std::uint64_t begin
         }
         const auto found = copies.entries.find(key);
         if (found == copies.entries.end() || found->second.pieces != backed) return nullptr;
+        if (found->second.sparseSpans != nullptr) return nullptr;
         generation = found->second.generation;
     }
     if (!uploadUnchanged(begin, sparse, backed, bytes, generation)) return nullptr;
@@ -8622,7 +8623,7 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
     } else if (written) {
         forgetUploaded(context, region.begin, static_cast<std::size_t>(allocated), usage);
     }
-    static const bool compareSparse = std::getenv("APS5_COMPARE_SPARSE_UPLOADS") != nullptr;
+    static const bool compareSparse = std::getenv("APS5_NO_COMPARE_SPARSE_UPLOADS") == nullptr;
     const bool fullyBacked = region.backed.size() == 1 && region.backed.front().first == region.begin && region.backed.front().second == region.begin + allocated;
     std::shared_ptr<UploadCopies::Spans> sparseSpans;
     if (compareSparse && cacheable && region.sparse && !region.backed.empty() && !uploadGeneration && allocated <= uploadCacheBudget() &&

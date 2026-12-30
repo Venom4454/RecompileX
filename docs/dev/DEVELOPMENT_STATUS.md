@@ -1,5 +1,51 @@
 # RecompileX development status
 
+## Physical PRAGMATA OOM response (2026-12-30)
+
+The user-reported physical player log shows 39.9 FPS in the opening before a GPU out-of-memory failure during the
+second loading transition. Metal error 8 reports `VK_ERROR_OUT_OF_DEVICE_MEMORY`; the reported GPU working set is
+7,763/8,192 MiB after 92 reclamation attempts, 18 without enough room. The supplied memory lines attribute about
+4,222 MiB to guest imports, 1,143 MiB to sampled textures, 771 MiB to active general buffers and 555 MiB to
+storage textures. Reclamation released 1,713 MiB of copied draw inputs. The same excerpt reports 740 partly mapped
+draw views refused reuse against 3,696 successful address-based draw reuses, 22,840 GPU indirect dispatches and no
+CPU indirect dispatches, and 2,354 ms for saved pipeline replay. StopReport v23 is working.
+
+The complete 61,385-line attachment was not present in the mounted checkout or validation environment, so these
+figures come from the user's supplied excerpt. I could not identify owners for the active general-buffer total or
+distinguish live, retired and pinned imports from that excerpt. No in-flight import lifetime or GPU synchronization
+rule was weakened. Existing memory reports remain the source for category and owner detail in the next complete
+trace.
+
+The working-set guard now sums usage and budget over all device-local Vulkan heaps instead of selecting only the
+largest heap. Its reserve scales with the reported budget, bounded between 768 MiB and 1,536 MiB
+and capped at one quarter for small budgets. The separate whole-device free-memory reserve remains active. A
+pressure reclaim pass now drops all idle sparse-upload cache entries before trimming other retained resources.
+Read-only sparse snapshots use their existing committed-extent comparison and refresh path by default; disabling
+that path remains available with `APS5_NO_COMPARE_SPARSE_UPLOADS`. It preserves zero-filled holes and continues to
+read and write back only committed extents. StopReport remains enabled; no shader or shader-cache input changed.
+
+The candidate focused suite passed 9/9 with lavapipe and Khronos validation 1.4.335 inserted; the log contains no
+VUID, unassigned or synchronization-hazard diagnostic. Current candidate address-space topology and depth-storage
+reuse checks pass. The sparse host-import test skips because Lima cannot open `/dev/udmabuf`. The same 16-test
+address-draw/depth/topology selection was run in both existing build trees: the address-draw variants hit the same
+11 segmentation faults in `libvulkan_lvp.so` on baseline and candidate; topology and depth-reuse cases passed and
+the direct host-import test skipped. Those GPU failures are a lavapipe limitation and do not validate direct BDA
+imports on Apple GPUs. The targeted overlap scan searched 923 open PRs and found no matching PS5-export changes
+for the new aggregation and reserve helpers. The untouched baseline tree does not contain executables for the new
+memory-budget and working-set unit tests, so those new assertions were run only against the candidate; the
+baseline was not rebuilt against candidate sources. The existing device-loss hook reports once and Vulkan calls
+still throw; VideoOut logs the presenter failure and terminates. No recovery path was added that could hide invalid
+device state. Logs are in
+`../RecompileX-linux-env/validation-runs/`:
+`candidate-oom-focused.log`, `candidate-oom-host-regressions-current.log`, `baseline-oom-related-regressions.log`
+`candidate-oom-related-regressions.log` and `candidate-oom-address-draw-lavapipe.log`.
+
+Physical memory-budget calibration, direct imported-memory behavior, the active general-buffer owners, texture
+churn, submission pressure and recovery after Apple GPU device loss remain unverified. The next evidence needed is
+an accessible complete player log plus another physical iPhone PRAGMATA run. No frame-rate improvement is claimed;
+stable 30 FPS remains first, followed by 45–60 FPS. No player build, CI workflow, remote build, release, game
+upload, cache deletion or game-data change occurred.
+
 ## Player manifest validation after incremental build
 
 The player build at `4a9238cfbb7866b8f4445f79857fe01a6ec79316` compiled and NID-patched all 414 listed libraries, with zero failed dependencies. It stopped in stage 6, manifest generation, at `python3 tools/ios/write-ios-library-manifest.py --mode all`; `manifest.log` reported tracked source changes in `3rdparty/SDL2`.

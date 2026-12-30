@@ -4421,6 +4421,7 @@ void Recorder::keepWorkingSetRoom() {
         [&](std::uint64_t missing) {
             static_cast<void>(BdaResources::ReleaseIdleFaultSlots(context.device));
             const auto target = missing;
+            static_cast<void>(ReleaseIdleUploadCopies(0));
             static_cast<void>(ReleaseDrawSnapshots(target, finished ? UnusedSnapshotBatches : IdleSnapshotBatches));
             const auto retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained(target) : 0u;
             if (retained < target) static_cast<void>(finished ? ReleaseTextureCaches(target - retained) : ReleaseOldTextures(target - retained));

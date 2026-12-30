@@ -1,5 +1,15 @@
 # Development tasks
 
+## Physical PRAGMATA OOM follow-up (2026-12-30)
+
+- The supplied physical trace reached 39.9 FPS, then failed with `VK_ERROR_OUT_OF_DEVICE_MEMORY` at 7,763/8,192 MiB. The working-set report counted 92 reclamation attempts, 18 without enough room. StopReport v23 is working.
+- The report lists about 4,222 MiB of guest imports, 1,143 MiB sampled textures, 771 MiB active general buffers, 555 MiB storage textures, and 1,713 MiB of copied draw inputs released during reclamation. The full log is not in the mounted checkout, so allocation owners and live/retired/pinned import totals remain unknown.
+- Working-set accounting now aggregates every device-local heap and leaves a budget-scaled 768–1,536 MiB submission reserve. Pressure reclamation drops idle sparse-upload cache references before other retained resources. Sparse copied-storage reuse stays bounded to committed extents and keeps holes zero-filled.
+- Candidate budget, working-set and copied sparse upload tests pass 9/9 with Khronos validation 1.4.335; current candidate topology and depth reuse checks pass. `/dev/udmabuf` import coverage skips in Lima. Eleven address-draw GPU variants crash inside lavapipe on both baseline and candidate, so Apple direct-BDA behavior needs device validation. Evidence logs are named in `DEVELOPMENT_STATUS.md`.
+- New memory-budget and working-set assertions are candidate-only because their executables are absent from the untouched baseline tree. Device-loss reporting still propagates the Vulkan failure and terminates the presenter; recovery would need a separate design that cannot conceal or reuse invalid GPU state.
+- Next: inspect the complete attached log when accessible; identify owners and import lifetime states; measure memory headroom, reclaim waits, texture churn and submissions on an iPhone. Keep StopReport enabled and maintain the 30 FPS target before pursuing 45–60 FPS.
+- No player build, shader-cache change, CI workflow, remote build, release, game upload, deletion or change to existing game data occurred.
+
 ## Original Mac player manifest retry
 
 - The run at `4a9238cfbb7866b8f4445f79857fe01a6ec79316` built and NID-patched all 414 libraries, with zero failed dependencies. The final manifest stage rejected `3rdparty/SDL2` because `git diff-index` treated a ctime-only change to `src/audio/coreaudio/SDL_coreaudio.m` as tracked source modification even though the file contents match the pinned commit.
