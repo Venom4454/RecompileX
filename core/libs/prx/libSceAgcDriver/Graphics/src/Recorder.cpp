@@ -2939,6 +2939,14 @@ bool Recorder::GpuTimingEnabled() {
     return enabled;
 }
 
+bool Recorder::GpuCommandCostSamplingEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("APS5_PROFILE_GPU_COSTS");
+        return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
 std::uint64_t Recorder::ClassTimingPeriod() {
     static const std::uint64_t period = [] {
         const char* text = std::getenv("APS5_PROFILE_GPU_EVERY");
@@ -4302,7 +4310,7 @@ std::size_t Recorder::InFlightKeptBytesLimit() {
 
 bool Recorder::costsCommands() {
     constexpr std::chrono::seconds Between{30};
-    if (pace == nullptr || !GpuTimingEnabled()) return false;
+    if (pace == nullptr || !GpuTimingEnabled() || !GpuCommandCostSamplingEnabled()) return false;
     const auto present = Presents();
     if (present != seenPresent) {
         seenPresent = present;

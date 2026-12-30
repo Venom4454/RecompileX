@@ -2288,7 +2288,7 @@ void noteReportedBudget(HostImports& state, std::uint64_t configured, bool set, 
     const std::uint8_t stage = !set && state.allocationFailed ? 2 : 1;
     if (state.reportNoted >= stage) return;
     state.reportNoted = stage;
-    const char* outcome = set ? "the explicit setting is not lowered by the report" : stage == 2 ? "new imports follow the lower report, subject to any allocation-failure ceiling" : "new imports immediately follow the lower report";
+    const char* outcome = set ? "the setting stays, as the report never lowers it" : stage == 2 ? "imports are held to it since an import's vkAllocateMemory failed" : "the default stays until an import's vkAllocateMemory fails";
     std::fprintf(stderr, "[gpu] host import budget: host heap %u reports a VK_EXT_memory_budget budget of %llu MiB and a usage of %llu MiB with %llu MiB of imports live, which leaves imports %llu MiB of the %llu MiB %s; %s\n", state.reportedHeap, static_cast<unsigned long long>(state.reportedHeapBudget >> 20u), static_cast<unsigned long long>(state.reportedHeapUsage >> 20u), static_cast<unsigned long long>(state.liveBytes >> 20u), static_cast<unsigned long long>(reported >> 20u), static_cast<unsigned long long>(configured >> 20u), set ? "APS5_HOST_IMPORT_MIB sets" : "of the default", outcome);
 }
 
@@ -2312,7 +2312,7 @@ std::uint64_t effectiveBudget(const Context& context, HostImports& state) {
         reported = state.reportedBudget;
     }
     noteReportedBudget(state, configured, set, reported);
-    const auto budget = HostImportBudgetWith(configured, set, reported, state.ceiling);
+    const auto budget = HostImportBudgetWith(configured, set, reported, state.allocationFailed, state.ceiling);
     if (budget > state.growthFloor) state.growthDue = true;
     return budget;
 }
@@ -5397,8 +5397,8 @@ VkPhysicalDeviceMemoryBudgetPropertiesEXT UsageWithoutHostImports(const VkPhysic
     return reported;
 }
 
-std::uint64_t HostImportBudgetWith(std::uint64_t configured, bool set, std::uint64_t reported, std::uint64_t ceiling) {
-    const auto budget = set ? configured : std::max<std::uint64_t>(std::min(configured, reported), 1);
+std::uint64_t HostImportBudgetWith(std::uint64_t configured, bool set, std::uint64_t reported, bool allocationFailed, std::uint64_t ceiling) {
+    const auto budget = set || !allocationFailed ? configured : std::max<std::uint64_t>(std::min(configured, reported), 1);
     return ceiling != 0 ? std::min(budget, ceiling) : budget;
 }
 
@@ -8645,7 +8645,7 @@ void GuestBufferMemory::copyRegion(Region& region, bool addressable) {
     } else if (written) {
         forgetUploaded(context, region.begin, static_cast<std::size_t>(allocated), usage);
     }
-    static const bool compareSparse = std::getenv("APS5_NO_COMPARE_SPARSE_UPLOADS") == nullptr;
+    static const bool compareSparse = std::getenv("APS5_COMPARE_SPARSE_UPLOADS") != nullptr;
     const bool fullyBacked = region.backed.size() == 1 && region.backed.front().first == region.begin && region.backed.front().second == region.begin + allocated;
     std::shared_ptr<UploadCopies::Spans> sparseSpans;
     if (compareSparse && cacheable && region.sparse && !region.backed.empty() && !uploadGeneration && allocated <= uploadCacheBudget() &&

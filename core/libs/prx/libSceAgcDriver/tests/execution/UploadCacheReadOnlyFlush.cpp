@@ -407,11 +407,11 @@ int main() {
     try {
 #ifdef _WIN32
         _putenv_s("APS5_NO_LEASE_MIRROR", "1");
-        _putenv_s("APS5_NO_COMPARE_SPARSE_UPLOADS", "");
+        _putenv_s("APS5_COMPARE_SPARSE_UPLOADS", "1");
         _putenv_s("APS5_UPLOAD_CACHE_MIB", "512");
 #else
         setenv("APS5_NO_LEASE_MIRROR", "1", 1);
-        unsetenv("APS5_NO_COMPARE_SPARSE_UPLOADS");
+        setenv("APS5_COMPARE_SPARSE_UPLOADS", "1", 1);
         setenv("APS5_UPLOAD_CACHE_MIB", "512", 1);
 #endif
         const auto device = OpenVulkanTestDevice();

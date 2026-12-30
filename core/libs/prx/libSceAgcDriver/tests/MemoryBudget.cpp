@@ -295,13 +295,15 @@ void aggregateWorkingSet() {
 
 void importBudget() {
     constexpr auto unreported = std::numeric_limits<std::uint64_t>::max();
-    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 0) == 6400 * MiB, "a host heap report lowered an explicit import budget");
-    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 3752 * MiB) == 3752 * MiB, "an allocation-failure ceiling did not lower an explicit import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 0) == 4480 * MiB, "the default import budget did not immediately take a lower host heap report");
-    Require(HostImportBudgetWith(5888 * MiB, false, 8 * GiB, 0) == 5888 * MiB, "a higher host heap report raised the default import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, unreported, 0) == 5888 * MiB, "a device without a memory budget report changed the default import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 3000 * MiB) == 3000 * MiB, "the allocation-failure ceiling did not further lower the host heap budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 0, 0) == 1, "a host heap report that leaves imports no room made the default import budget 0, which the refusal memory reads as no budget");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, false, 0) == 6400 * MiB, "a host heap report lowered a set import budget");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, true, 0) == 6400 * MiB, "a host heap report lowered a set import budget after an allocation failure");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, true, 3752 * MiB) == 3752 * MiB, "the allocation-failure ceiling did not lower a set import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, false, 0) == 5888 * MiB, "the host heap report lowered the default import budget before an allocation failure");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, true, 0) == 4480 * MiB, "the default import budget did not follow a lower report after an allocation failure");
+    Require(HostImportBudgetWith(5888 * MiB, false, 8 * GiB, true, 0) == 5888 * MiB, "a higher host heap report raised the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, unreported, true, 0) == 5888 * MiB, "a device without a memory budget report changed the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, true, 3000 * MiB) == 3000 * MiB, "the allocation-failure ceiling did not further lower the host heap budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 0, true, 0) == 1, "a host heap report that leaves imports no room made the default import budget 0, which the refusal memory reads as no budget");
     std::puts("host import budget tests passed");
 }
 

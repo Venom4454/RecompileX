@@ -6607,6 +6607,20 @@ void InitialContextTests() {
         Require(flipped.viewport.y == offsetY + scaleY && flipped.viewport.height == -2 * scaleY, "a negative Y scale was dropped for a draw with the initial viewport control");
         queue.context[0x111] = std::bit_cast<std::uint32_t>(scaleY);
     }
+    const auto rasterControl = queue.context.at(0x205);
+    for (const bool negativeViewport : {false, true}) {
+        queue.context[0x111] = std::bit_cast<std::uint32_t>(negativeViewport ? -scaleY : scaleY);
+        for (std::uint32_t rasterFlags = 0; rasterFlags < 8; ++rasterFlags) {
+            queue.context[0x205] = (rasterControl & ~7u) | rasterFlags;
+            const auto rasterState = AgcDriver::Graphics::DecodeState(queue);
+            const auto expectedCull = ((rasterFlags & 1u) != 0 ? VK_CULL_MODE_FRONT_BIT : 0u) | ((rasterFlags & 2u) != 0 ? VK_CULL_MODE_BACK_BIT : 0u);
+            const auto expectedFrontFace = (rasterFlags & 4u) != 0 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            Require(rasterState.viewport.height == (negativeViewport ? -2 * scaleY : 2 * scaleY), "a viewport sign changed raster-state decoding");
+            Require(rasterState.cullMode == expectedCull && rasterState.frontFace == expectedFrontFace, "AGC front/back culling or front-face winding decoded incorrectly with the viewport sign");
+        }
+    }
+    queue.context[0x111] = std::bit_cast<std::uint32_t>(scaleY);
+    queue.context[0x205] = rasterControl;
     Require(queue.context.at(0x206) == 0x43f, "initial homogeneous viewport mode changed");
     queue.context[0x206] = 0;
     {

@@ -20,7 +20,6 @@ class WorkingSetRoom {
 public:
     using Clock = std::chrono::steady_clock;
     static constexpr std::uint64_t Reserve = std::uint64_t{768} << 20u;
-    static constexpr std::uint64_t MaximumReserve = std::uint64_t{1536} << 20u;
     static constexpr std::uint64_t Extra = std::uint64_t{64} << 20u;
     static constexpr std::uint64_t Close = std::uint64_t{1} << 30u;
     static constexpr std::uint64_t DeviceReserve = std::uint64_t{704} << 20u;
@@ -33,12 +32,6 @@ public:
     static constexpr auto ShortestPause = std::chrono::milliseconds(100);
     static constexpr auto LongestPause = std::chrono::milliseconds(1600);
     static constexpr auto ReportInterval = std::chrono::seconds(10);
-
-    static constexpr std::uint64_t ReserveFor(std::uint64_t limit) noexcept {
-        const auto scaled = limit / 8u + limit / 16u;
-        const auto target = scaled < Reserve ? Reserve : scaled > MaximumReserve ? MaximumReserve : scaled;
-        return target < limit / 4u ? target : limit / 4u;
-    }
 
     struct Counts {
         std::uint64_t rounds = 0;

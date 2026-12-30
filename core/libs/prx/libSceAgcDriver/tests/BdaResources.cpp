@@ -2774,13 +2774,15 @@ void importDeviceBudgetTests() {
     reported.heapBudget[1] = 0;
     Require(HostImportBudgetFor(memory, &reported, 6 * GiB, 0) == 6 * GiB, "the device-local heap's budget was taken for the host heap's");
     constexpr auto unreported = std::numeric_limits<std::uint64_t>::max();
-    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 0) == 6400 * MiB, "a host heap report lowered an explicit import budget");
-    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 3752 * MiB) == 3752 * MiB, "an allocation-failure ceiling did not lower an explicit import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 0) == 4480 * MiB, "the default import budget did not immediately take a lower host heap report");
-    Require(HostImportBudgetWith(5888 * MiB, false, 8 * GiB, 0) == 5888 * MiB, "a higher host heap report raised the default import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, unreported, 0) == 5888 * MiB, "a device without a memory budget report changed the default import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 3000 * MiB) == 3000 * MiB, "the allocation-failure ceiling did not further lower the host heap budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 0, 0) == 1, "a host heap report that leaves imports no room made the default import budget 0, which the refusal memory reads as no budget");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, false, 0) == 6400 * MiB, "a host heap report lowered a set import budget");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, true, 0) == 6400 * MiB, "a host heap report lowered a set import budget after a vkAllocateMemory failure");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, true, 3752 * MiB) == 3752 * MiB, "the ceiling after a vkAllocateMemory failure did not lower a set import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, false, 0) == 5888 * MiB, "a host heap report lowered the default import budget before any vkAllocateMemory failure");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, true, 0) == 4480 * MiB, "the default import budget did not take a lower host heap report after a vkAllocateMemory failure");
+    Require(HostImportBudgetWith(5888 * MiB, false, 8 * GiB, true, 0) == 5888 * MiB, "a higher host heap report raised the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, unreported, true, 0) == 5888 * MiB, "a device without a memory budget report changed the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, true, 3000 * MiB) == 3000 * MiB, "the ceiling below a host heap report did not hold the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 0, true, 0) != 0, "a host heap report that leaves imports no room made the default import budget 0, which the refusal memory reads as no budget");
 }
 
 void importAllocationErrorTests(const Context& context, VkResult failure, bool nearBudget) {
@@ -2950,18 +2952,11 @@ void importReportFloorTests(const Context& context, bool setBudget, VkResult fai
     std::size_t next = 0;
     const auto lookup = [&] { return HostImportFor(importing, reinterpret_cast<std::uintptr_t>(block + 2 * next++ * piece), 16) != nullptr; };
     const std::string budget = setBudget ? "a set import budget" : "the default import budget";
-    if (setBudget) {
-        for (int made = 0; made < 3; ++made) Require(lookup(), budget + " was lowered below " + std::to_string(made + 1) + " imports by a host heap report");
-        probe.failure = failure;
-        Require(!lookup(), "an import with an injected allocation failure was made");
-        probe.failure = VK_SUCCESS;
-        Require(lookup(), budget + " incorrectly applied the host heap report after allocation error " + std::to_string(failure));
-    } else {
-        const auto before = HostImportCounters().requesters[static_cast<std::size_t>(ImportRequester::Access)];
-        Require(!lookup(), "the default import budget ignored a host heap report that leaves imports no room");
-        const auto after = HostImportCounters().requesters[static_cast<std::size_t>(ImportRequester::Access)];
-        Require(after.made == before.made && after.refused == before.refused + 1, "a default import was allocated or not refused immediately under a zero reported budget");
-    }
+    for (int made = 0; made < 3; ++made) Require(lookup(), budget + " was lowered below " + std::to_string(made + 1) + " imports by a host heap report");
+    probe.failure = failure;
+    Require(!lookup(), "an import with an injected allocation failure was made");
+    probe.failure = VK_SUCCESS;
+    Require(lookup() == setBudget, budget + " incorrectly applied the host heap report after allocation error " + std::to_string(failure));
     SetHostImportBudget(0);
     {
         GuestAllocations::Mutation mutation;
@@ -5573,13 +5568,13 @@ void hostWriteWatchExclusionTests() {
 #endif
 }
 
-void sparseJoinedHeapMirrorTests(const Context& context, const BdaTestAccess& access) {
+void sparseJoinedHeapCopiedStorageTests(const Context& context, const BdaTestAccess& access) {
     constexpr std::size_t half = 1u << 20u;
     constexpr std::size_t reserved = 2 * half;
     constexpr std::size_t page = 65536;
 #ifdef _WIN32
     if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: sparse heap mirrors over adjacent ranges not tested\n";
+        std::cout << "guest arena unavailable or not write-watched: sparse copied storage over adjacent ranges not tested\n";
         return;
     }
     void* block = GuestArena::GuestArenaAllocate_nid_postfix(reserved, page);
@@ -5588,7 +5583,7 @@ void sparseJoinedHeapMirrorTests(const Context& context, const BdaTestAccess& ac
     GuestArena::GuestArenaCommit_nid_postfix(guest + half, page, PAGE_READWRITE, page);
 #else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
-        std::cout << "write watch unavailable: sparse heap mirrors over adjacent ranges not tested\n";
+        std::cout << "write watch unavailable: sparse copied storage over adjacent ranges not tested\n";
         return;
     }
     void* mapping = mmap(nullptr, reserved + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -5621,30 +5616,32 @@ void sparseJoinedHeapMirrorTests(const Context& context, const BdaTestAccess& ac
     };
     sweep();
     registry(true);
-    const auto bind = [&] {
+    const auto bind = [&](std::byte secondWrite) {
         GuestBufferMemory memory(context);
         memory.AddWritable(base, reserved);
         memory.Upload(false);
         std::uint32_t adjustment = 0;
         const auto view = memory.Descriptor(base, reserved, adjustment);
-        Require(adjustment == 0, "a sparse heap view over adjacent ranges is adjusted");
+        Require(adjustment == 0, "a sparse copied-storage view over adjacent ranges is adjusted");
         const auto bytes = access.bytes(view.buffer);
-        Require(view.range >= half + page && bytes[view.offset + page - 1] == std::byte{0x5a} && bytes[view.offset + page] == std::byte{} && bytes[view.offset + half] == std::byte{0x6b}, "a sparse heap over adjacent ranges is not bound to its committed extent");
-        bytes[view.offset + half + 8] = std::byte{0x77};
+        Require(view.range >= half + page && bytes[view.offset + page - 1] == std::byte{0x5a} && bytes[view.offset + page] == std::byte{} && bytes[view.offset + half - 1] == std::byte{} && bytes[view.offset + half] == std::byte{0x6b} && bytes[view.offset + half + page - 1] == std::byte{0x6b}, "copied storage did not preserve committed bytes and zero-fill the hole between adjacent ranges");
+        bytes[view.offset + page + 8] = std::byte{0x44};
+        bytes[view.offset + half + 8] = secondWrite;
         memory.WriteBack();
         return view;
     };
     const auto before = MirrorCounters();
-    const auto first = bind();
+    bind(std::byte{0x77});
     const auto made = MirrorCounters();
-    Require(made.sparseBinds == before.sparseBinds + 1 && made.heapMirrors == before.heapMirrors + 1, "a sparse heap whose committed span crosses an adjacent range was not mirrored");
-    Require(second[8] == 0x77, "a store to the adjacent range of a mirrored sparse heap was not written back");
+    Require(made.sparseBinds == before.sparseBinds && made.heapMirrors == before.heapMirrors && made.heapBytes == before.heapBytes, "multi-extent sparse storage bypassed the copied-storage safety path");
+    Require(second[8] == 0x77 && guest[8] == 0x5a, "copied-storage write-back lost a committed write or changed a neighboring committed range");
     second[8] = 0x6b;
-    const auto again = bind();
-    Require(again.buffer == first.buffer && MirrorCounters().rebuilds == made.rebuilds && MirrorCounters().sparseBinds == made.sparseBinds + 1, "a sparse heap over unchanged adjacent ranges did not reuse its mirror");
+    bind(std::byte{0x78});
+    const auto again = MirrorCounters();
+    Require(second[8] == 0x78 && again.sparseBinds == before.sparseBinds && again.heapMirrors == before.heapMirrors && again.heapBytes == before.heapBytes, "a subsequent copied-storage use missed refreshed committed bytes or created a sparse mirror");
     registry(false);
     sweep();
-    Require(MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "the sparse heap mirror over adjacent ranges outlived its ranges");
+    Require(MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "copied storage over adjacent ranges left a heap mirror behind");
 #ifdef _WIN32
     GuestArena::GuestArenaReset_nid_postfix(block, reserved);
     GuestArena::GuestArenaRelease_nid_postfix(block, reserved);
@@ -5654,13 +5651,13 @@ void sparseJoinedHeapMirrorTests(const Context& context, const BdaTestAccess& ac
 #endif
 }
 
-void sparseJoinedHeapGapTests(const Context& context, const BdaTestAccess& access) {
+void sparseCopiedStorageGapTests(const Context& context, const BdaTestAccess& access) {
     constexpr std::size_t half = 1u << 20u;
     constexpr std::size_t reserved = 4 * half;
     constexpr std::size_t page = 65536;
 #ifdef _WIN32
     if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: sparse heaps with holes not tested\n";
+        std::cout << "guest arena unavailable or not write-watched: sparse copied storage with holes not tested\n";
         return;
     }
     void* block = GuestArena::GuestArenaAllocate_nid_postfix(reserved, page);
@@ -5668,7 +5665,7 @@ void sparseJoinedHeapGapTests(const Context& context, const BdaTestAccess& acces
     for (const auto offset : {std::size_t{0}, half, 2 * half, 3 * half}) GuestArena::GuestArenaCommit_nid_postfix(guest + offset, 2 * page, PAGE_READWRITE, page);
 #else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
-        std::cout << "write watch unavailable: sparse heaps with holes not tested\n";
+        std::cout << "write watch unavailable: sparse copied storage with holes not tested\n";
         return;
     }
     void* mapping = mmap(nullptr, reserved + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -5698,11 +5695,18 @@ void sparseJoinedHeapGapTests(const Context& context, const BdaTestAccess& acces
         (void)bytes;
 #endif
     };
+    const auto setProtection = [&](void* pointer, std::size_t bytes, bool writable) {
+#ifdef _WIN32
+        GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(pointer), bytes, writable ? PAGE_READWRITE : PAGE_NOACCESS);
+#else
+        Require(mprotect(pointer, bytes, writable ? PROT_READ | PROT_WRITE : PROT_NONE) == 0, "cannot change sparse fixture page protection");
+#endif
+    };
     sweep();
     {
         auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
         GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, guest, reserved, true, true, true);
-        GuestAllocations::GuestAllocationsUnmap_nid_postfix(mutation, hole, half, [](const void*, std::size_t, const void*, bool) {});
+        GuestAllocations::GuestAllocationsUnmap_nid_postfix(mutation, hole, half, [&](const void* pointer, std::size_t bytes, const void*, bool) { setProtection(const_cast<void*>(pointer), bytes, false); });
         GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
         unwatch(hole, half);
     }
@@ -5711,7 +5715,7 @@ void sparseJoinedHeapGapTests(const Context& context, const BdaTestAccess& acces
         memory.Upload(false);
         std::uint32_t adjustment = 0;
         const auto bound = memory.Descriptor(base, reserved, adjustment);
-        Require(adjustment == 0 && bound.range >= 3 * half + page, "a sparse heap with holes is adjusted or short");
+        Require(adjustment == 0 && bound.range >= 3 * half + page, "sparse copied storage with holes is adjusted or short");
         return bound;
     };
     const auto before = MirrorCounters();
@@ -5720,25 +5724,30 @@ void sparseJoinedHeapGapTests(const Context& context, const BdaTestAccess& acces
         GuestBufferMemory memory(context);
         first = view(memory);
         const auto bytes = access.bytes(first.buffer);
-        Require(bytes[first.offset + 8] == std::byte{0x5a} && bytes[first.offset + 2 * half + 8] == std::byte{0x6b} && bytes[first.offset + 3 * half + 8] == std::byte{0x7c}, "a sparse heap with holes did not read its members");
-        Require(bytes[first.offset + half + 8] == std::byte{} && bytes[first.offset + half + page + 8] == std::byte{}, "a hole of a sparse heap did not read as zeros");
+        Require(bytes[first.offset + 8] == std::byte{0x5a} && bytes[first.offset + 2 * half + 8] == std::byte{0x6b} && bytes[first.offset + 3 * half + 8] == std::byte{0x7c}, "copied storage with holes did not read its committed extents");
+        Require(bytes[first.offset + half + 8] == std::byte{}, "the start of an uncommitted copied-storage hole did not read as zero");
+        Require(bytes[first.offset + half + page + 8] == std::byte{}, "the second page of an uncommitted copied-storage hole did not read as zero");
+        Require(bytes[first.offset + 2 * half - 1] == std::byte{}, "the end of an uncommitted copied-storage hole did not read as zero");
         bytes[first.offset + 2 * half + 16] = std::byte{0x77};
         bytes[first.offset + half + 16] = std::byte{0x55};
         memory.WriteBack();
     }
     const auto made = MirrorCounters();
-    Require(made.sparseBinds == before.sparseBinds + 1 && made.heapMirrors == before.heapMirrors + 1, "the members of a sparse heap with holes were not mirrored as one");
-    Require(guest[2 * half + 16] == 0x77, "a store to a member past a hole was not written back");
-    Require(hole[16] == 0x99, "a store into a hole was written to the host memory there");
+    Require(made.sparseBinds == before.sparseBinds && made.heapMirrors == before.heapMirrors && made.heapBytes == before.heapBytes, "multi-extent sparse storage with holes bypassed the copied-storage safety path");
+    Require(guest[2 * half + 16] == 0x77, "a copied-storage write to a committed extent past a hole was not written back");
+    setProtection(hole, half, true);
+    Require(hole[16] == 0x99, "a copied-storage write into an unmapped hole changed the retained host page");
+    setProtection(hole, half, false);
     guest[2 * half + 16] = 0x6b;
     {
         GuestBufferMemory memory(context);
         const auto again = view(memory);
-        Require(again.buffer == first.buffer && access.bytes(again.buffer)[again.offset + 2 * half + 16] == std::byte{0x6b}, "a sparse heap with holes did not refresh its member");
+        Require(access.bytes(again.buffer)[again.offset + half + 8] == std::byte{} && access.bytes(again.buffer)[again.offset + 2 * half + 16] == std::byte{0x6b}, "a subsequent copied-storage use did not refresh its committed member and keep the hole zero-filled");
         memory.WriteBack();
     }
-    Require(MirrorCounters().rebuilds == made.rebuilds && MirrorCounters().sparseBinds == made.sparseBinds + 1, "a sparse heap with unchanged holes did not reuse its mirror");
+    Require(MirrorCounters().sparseBinds == before.sparseBinds && MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "copied-storage reuse created a sparse mirror after a topology change");
     {
+        setProtection(hole, page, true);
         std::memset(hole, 0x4d, page);
         auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
         GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, hole, page, true, true, true);
@@ -5747,20 +5756,20 @@ void sparseJoinedHeapGapTests(const Context& context, const BdaTestAccess& acces
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(hole, page);
 #endif
     }
-    const auto remapped = MirrorCounters();
     {
         GuestBufferMemory memory(context);
         const auto joined = view(memory);
         const auto bytes = access.bytes(joined.buffer);
-        Require(bytes[joined.offset + half + 8] == std::byte{0x4d} && bytes[joined.offset + 2 * half + 8] == std::byte{0x6b}, "a piece mapped back into a hole did not join the sparse heap with its own bytes");
+        Require(bytes[joined.offset + half + 8] == std::byte{0x4d} && bytes[joined.offset + 2 * half + 8] == std::byte{0x6b}, "a piece mapped back into a hole did not appear in copied storage with its own bytes");
         Require(bytes[joined.offset + half + page + 8] == std::byte{}, "the rest of a hole did not read as zeros once a piece was mapped back");
         bytes[joined.offset + half + 24] = std::byte{0x21};
         bytes[joined.offset + half + page + 24] = std::byte{0x55};
         memory.WriteBack();
     }
-    Require(MirrorCounters().sparseBinds == remapped.sparseBinds + 1, "a sparse heap with a piece mapped back into a hole was not mirrored");
-    Require(hole[24] == 0x21, "a store to a piece mapped back into a hole was not written back");
-    Require(hole[page + 24] == 0x99, "a store into the rest of a hole was written to the host memory there");
+    Require(MirrorCounters().sparseBinds == before.sparseBinds && MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "a remapped multi-extent heap bypassed copied storage and created a sparse mirror");
+    Require(hole[24] == 0x21, "a copied-storage write to a page mapped back into a hole was not written back");
+    setProtection(hole + page, page, true);
+    Require(hole[page + 24] == 0x99, "a copied-storage write into the rest of a hole reached host memory there");
     {
         auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
         GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, hole);
@@ -6368,8 +6377,8 @@ void RunBdaResourceTests(const Context& context, const BdaTestAccess& access) {
     spaceCommittedPagesTests(context, access);
     hostWriteWatchExclusionTests();
     sparseHeapMirrorTests(context, access);
-    sparseJoinedHeapMirrorTests(context, access);
-    sparseJoinedHeapGapTests(context, access);
+    sparseJoinedHeapCopiedStorageTests(context, access);
+    sparseCopiedStorageGapTests(context, access);
     joinedHeapMirrorPartialImportTests(context, access);
     Require(AddressCopyOverflow({{0x1000, 0x3000, 0x2000, "uncommitted pages"}}, 0x2000).empty(), "copies within the limit were refused");
     const auto copies = AddressCopyOverflow({{0x1000, 0x2000, 0x1000, "not mirrored"}, {0x10000, 0x30000, 0x18000, "uncommitted pages"}}, 0x2000);

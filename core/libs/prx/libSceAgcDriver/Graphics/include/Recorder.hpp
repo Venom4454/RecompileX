@@ -786,6 +786,7 @@ public:
     static std::uint64_t DrawStageTimingKey(std::span<const std::pair<std::uint32_t, std::uint64_t>> stages);
     static std::string TimingKeyLabel(std::uint64_t key);
     static bool GpuTimingEnabled();
+    static bool GpuCommandCostSamplingEnabled();
     static bool BatchStampsEnabled();
     static std::uint64_t ClassTimingPeriod();
     static bool ClassTimingSampled();

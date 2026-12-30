@@ -21513,6 +21513,12 @@ int main(int argc, char** argv) {
             std::cout << "queued write group tests passed\n";
             return 0;
         }
+        if (argc == 3 && std::string_view(argv[1]) == "--gpu-command-cost-sampling-only") {
+            const bool expected = std::string_view(argv[2]) == "enabled";
+            Require(Recorder::GpuCommandCostSamplingEnabled() == expected, "GPU command cost sampling did not match its explicit opt-in");
+            std::cout << "GPU command cost sampling opt-in checked\n";
+            return 0;
+        }
         std::unique_ptr<Device> created;
         try {
             created = std::make_unique<Device>(argc == 2 && (std::string_view(argv[1]) == "--import-watch-other-family-only" || std::string_view(argv[1]) == "--deferred-settle-other-family-only" || std::string_view(argv[1]) == "--host-import-lifetime-other-family-only" || std::string_view(argv[1]) == "--settle-write-order-other-family-only"));

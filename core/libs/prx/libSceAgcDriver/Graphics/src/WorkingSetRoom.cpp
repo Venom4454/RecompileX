@@ -22,14 +22,14 @@ std::string deviceText(std::uint64_t free) {
 }
 
 std::uint64_t WorkingSetRoom::Missing(const GpuWorkingSet& set) noexcept {
-    const auto reserve = ReserveFor(set.limit);
+    const auto reserve = std::min(Reserve, set.limit / 8u);
     const auto allowed = set.limit - reserve;
     return std::max(set.used > allowed ? set.used - allowed : 0u, deviceMissing(set));
 }
 
 std::uint64_t WorkingSetRoom::Spare(const GpuWorkingSet& set) noexcept {
     if (Missing(set) != 0) return 0;
-    const auto allowed = set.limit - ReserveFor(set.limit);
+    const auto allowed = set.limit - std::min(Reserve, set.limit / 8u);
     return std::min(allowed - set.used, set.deviceFree - DeviceReserve);
 }
 
@@ -70,7 +70,7 @@ void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps, b
     totals.leastFree = std::min(totals.leastFree, before->deviceFree);
     auto missing = Missing(*before);
     if (missing == 0 && !emergency) {
-        const bool close = before->used + ReserveFor(before->limit) + Close > before->limit || before->deviceFree < DeviceReserve + Close;
+        const bool close = before->used + Reserve + Close > before->limit || before->deviceFree < DeviceReserve + Close;
         if (waitedRecently && close) {
             next = now + pause;
             pause = std::min<Clock::duration>(pause * 2, LongestPause);
@@ -98,7 +98,7 @@ void WorkingSetRoom::Keep(Clock::time_point now, const WorkingSetSteps& steps, b
     totals.freed += before->used > after.used ? before->used - after.used : 0u;
     const auto ended = std::max(now, Clock::now());
     if (missing == 0) {
-        const bool close = after.used + ReserveFor(after.limit) + Close > after.limit || after.deviceFree < DeviceReserve + Close;
+        const bool close = after.used + Reserve + Close > after.limit || after.deviceFree < DeviceReserve + Close;
         if (waitedRecently && close) {
             next = ended + pause;
             pause = std::min<Clock::duration>(pause * 2, LongestPause);

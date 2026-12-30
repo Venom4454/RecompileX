@@ -50,6 +50,10 @@ constexpr std::array<std::array<float, 4>, 3> Triangle{{
     {-1.0f, -1.0f, 0.5f, 1.0f}, {3.0f, -1.0f, 0.5f, 1.0f}, {-1.0f, 3.0f, 0.5f, 1.0f}
 }};
 
+constexpr std::array<std::array<float, 4>, 3> UpperTriangle{{
+    {-0.8f, -0.8f, 0.5f, 1.0f}, {0.8f, -0.8f, 0.5f, 1.0f}, {0.0f, -0.2f, 0.5f, 1.0f}
+}};
+
 alignas(256) std::array<std::uint32_t, 16> PositionProgram{
     0x36000000u | (20u << 17u) | 0xffu, 0x0000ffffu,
     0x2c000000u | (21u << 17u) | 0x90u,
@@ -140,11 +144,11 @@ AgcDriver::Graphics::ColorTarget DecodeTarget(const Block& block, std::uint32_t 
     return color;
 }
 
-void Draw(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget& color, std::uint32_t inputAddr, std::span<const std::uint32_t> pixelCode, VkRect2D scissor, std::uint32_t height) {
+void Draw(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget& color, std::uint32_t inputAddr, std::span<const std::uint32_t> pixelCode, VkRect2D scissor, std::uint32_t height, bool negativeViewport = true, VkCullModeFlags cullMode = VK_CULL_MODE_NONE, VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, const std::array<std::array<float, 4>, 3>& vertices = Triangle) {
     const auto target = device.Target();
     constexpr std::uint32_t waveSize = 64;
     std::vector<std::uint32_t> vertexUserData(4, 0u);
-    const auto vertexBuffer = BufferDescriptor(Triangle.data(), 16u, static_cast<std::uint32_t>(Triangle.size()));
+    const auto vertexBuffer = BufferDescriptor(vertices.data(), 16u, static_cast<std::uint32_t>(vertices.size()));
     std::copy(vertexBuffer.begin(), vertexBuffer.end(), vertexUserData.begin());
     const std::array<ShaderRecompiler::MemoryRegion, 1> vertexMemory{{{reinterpret_cast<std::uintptr_t>(VertexCode.data()), std::as_bytes(std::span(VertexCode))}}};
     ShaderRecompiler::RecompileRequest vertex{
@@ -186,15 +190,15 @@ void Draw(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarge
     state.hasColorTarget = true;
     state.renderExtent = {Width, height};
     state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    state.viewport = {0, static_cast<float>(height), static_cast<float>(Width), -static_cast<float>(height), 0, 1};
+    state.viewport = {0, negativeViewport ? static_cast<float>(height) : 0.0f, static_cast<float>(Width), negativeViewport ? -static_cast<float>(height) : static_cast<float>(height), 0, 1};
     state.negativeOneToOne = false;
     state.scissor = scissor;
-    state.cullMode = VK_CULL_MODE_NONE;
-    state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    state.cullMode = cullMode;
+    state.frontFace = frontFace;
     state.blends = {blend};
     state.blend = blend;
     state.blendConstants = {};
-    const AgcDriver::Pm4::DrawParameters draw{0, static_cast<std::uint32_t>(Triangle.size()), 0, 1, 0, false};
+    const AgcDriver::Pm4::DrawParameters draw{0, static_cast<std::uint32_t>(vertices.size()), 0, 1, 0, false};
     device.Draw(state, draw, shaders);
 }
 
@@ -277,6 +281,69 @@ void Check(AgcDriver::VulkanDevice& device, std::uint32_t height, VkRect2D sciss
     }
 }
 
+bool DrawHasCoverage(AgcDriver::VulkanDevice& device, bool negativeViewport, VkCullModeFlags cullMode, VkFrontFace frontFace) {
+    constexpr std::uint32_t height = 64;
+    constexpr auto targetBytes = std::size_t{Width} * height * TexelBytes;
+    Block block(std::max(targetBytes, BlockBytes));
+    std::fill(block.data, block.data + targetBytes, std::uint8_t{0xff});
+    const auto color = DecodeTarget(block, height);
+    const std::span<const std::uint32_t> program(PositionProgram.data(), 10);
+    Draw(device, color, ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::PositionFixedPoint), program, {{0, 0}, {Width, height}}, height, negativeViewport, cullMode, frontFace, UpperTriangle);
+    const auto result = ReadBack(device, block.Address(), targetBytes);
+    bool covered = false;
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < Width; ++x) {
+            std::array<float, 4> pixel{};
+            std::memcpy(pixel.data(), result.data() + (std::size_t{y} * Width + x) * TexelBytes, sizeof(pixel));
+            if (pixel[3] == 1.0f && pixel[2] == 0.0f && pixel[0] == static_cast<float>(x) && pixel[1] == static_cast<float>(y)) covered = true;
+        }
+    }
+    return covered;
+}
+
+void CheckViewportRowsAndCulling(AgcDriver::VulkanDevice& device) {
+    for (const bool negativeViewport : std::array{false, true}) {
+        Require(DrawHasCoverage(device, negativeViewport, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE), "the viewport sign removed the uncullled triangle");
+        const auto ccwVisible = DrawHasCoverage(device, negativeViewport, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        const auto cwVisible = DrawHasCoverage(device, negativeViewport, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_CLOCKWISE);
+        Require(ccwVisible != cwVisible, "front/back culling did not distinguish the triangle winding");
+        const auto coveredFace = ccwVisible ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+        const auto rejectedFace = ccwVisible ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        Require(DrawHasCoverage(device, negativeViewport, VK_CULL_MODE_FRONT_BIT, coveredFace) == false, "front culling kept a front-facing triangle");
+        Require(DrawHasCoverage(device, negativeViewport, VK_CULL_MODE_BACK_BIT, coveredFace), "back culling removed a front-facing triangle");
+        Require(DrawHasCoverage(device, negativeViewport, VK_CULL_MODE_FRONT_BIT, rejectedFace), "front culling removed a back-facing triangle");
+        const auto pixels = [&] {
+            constexpr std::uint32_t height = 64;
+            constexpr auto targetBytes = std::size_t{Width} * height * TexelBytes;
+            Block block(std::max(targetBytes, BlockBytes));
+            std::fill(block.data, block.data + targetBytes, std::uint8_t{0xff});
+            const auto color = DecodeTarget(block, height);
+            const std::span<const std::uint32_t> program(PositionProgram.data(), 10);
+            Draw(device, color, ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::PositionFixedPoint), program, {{0, 0}, {Width, height}}, height, negativeViewport, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, UpperTriangle);
+            return ReadBack(device, block.Address(), targetBytes);
+        }();
+        std::uint32_t minY = 64;
+        std::uint32_t maxY = 0;
+        std::size_t coverage = 0;
+        for (std::uint32_t y = 0; y < 64; ++y) {
+            for (std::uint32_t x = 0; x < Width; ++x) {
+                std::array<float, 4> pixel{};
+                std::memcpy(pixel.data(), pixels.data() + (std::size_t{y} * Width + x) * TexelBytes, sizeof(pixel));
+                if (pixel[3] == 1.0f && pixel[2] == 0.0f && pixel[0] == static_cast<float>(x) && pixel[1] == static_cast<float>(y)) {
+                    minY = std::min(minY, y);
+                    maxY = std::max(maxY, y);
+                    ++coverage;
+                }
+            }
+        }
+        Require(coverage != 0, "the viewport row-order triangle produced no fragments");
+        Require(negativeViewport ? minY >= 32u : maxY < 32u, "a negative viewport height did not reverse the rendered row order");
+    }
+    const auto ccwPositive = DrawHasCoverage(device, false, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    const auto ccwNegative = DrawHasCoverage(device, true, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    Require(ccwPositive != ccwNegative, "negative viewport height did not reverse front/back classification");
+}
+
 }
 
 int main() {
@@ -294,6 +361,7 @@ int main() {
         Check(*device, 64, {{8, 16}, {32, 16}}, stores, "partial scissor");
         constexpr std::array<CpuStore, 1> rowStore{{{50, 0, 0x33}}};
         Check(*device, 1, {{8, 0}, {32, 1}}, rowStore, "partial scissor on a one-row target");
+        CheckViewportRowsAndCulling(*device);
         std::puts("linear target scissor rows tests passed");
         return 0;
     } catch (const std::exception& error) {
