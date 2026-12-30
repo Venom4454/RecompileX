@@ -1,5 +1,55 @@
 # RecompileX development status
 
+## Sparse multi-extent regression and validation trees (2026-12-29)
+
+This pass starts from `main` at `f565fd09`. `PartlyMappedVertices` now expects zero reuse for the four-block
+registration with an interior uncommitted hole. The two single-prefix sparse cases keep their existing
+feature-dependent expectations. `AddressSpaceTopology` already checks that a multi-extent topology cannot form
+one direct BDA entry and that a reused single-prefix entry matches a freshly built entry, including address and
+permissions.
+
+The safe fallback copies a sparse range into a zero-filled GPU buffer. It reads only committed extents and writes
+back only committed extents; `GuestMemory::Read` remains on each copied extent so pending GPU writes are settled
+before CPU reads. The allocation spans from the registered start through the later of the last committed byte and
+the last requested view. Widely separated extents can therefore consume GPU memory and zero-fill work proportional
+to their high-water span, although guest bytes read remain proportional to committed extents. A second
+`DescribeCommitted` in the copy fallback rechecks page topology after the earlier classification; removing it
+would weaken that safety check. Packing extents needs explicit BDA entries and hole mappings plus GPU validation,
+so no such change is justified without the missing physical trace. No new performance behavior or shader-cache
+input changed in this pass. StopReport remains enabled.
+
+The baseline was built and tested in Lima's existing `main` tree before the source edit; the candidate used the
+existing `player-priority-candidate` tree. Both use the same checkout, x86-64 cross compiler and persistent ccache;
+no worktree was added. The address-draw test executable compiled in both trees, but its GPU cases were not run
+because lavapipe cannot safely validate their null-address path. The selected focused tests produced the same
+result on baseline and candidate: four passed, while `agc_host_import_sparse` and `agc_host_import_retire_snapshot`
+skipped because `/dev/udmabuf` is unavailable in Lima. The topology, copied sparse-run and retirement tests passed.
+The Vulkan loader inserted Khronos validation 1.4.335 for the baseline and candidate sparse-run checks; those
+logs contain no VUID, unassigned diagnostic or synchronization hazard. `vulkaninfo` selected llvmpipe. This does
+not validate Apple GPU BDA behavior or establish PRAGMATA frame rate.
+
+The targeted pre-edit overlap check found no matching exported-function changes for the two test helpers. The
+broader current-main overlap scan remains inconclusive for existing unrelated comparisons.
+
+The persistent guest ccache reports 22.1% aggregate hits across 16,906 cacheable calls and 0.5 GiB used of its
+12 GiB limit. The build-identifier scan examined 2,661 identifiers and
+reported no flagged values. No player build, CI workflow, remote build, release or upload was started.
+
+The following stale validation data remains untouched. The two older worktrees each have a 1.4 GiB source tree and
+2.8 GiB of linked submodule Git data: `~/Documents/Codex/2026-12-29/we-are-now-running-codex-locally/RecompileX-main-validation`
+and `~/Documents/Codex/2026-12-29/we-are-now-running-codex-locally/RecompileX-linux-env/main-validation-76`.
+Their combined host-side recovery estimate is about 8.4 GiB. Their Lima build trees, `~/builds/recompilex/main-76`
+(about 1.6 GiB) and `~/builds/recompilex/main-pr-review` (about 755 MiB), also belong to the old snapshots.
+The smaller `RecompileX-dev/.git/main-validation-source` tree (176 MiB plus 1.7 MiB worktree metadata) is the
+3c4a snapshot used by `main-pr-review`. Together those three source snapshots and their two large linked submodule
+stores represent about 8.6 GiB on the Mac and about 2.4 GiB inside Lima. These are cleanup candidates only;
+nothing was removed. The current two-tree workflow is `main` for the pre-edit baseline and
+`player-priority-candidate` for the edited source; rebuild the baseline before edits and retain its evidence.
+
+A filename-only read of `~/RecompileX-Artifacts` found no PRAGMATA-named conversion backup, recovery file or
+exported `.dylib`. That export root contains 55 unsigned RxPlayer/RxProbe IPA files; their contents were not
+opened and they were not changed. LiveContainer data folders were not inspected.
+
 ## Sparse BDA hole-safety follow-up (2026-12-29)
 
 This pass starts from current main `76a578b9`. Inspection of the BDA ABI and SPIR-V lookup confirmed that one

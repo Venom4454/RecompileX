@@ -1,5 +1,29 @@
 # Development tasks
 
+## Sparse multi-extent validation follow-up (2026-12-29)
+
+- The `PartlyMappedVertices` regression now expects no reuse when a registered sparse range has an interior hole.
+  Single-prefix reuse expectations remain unchanged.
+- Matched the baseline and candidate with the same focused suite in Lima. Each run passed topology,
+  sparse-run import, copied sparse-run import and retirement; both `/dev/udmabuf` host-import cases skipped.
+  The address-draw test target compiled but was not run on lavapipe because its null-address GPU path is unsafe.
+- Khronos validation 1.4.335 was inserted in both sparse-run checks. No VUID, unassigned diagnostic or
+  synchronization hazard appeared. This does not replace Apple GPU or physical PRAGMATA testing.
+- The targeted helper overlap check found no matching exported-function changes; the broad current-main scan
+  remains inconclusive on existing unrelated overlaps.
+- Keep the sparse copy fallback until a physical trace and a tested BDA table design can measure and safely
+  address its high-water allocation and zero-fill cost. It reads and stores committed extents only. Do not remove
+  the second commitment scan without preserving the topology recheck.
+- Use Lima `main` for a clean pre-edit baseline and `player-priority-candidate` for candidate builds. Both share
+  the persistent ccache. Do not add a worktree for routine comparisons.
+- Three old validation source trees and the linked submodule Git data remain untouched. Estimated recovery is
+  about 8.6 GiB on the Mac plus 2.4 GiB inside Lima; see the matching entry in `DEVELOPMENT_STATUS.md` for the
+  exact paths. Obtain approval before removing any of them.
+- The export-root filename inventory found no PRAGMATA conversion backup, recovery artifact or `.dylib`; 55
+  unsigned RxPlayer/RxProbe IPA files remain. No LiveContainer data was inspected or changed.
+- StopReport remains enabled. No player build, CI, remote build, release, game upload or shader-cache change was
+  made.
+
 ## Sparse BDA hole-safety follow-up (2026-12-29)
 
 This checkout is on `codex/pragmata-performance`, based on current main `76a578b9`. The BDA table lookup grants

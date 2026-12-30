@@ -678,7 +678,7 @@ void PartlyMappedVertices(Scene& scene) {
     heap.Unregister();
     protect(1, 1, PROT_NONE);
     heap.Register(false, 4 * BlockBytes);
-    ExpectSpanningDraws(scene, heap, 256, enabled, 4 * BlockBytes);
+    ExpectSpanningDraws(scene, heap, 256, false, 4 * BlockBytes);
     scene.Wait();
     scene.Fetch(heap, 256, 4 * BlockBytes);
     Require(scene.DrawnColor() == 63 && scene.DrawnColor() == 63, "address draw space reuse: the sparse multi-extent view did not warm before its topology changed");
