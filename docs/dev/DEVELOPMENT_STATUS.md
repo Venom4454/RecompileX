@@ -16,13 +16,15 @@ distinguish live, retired and pinned imports from that excerpt. No in-flight imp
 rule was weakened. Existing memory reports remain the source for category and owner detail in the next complete
 trace.
 
-The physical log's `APS5_GPU_WORKING_SET_MIB=8192` value comes from the process environment; the source reads it
-with `getenv`, but the log does not identify which launcher set it. No repository launcher assignment was found,
-and the current shell and launchd values are empty. Before this correction the value replaced, and could raise, the
-aggregate device-local Vulkan budget. It now acts only as a cap when Vulkan reports a nonzero budget; it is a
-fallback only when no device-local budget is reported. The trace's reported budget (about 6.65 GiB) is therefore
-below the configured 8 GiB cap. The budget-scaled submission reserve and separate whole-device free-memory check
-remain in place. The working-set path does not subtract `ProcessMemoryLeft` a second time.
+The physical log's 8,192 MiB working-set limit comes from the process environment: the source reads
+`APS5_GPU_WORKING_SET_MIB` with `getenv`, but the log does not identify which launcher set it. No repository
+launcher assignment was found, and the current shell and launchd values are empty. Before this correction the
+value replaced, and could raise, the aggregate device-local Vulkan budget. It now acts only as a cap when Vulkan
+reports a nonzero aggregate; it is a fallback only when no device-local budget is reported. The supplied
+`[gpu-memory]` line reports one heap at about 6.65 GiB, below the 8 GiB cap. If that is the only device-local heap,
+the old override masked it; the excerpt does not show whether other device-local heaps contribute. The
+budget-scaled submission reserve and separate whole-device free-memory check remain in place. The working-set
+path does not subtract `ProcessMemoryLeft` a second time.
 
 The default new guest-import allowance now follows the lower host-heap budget report immediately, rather than
 waiting for `vkAllocateMemory` to fail. In the supplied trace that should make the reported 4.125 GiB available
