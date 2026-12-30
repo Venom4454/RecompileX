@@ -4257,7 +4257,7 @@ void Recorder::KeepBytes(const void* owner, std::size_t bytes) {
 }
 
 namespace {
-void reportKeptBytes(std::size_t limit, std::size_t openBytes, std::uint64_t inFlightBytes, std::size_t inFlightLimit, bool submitted, std::uint64_t waited) {
+void reportKeptBytes(std::size_t limit, std::size_t openBytes, std::size_t inFlightBytes, std::size_t inFlightLimit, bool submitted, std::uint64_t waited) {
     static const bool enabled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     if (!enabled || (!submitted && waited == 0)) return;
     static std::uint64_t submits = 0;
@@ -4400,7 +4400,7 @@ void Recorder::BoundKeptBytes() {
     if (full) Submit();
     const auto inFlightLimit = InFlightKeptBytesLimit();
     if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > inFlightLimit) DestroyDeferred(TakeDeferred(), false);
-    const auto inFlightBeforeWait = static_cast<std::size_t>(inFlightKeptBytes);
+    const auto inFlightBeforeWait = inFlightKeptBytes;
     std::uint64_t waited = 0;
     finishInFlight([&] { return inFlightKeptBytes > inFlightLimit; }, waited);
     reportKeptBytes(limit, openBytes, inFlightBeforeWait, inFlightLimit, full, waited);

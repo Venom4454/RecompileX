@@ -1,5 +1,23 @@
 # RecompileX development status
 
+## Apple iOS Recorder diagnostic correction
+
+The physical player build at `ee678044` stopped in stage 5 because `reportKeptBytes` passed `std::size_t` and
+`std::uint64_t` to one `std::max` call. The counter is now consistently `std::size_t`, matching
+`Recorder::inFlightKeptBytes`; the diagnostic uses `%zu` for byte and limit counters and casts 64-bit event
+counters to `unsigned long long` for `%llu`. The redundant cast at the call site was removed.
+
+The affected translation unit compiled successfully with Apple Clang 21.0.0 for arm64 iOS 18.0, using the
+installed iPhoneOS 27.3 SDK and the compile flags extracted from the existing player Ninja tree. The object and
+dependency output went to `/private/tmp`; the player build tree, ccache and existing outputs were not changed.
+Clang reported eight C-linkage return-type warnings from included headers and no compile errors. The other
+recently added telemetry format sites were reviewed: byte counts use `%zu` with `std::size_t`, 64-bit values
+passed to `%llu` are explicitly cast, and environment strings use `%s`. The previous Linux validation used an
+x86-64 ABI where `std::size_t` and `std::uint64_t` share an underlying type, so template deduction did not expose
+the Apple-specific mismatch.
+
+No shader, cache key, GPU memory policy or StopReport behavior changed. No full player build was started.
+
 ## Physical PRAGMATA OOM response (2026-12-30)
 
 The user-reported physical player log shows 39.9 FPS in the opening before a GPU out-of-memory failure during the

@@ -1,5 +1,16 @@
 # Development tasks
 
+## Apple iOS Recorder diagnostic correction
+
+- Resolved the stage-5 Apple Clang failure by making `reportKeptBytes` use the same `std::size_t` type as the
+  in-flight byte counter. Its `%zu` size fields and explicitly cast `%llu` event fields now match their
+  arguments.
+- The exact existing player compile recipe compiled `Recorder.cpp` with Apple Clang 21.0.0, arm64, the
+  iPhoneOS 27.3 SDK and iOS 18.0 deployment target. Output was written under `/private/tmp`; existing player
+  outputs and ccache remain intact. No full player build was started.
+- Linux validation missed the error because the x86-64 Linux typedefs for `std::size_t` and `std::uint64_t`
+  coincide. The remaining recent budget and telemetry format sites were reviewed for Apple type compatibility.
+
 ## Physical PRAGMATA OOM follow-up (2026-12-30)
 
 - The supplied physical trace reached 39.9 FPS, then failed with `VK_ERROR_OUT_OF_DEVICE_MEMORY` at 7,763/8,192 MiB. The working-set report counted 92 reclamation attempts, 18 without enough room. StopReport v23 is working.
