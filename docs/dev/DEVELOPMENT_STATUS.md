@@ -1,5 +1,27 @@
 # RecompileX development status
 
+## Copied sparse topology transition and ccache check (2026-12-29)
+
+This pass starts from main at `5e7508eb`. The existing `codex/pragmata-performance` branch was fast-forwarded
+locally to that revision. In `PartlyMappedVertices`, after the interior hole is committed, the test now places
+vertices in that newly committed extent and draws from it. The assertion expects one fresh build or a
+`NotSpaceOnly` refusal and no `SpaceChanged`: the earlier multi-extent draw used copied storage, which does not
+retain a reusable address-space template. The color check verifies that the new copied buffer sees the newly
+committed bytes.
+
+Verbose ccache statistics attribute every cumulative error to `Input file modified during compilation`. The
+cache has no configured `log_file` or `stats_log`, and `CCACHE_LOGFILE` is unset, so the counters cannot identify
+the historical input paths. The controlled baseline and candidate refreshes did not increase the error counter.
+No ccache reset, cleanup, or configuration change was made. Both builds succeeded.
+
+The existing `main` tree built and passed the selected safe baseline suite before the edit. The existing
+`player-priority-candidate` tree compiled the corrected address-draw test and passed the same suite: topology,
+retirement and sparse import/copy cases passed; the two `/dev/udmabuf` cases skipped. Khronos validation 1.4.335
+was inserted in the candidate copied-run check without VUID, unassigned or synchronization-hazard output. The
+GPU address-draw case remains compile-only because lavapipe cannot safely validate its null-address path. The
+build-identifier scan is clean. No player build, shader-cache change, CI workflow, remote build, release or game
+upload occurred. StopReport remains enabled.
+
 ## Sparse multi-extent regression and validation trees (2026-12-29)
 
 This pass starts from `main` at `f565fd09`. `PartlyMappedVertices` now expects zero reuse for the four-block

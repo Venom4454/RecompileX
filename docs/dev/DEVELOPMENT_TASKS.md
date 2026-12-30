@@ -1,5 +1,18 @@
 # Development tasks
 
+## Copied sparse topology transition and ccache check (2026-12-29)
+
+- The sparse test now draws from the page that becomes committed after the copied multi-extent case. It expects
+  `Built` or `NotSpaceOnly`, with no `SpaceChanged`, and verifies the new extent's vertex bytes reach the draw.
+- The existing development branch was fast-forwarded locally to main before this pass. The same focused safe
+  suite passed in the baseline and candidate trees; the address-draw executable compiled but its GPU case was not
+  run under lavapipe.
+- Verbose ccache statistics attribute all cumulative errors to an input changing during compilation. There is no
+  configured ccache log to identify old input paths. The controlled baseline and candidate refreshes added no
+  errors; no cache or configuration was modified.
+- Khronos validation was inserted in the candidate copied-run check without VUID, unassigned or
+  synchronization-hazard output. StopReport remains enabled. No shader-cache input changed.
+
 ## Sparse multi-extent validation follow-up (2026-12-29)
 
 - The `PartlyMappedVertices` regression now expects no reuse when a registered sparse range has an interior hole.

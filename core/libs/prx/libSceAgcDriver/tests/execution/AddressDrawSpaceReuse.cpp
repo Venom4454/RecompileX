@@ -684,11 +684,14 @@ void PartlyMappedVertices(Scene& scene) {
     Require(scene.DrawnColor() == 63 && scene.DrawnColor() == 63, "address draw space reuse: the sparse multi-extent view did not warm before its topology changed");
     scene.Wait();
     protect(1, 1, PROT_READ | PROT_WRITE);
+    std::memcpy(heap.Data() + BlockBytes + 256, Triangle.data(), sizeof(Triangle));
+    scene.Fetch(heap, BlockBytes + 256, 4 * BlockBytes);
     using AgcDriver::Graphics::AddressDrawReuse;
     const Outcomes topologyChanged;
     const auto color = scene.DrawnColor();
-    Require(color == 63, "address draw space reuse: a sparse view after its committed topology changed read " + std::to_string(color) + " instead of 63");
-    Require(topologyChanged[AddressDrawReuse::SpaceChanged] == 1 && topologyChanged.Total() == 1, "address draw space reuse: a sparse view whose committed topology changed counted " + topologyChanged.Text() + ", expected one refusal for a space change");
+    Require(color == 63, "address draw space reuse: copied storage did not include a vertex in the newly committed extent (" + std::to_string(color) + " instead of 63)");
+    const auto fresh = topologyChanged[AddressDrawReuse::Built] + topologyChanged[AddressDrawReuse::NotSpaceOnly];
+    Require(topologyChanged[AddressDrawReuse::SpaceChanged] == 0 && fresh == 1 && topologyChanged.Total() == 1, "address draw space reuse: a newly committed sparse extent counted " + topologyChanged.Text() + ", expected a fresh build or copied-storage refusal without a stale reusable-space attempt");
     scene.Wait();
 }
 #endif
