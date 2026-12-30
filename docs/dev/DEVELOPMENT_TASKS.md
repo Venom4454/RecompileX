@@ -1,6 +1,32 @@
 # Development tasks
 
-## Current local pass (2026-12-29)
+## Sparse BDA hole-safety follow-up (2026-12-29)
+
+This checkout is on `codex/pragmata-performance`, based on current main `76a578b9`. The BDA table lookup grants
+each entry's permissions to its full `[begin, end)` span, so one direct entry cannot safely span uncommitted
+interior holes. The direct sparse path now accepts exactly one committed prefix beginning at the registered range
+start. `SparseDirectBdaRange` constructs the production ABI entry and is used by the host regression, which checks
+its end, device address and permissions, rejects accesses into holes and across the prefix end, refuses multi-extent
+direct imports, and compares fresh versus reused entries for unchanged topology. Cache reuse continues to require
+matching committed extents and host-import identity. Multi-extent sparse ranges use the copied path, which
+zero-fills holes and writes back only committed extents.
+
+The candidate topology test and two sparse-run CTests pass 3/3 with Khronos validation 1.4.335 inserted and no
+VUID, synchronization, unassigned or missing-layer diagnostics. The clean `76a578b9` baseline passes the same
+three CTests 3/3. Their logs are `../RecompileX-linux-env/validation-runs/main-76-address-hole-topology.log` and
+`../RecompileX-linux-env/validation-runs/candidate-address-hole-topology-final.log`. Lima cannot open
+`/dev/udmabuf`, so the GPU cases select copied storage; lavapipe cannot validate direct imported-memory BDA
+behavior or null-address GPU loads. Candidate and baseline build-ID scans now both report zero after repairs
+limited to their new validation output trees.
+
+The targeted overlap check found no matching PS5 exports for the new helpers or touched reuse entry points. The
+full scan searched 901 open PRs but remains inconclusive for older comparisons, recorded in
+`../RecompileX-linux-env/validation-runs/pr-overlap-76-address-hole.log`. Xcode/iPhoneOS SDK preflight, strict
+ARM64 iOS syntax and shell syntax checks for local build/package scripts pass. StopReport remains enabled. No
+shader-cache inputs changed, and no player build, Apple link or package was started. The host/Vulkan preflight is
+complete; the next runtime evidence is a physical iPhone test. There is no FPS or title-compatibility claim yet.
+
+## Previous local pass (2026-12-29)
 
 This checkout is on `codex/pragmata-performance`, based on current main `291f7fa0`. PRs #34320, #34376, #5609,
 #5925 and #6188 were compared individually. #34320's immutable address-space retention is already adapted;

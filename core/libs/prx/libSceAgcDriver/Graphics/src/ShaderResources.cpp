@@ -5952,7 +5952,7 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
             if (region.regionEnd != 0) {
                 const auto committed = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.regionEnd - region.begin));
                 if (!region.committed.empty()) {
-                    if (!CommittedRangesStillMatch(region.committed, committed.ranges, region.begin, region.end)) return false;
+                    if (!SparseDirectImportEnd(committed.ranges, region.begin, region.end).has_value() || !CommittedRangesStillMatch(region.committed, committed.ranges, region.begin, region.end)) return false;
                 } else if (committed.ranges.size() != 1 || committed.ranges.front().first != region.begin || committed.ranges.front().second != region.committedEnd) return false;
             }
         }

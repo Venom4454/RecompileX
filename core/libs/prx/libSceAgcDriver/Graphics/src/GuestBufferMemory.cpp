@@ -6375,6 +6375,7 @@ void GuestBufferMemory::AcquireRegistered() {
             built->base = old->base;
             for (auto& region : built->base) {
                 if (region.direct == nullptr) continue;
+                if (!GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.end - region.begin)).whole) return nullptr;
                 const auto* entry = peekImport(state, region.begin, region.end);
                 if (entry == nullptr) return nullptr;
                 region.direct = entry;
@@ -6421,6 +6422,7 @@ void GuestBufferMemory::AcquireRegistered() {
             if (state.growthDue || state.growthFloor != std::numeric_limits<std::uint64_t>::max()) return nullptr;
             for (const auto& region : old.base) {
                 if (region.direct == nullptr) return nullptr;
+                if (!GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.end - region.begin)).whole) return nullptr;
                 if (peekImport(state, region.begin, region.end) == nullptr) cuts.emplace_back(region.begin, region.end);
             }
             joined(cuts);
@@ -6451,6 +6453,7 @@ void GuestBufferMemory::AcquireRegistered() {
                 usesChanged = usesChanged || GuestAllocations::KeptOut(range.use);
                 if (!range.HostReadable() || !range.gpu || GuestAllocations::KeptOut(range.use)) continue;
                 if (range.bytes == 0 || (limit != 0 && range.bytes > limit)) return nullptr;
+                if (!GuestMemory::DescribeCommitted(range.address, static_cast<std::size_t>(range.bytes)).whole) return nullptr;
                 const auto end = range.address + range.bytes;
                 const auto* entry = covering != nullptr && range.address >= covering->base && end <= covering->base + covering->bytes ? covering : importAllocation(context, state, range.address, held, ImportRequester::Build, 0, false);
                 if (entry == nullptr || range.address < entry->base || end > entry->base + entry->bytes) return nullptr;
@@ -6665,6 +6668,16 @@ void GuestBufferMemory::AcquireRegistered() {
             if (!range->HostReadable() || !range->gpu || GuestAllocations::KeptOut(range->use)) continue;
             validate(range->address, range->bytes);
             Region region{range->address, range->address + range->bytes, range->HostWritable(), {}, nullptr};
+            const auto commitment = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.end - region.begin));
+            if (!commitment.whole) {
+                addCopiedRange({region.begin, region.end, region.writable});
+                const auto& copied = regions.back();
+                std::uint64_t committedBytes = 0;
+                for (const auto& [first, last] : copied.backed) committedBytes += last - first;
+                copiedBytes += committedBytes;
+                copies.push_back({copied.begin, copied.end, committedBytes, "uncommitted holes use zero-filled storage", false, false});
+                continue;
+            }
             const HostImport* entry = nullptr;
             bool overBudget = false;
             std::vector<ImportPiece> pieces;
@@ -7038,7 +7051,7 @@ bool GuestBufferMemory::servesView(const Region& region, std::uint64_t view) {
 }
 
 bool GuestBufferMemory::sparseHeapCandidate(const Region& region) {
-    return region.sparseHeap && region.sparse && region.mirror == nullptr && region.direct == nullptr && (region.hostBacked || region.writable) && mirrorsEnabled() && sparseMirrorsEnabled();
+    return region.sparseHeap && region.sparse && region.backed.size() == 1 && region.backed.front().first == region.begin && region.mirror == nullptr && region.direct == nullptr && (region.hostBacked || region.writable) && mirrorsEnabled() && sparseMirrorsEnabled();
 }
 
 ImportRun wholeReleasableRun(const GuestAllocations::Lease& lease, std::uint64_t begin, std::uint64_t end) {
@@ -7215,7 +7228,7 @@ std::optional<std::vector<GuestBufferMemory::SpacePart>> GuestBufferMemory::Spac
         std::vector<std::pair<std::uint64_t, std::uint64_t>> committed;
         if (region.runCut) {
             const auto present = GuestMemory::DescribeCommitted(region.begin, static_cast<std::size_t>(region.end - region.begin));
-            if (!CommittedRangesFitImport(present.ranges, region.begin, end)) return std::nullopt;
+            if (!SparseDirectImportEnd(present.ranges, region.begin, end).has_value()) return std::nullopt;
             committed = present.ranges;
         }
         parts.push_back({region.begin, end, region.runCut ? region.end : 0u, std::move(committed)});
@@ -8132,6 +8145,7 @@ void GuestBufferMemory::UploadPrepare(bool addressable) {
         Require(region.end - region.begin <= std::numeric_limits<std::size_t>::max(), "guest GPU allocation size overflow");
         // Served by a lease mirror, brought up to date when it was acquired.
         if (region.mirror != nullptr || region.direct != nullptr || !mirrorsEnabled()) continue;
+        if (region.sparseHeap && region.sparse && region.backed.size() != 1) continue;
         // A descriptor range inside a mirrored image range binds the mirror's sub-range. Looked up
         // before the imports: the image can never be imported, and the import fallback would acquire
         // a registry lease for it on nearly every descriptor upload.
@@ -8397,16 +8411,23 @@ void GuestBufferMemory::UploadFinish(bool addressable, std::optional<std::pair<s
             // was dropped since.
             const HostImport* entry = region.direct != nullptr && state.epoch == importsEpoch ? region.direct : nullptr;
             region.direct = nullptr;
-            if (entry == nullptr) entry = findImport(state, region.begin, region.end);
             const bool sparseRun = region.sparseHeap && region.sparse;
+            const auto prefixEnd = sparseRun ? SparseDirectImportEnd(region.backed, region.begin, region.end) : std::nullopt;
+            const auto sparseViewEnd = std::max(region.lastView, region.begin) + 4u;
+            const bool sparsePrefixServesView = prefixEnd.has_value() && sparseViewEnd <= *prefixEnd;
+            if (sparseRun) {
+                if (!sparsePrefixServesView || entry == nullptr || entry->base > region.begin || entry->base + entry->bytes < *prefixEnd) entry = nullptr;
+            } else if (entry == nullptr) {
+                entry = findImport(state, region.begin, region.end);
+            }
             if (entry == nullptr && !sparseRun) {
                 entry = importAccess(context, state, region.begin, region.end, importRanges(), ImportRequester::Build);
             }
             bool runImport = false;
             static const bool sparseImport = std::getenv("APS5_NO_SPARSE_HEAP_IMPORT") == nullptr;
-            if (sparseImport && entry == nullptr && sparseRun && !region.backed.empty() && region.backed.front().first == region.begin) {
-                const auto committedEnd = region.backed.back().second;
-                const auto neededEnd = std::min(region.end, std::max(committedEnd, std::max(region.lastView, region.begin) + 4u));
+            if (sparseImport && entry == nullptr && sparseRun && sparsePrefixServesView) {
+                const auto committedEnd = *prefixEnd;
+                const auto neededEnd = committedEnd;
                 const auto covers = [&](const HostImport* candidate) { return candidate != nullptr && candidate->base <= region.begin && candidate->base + candidate->bytes >= neededEnd; };
                 entry = findImport(state, region.begin, neededEnd);
                 if (entry == nullptr && runCovers(importRanges(), region.begin, neededEnd)) entry = importAllocation(context, state, region.begin, importRanges(), ImportRequester::Build, neededEnd);
@@ -8428,6 +8449,7 @@ void GuestBufferMemory::UploadFinish(bool addressable, std::optional<std::pair<s
                 if (!covers(entry)) entry = nullptr;
                 runImport = entry != nullptr;
             }
+            if (entry != nullptr && sparseRun) runImport = true;
             // A staged region (see stagingEligible) is copied out of the import even when aligned;
             // without a recorder to record the copies it binds in place like any other.
             const bool staged = recorder != nullptr && stagingEligible(region, addressable);
@@ -9582,7 +9604,7 @@ VkDescriptorBufferInfo GuestBufferMemory::Descriptor(std::uint64_t address, std:
     Require(base % 4 == 0, "a guest buffer view in a GPU owner that does not start at a DWORD boundary is not implemented");
     adjustment = static_cast<std::uint32_t>(offset % std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 4));
     auto range = ViewBytes(bytes, adjustment);
-    const auto end = region.direct != nullptr ? region.direct->base + region.direct->bytes : servedEnd(region);
+    const auto end = region.direct != nullptr && region.runCut ? inPlaceEnd(region) : region.direct != nullptr ? region.direct->base + region.direct->bytes : servedEnd(region);
     const bool cut = (region.direct == nullptr || region.runCut) && end < region.end;
     if (cut) {
         Require(address - adjustment < end, "guest buffer view starts past its copy");
@@ -9607,6 +9629,11 @@ ShaderRecompiler::BdaAbi::Range GuestBufferMemory::addressRange(const Region& re
     const auto address = region.direct != nullptr ? region.direct->address + (region.begin - region.direct->base) : region.mirror != nullptr ? mirrorAddress(*region.mirror) + (region.begin - region.mirror->base) : region.buffer->DeviceAddress();
     Require(region.end - region.begin <= std::numeric_limits<std::uint64_t>::max() - address, "GPU address range overflow");
     const auto permissions = ShaderRecompiler::BdaAbi::Read | (addressWritable(region) ? ShaderRecompiler::BdaAbi::Write : 0u);
+    if (region.direct != nullptr && region.runCut) {
+        const auto range = SparseDirectBdaRange(region.backed, region.begin, std::min(region.end, region.direct->base + region.direct->bytes), address, permissions);
+        Require(range.has_value(), "sparse direct BDA range is not one committed prefix");
+        return *range;
+    }
     return {region.begin, region.direct != nullptr ? inPlaceEnd(region) : servedEnd(region), address, permissions, 0};
 }
 
@@ -10442,7 +10469,9 @@ std::vector<GuestBufferMemory::CutRegion> GuestBufferMemory::CutRegions() const 
 }
 
 std::uint64_t GuestBufferMemory::inPlaceEnd(const Region& region) {
-    return region.direct != nullptr && region.runCut ? std::min(region.end, region.direct->base + region.direct->bytes) : region.end;
+    if (region.direct == nullptr || !region.runCut) return region.end;
+    const auto importEnd = std::min(region.end, region.direct->base + region.direct->bytes);
+    return SparseDirectImportEnd(region.backed, region.begin, importEnd).value_or(region.begin);
 }
 
 bool GuestBufferMemory::addressWritable(const Region& region) {

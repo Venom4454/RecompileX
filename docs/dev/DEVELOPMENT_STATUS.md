@@ -1,6 +1,39 @@
 # RecompileX development status
 
-## Final PRAGMATA preflight (2026-12-29)
+## Sparse BDA hole-safety follow-up (2026-12-29)
+
+This pass starts from current main `76a578b9`. Inspection of the BDA ABI and SPIR-V lookup confirmed that one
+table entry authorizes every byte in its `[begin, end)` span. The shader lookup selects the last entry whose
+`begin` is at or before the guest address, then rejects an access only when it crosses that entry's `end` or
+requests a permission it lacks. It has no committed-subextent metadata, so a direct entry across sparse interior
+holes would authorize those holes.
+
+Sparse direct reuse is now restricted to one committed prefix beginning at the registered range's start. The
+production BDA range constructor and its host regression use the same helper; the test verifies exact table-entry
+end, device address and permissions, rejects accesses crossing the prefix boundary, detects a broad entry over a
+hole, rejects multi-extent direct imports, and compares freshly constructed and reused entries for an unchanged
+prefix. Reuse still requires exact committed topology, host-import serial and BDA table range identity. `AcquireRegistered`
+will not resurrect a direct cached base after it becomes partially committed. Sparse multi-extent registered ranges
+and sparse heap candidates now take the copied path. That path zero-fills holes and writes back only committed
+extents, preserving the existing guest-memory behavior.
+
+The candidate host topology and two sparse-run tests pass (3/3) under llvmpipe with Khronos validation 1.4.335
+inserted; the log has no VUID, synchronization, unassigned or missing-layer diagnostics. The multi-extent recorder
+case used the copied path because Lima cannot open `/dev/udmabuf`, so lavapipe did not exercise direct
+imported-memory access or unsafe null-address GPU loads. The clean current-main `76a578b9` baseline and candidate
+each pass the same three focused CTests (3/3). Logs are `../RecompileX-linux-env/validation-runs/main-76-address-hole-topology.log`
+and `../RecompileX-linux-env/validation-runs/candidate-address-hole-topology-final.log`. Candidate and baseline
+build-ID scans now report zero flagged IDs after repairs limited to their new validation output trees. The full
+branch overlap scan remains unable to confirm older unrelated PR comparisons; the targeted helper scan found no
+matching PS5 exports, and the previously requested upstream comparisons remain individually reviewed.
+
+The iPhoneOS 27.3 SDK preflight and strict ARM64 iOS 18 syntax check for the changed host regression pass. Build
+and packaging scripts pass `bash -n`. No player build, full Apple link or package was made. StopReport remains
+enabled; no shader or shader-cache format changed. No performance or title-compatibility claim is made. The local
+host/Vulkan preflight is complete, and the next runtime check is the physical iPhone PRAGMATA run; lavapipe cannot
+replace it for direct import behavior or frame-time evidence.
+
+## Prior final PRAGMATA preflight (2026-12-29, main at 291f7fa0)
 
 The candidate continues from current main `291f7fa0`. Sparse address reuse retains the existing immutable address
 space and batch lifetime rules. The host-only topology test now checks sorted, nonempty, in-import committed
