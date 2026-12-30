@@ -1,4 +1,5 @@
 import pathlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -7,8 +8,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from submodule_status import parse_submodule_status, submodules_compatible, validate_checkout
 
 
-def git(path, *args):
-    return subprocess.run(["git", "-C", str(path), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def git(path, *args, check=True):
+    return subprocess.run(["git", "-C", str(path), *args], check=check, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
 revision = "946e05a9212976626a9f5e52f29c0a7202871f29"
@@ -84,6 +85,24 @@ with tempfile.TemporaryDirectory(prefix="recompilex-submodule-status-") as tmp:
     assert run.returncode == 0, run.stderr.decode()
     _, records = validate_checkout(outer)
     assert {item["path"] for item in records} == {"3rdparty/quickjs", "3rdparty/quickjs/test262"}
+
+    nested = outer / "3rdparty/quickjs"
+    tracked_file = nested / ".gitmodules"
+    original_stat = tracked_file.stat()
+    os.utime(tracked_file, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 10_000_000_000))
+    assert git(nested, "diff-index", "--quiet", "--ignore-submodules=all", "HEAD", "--", check=False).returncode != 0
+    _, records = validate_checkout(outer)
+    assert {item["path"] for item in records} == {"3rdparty/quickjs", "3rdparty/quickjs/test262"}
+
+    original_contents = tracked_file.read_text()
+    tracked_file.write_text(original_contents + "\n")
+    try:
+        validate_checkout(outer)
+    except ValueError as error:
+        assert str(error) == "tracked submodule source changes are present: 3rdparty/quickjs"
+    else:
+        raise AssertionError("tracked submodule source changes were accepted")
+    tracked_file.write_text(original_contents)
 
     (outer / ".gitmodules").write_text(f'[submodule "quickjs"]\n\tpath = 3rdparty/quickjs\n\turl = {parent}\n'
                                        '[submodule "llvm"]\n\tpath = 3rdparty/llvm\n\turl = https://example.invalid/llvm.git\n\tupdate = none\n')

@@ -1,5 +1,13 @@
 # RecompileX development status
 
+## Player manifest validation after incremental build
+
+The player build at `4a9238cfbb7866b8f4445f79857fe01a6ec79316` compiled and NID-patched all 414 listed libraries, with zero failed dependencies. It stopped in stage 6, manifest generation, at `python3 tools/ios/write-ios-library-manifest.py --mode all`; `manifest.log` reported tracked source changes in `3rdparty/SDL2`.
+
+The only path reported by the validator was `src/audio/coreaudio/SDL_coreaudio.m`. Its working-tree blob hash matched the pinned SDL2 commit, and `git diff` found no content change. `git diff-index` reported a metadata-only difference after the file's ctime changed. `validate_checkout` now uses content-aware `git diff --quiet` checks for the root and initialized submodules. Its regression fixture covers metadata-only timestamp changes and still rejects real tracked content changes.
+
+The current original checkout has no tracked SDL2 changes and all initialized submodules remain at their pinned revisions. The local player build tree and ccache remain intact. A normal one-script retry will revisit configuration and the existing Ninja build tree incrementally, then rerun manifest and packaging; it should not recompile already current targets. No player build was started during this correction.
+
 ## Copied sparse topology transition and ccache check (2026-12-29)
 
 This pass starts from main at `5e7508eb`. The existing `codex/pragmata-performance` branch was fast-forwarded

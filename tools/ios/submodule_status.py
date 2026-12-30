@@ -68,7 +68,7 @@ def parse_submodule_status(lines, root=None):
 def validate_checkout(root):
     root = pathlib.Path(root).resolve()
     commit = _git(root, "rev-parse", "HEAD")
-    if subprocess.run(["git", "-C", str(root), "diff-index", "--quiet", "--ignore-submodules=all", "HEAD", "--"]).returncode:
+    if subprocess.run(["git", "-C", str(root), "diff", "--quiet", "--ignore-submodules=all", "HEAD", "--"]).returncode:
         raise ValueError("tracked source changes are present; refusing to attest a non-committed build")
     if _git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"):
         raise ValueError("untracked source files are present; refusing to attest a non-clean build")
@@ -78,7 +78,7 @@ def validate_checkout(root):
         match = re.match(r"^([ +-U])([0-9a-f]{40})\s+(.+?)(?:\s+\((.*)\))?$", line)
         if match and match.group(1) == " ":
             path = root.joinpath(*pathlib.PurePosixPath(match.group(3)).parts)
-            if subprocess.run(["git", "-C", str(path), "diff-index", "--quiet", "--ignore-submodules=all", "HEAD", "--"]).returncode:
+            if subprocess.run(["git", "-C", str(path), "diff", "--quiet", "--ignore-submodules=all", "HEAD", "--"]).returncode:
                 raise ValueError(f"tracked submodule source changes are present: {match.group(3)}")
             if _git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"):
                 raise ValueError(f"untracked submodule source files are present: {match.group(3)}")

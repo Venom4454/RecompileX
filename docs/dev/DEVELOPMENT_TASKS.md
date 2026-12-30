@@ -1,5 +1,11 @@
 # Development tasks
 
+## Original Mac player manifest retry
+
+- The run at `4a9238cfbb7866b8f4445f79857fe01a6ec79316` built and NID-patched all 414 libraries, with zero failed dependencies. The final manifest stage rejected `3rdparty/SDL2` because `git diff-index` treated a ctime-only change to `src/audio/coreaudio/SDL_coreaudio.m` as tracked source modification even though the file contents match the pinned commit.
+- `validate_checkout` now compares tracked content with `git diff --quiet` in the root and initialized submodules. A regression fixture verifies metadata-only changes pass and actual content changes still fail.
+- The failed run's compiled libraries and persistent compiler cache remain in place. Retry uses the same build tree incrementally, then reruns manifest generation and packaging. Do not start the player build until the user authorizes it.
+
 ## Copied sparse topology transition and ccache check (2026-12-29)
 
 - The sparse test now draws from the page that becomes committed after the copied multi-extent case. It expects
