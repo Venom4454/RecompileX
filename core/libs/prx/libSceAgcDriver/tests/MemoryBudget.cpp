@@ -278,13 +278,31 @@ void aggregateWorkingSet() {
     Require(capped && capped->limit == 6 * GiB + 240 * MiB, "working-set telemetry ignored the configured per-heap device-local cap");
     const auto overridden = AggregateDeviceLocalWorkingSet(card, reported, 6 * GiB, 700 * MiB);
     Require(overridden && overridden->used == aggregate->used && overridden->limit == 6 * GiB && overridden->deviceFree == 700 * MiB,
-        "the configured working-set ceiling did not override the aggregated device-local budget");
+        "the configured working-set ceiling did not cap the aggregated device-local budget");
+    const auto higherOverride = AggregateDeviceLocalWorkingSet(card, reported, 32 * GiB, 900 * MiB);
+    Require(higherOverride && higherOverride->limit == aggregate->limit, "a working-set ceiling raised the aggregated device-local budget");
+    auto unreported = reported;
+    for (auto& budget : unreported.heapBudget) budget = 0;
+    const auto fallback = AggregateDeviceLocalWorkingSet(card, unreported, 8 * GiB, 700 * MiB);
+    Require(fallback && fallback->limit == 8 * GiB, "a working-set ceiling was not used when the driver reported no device-local budget");
     Require(!AggregateDeviceLocalWorkingSet(card, reported, 0, 0), "a zero working-set override enabled telemetry");
     auto hostOnly = card;
     hostOnly.memoryHeapCount = 1;
     hostOnly.memoryHeaps[0].flags = 0;
     Require(!AggregateDeviceLocalWorkingSet(hostOnly, reported, std::nullopt, 0), "a host-only device reported a GPU working set");
     std::puts("device-local working-set aggregation tests passed");
+}
+
+void importBudget() {
+    constexpr auto unreported = std::numeric_limits<std::uint64_t>::max();
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 0) == 6400 * MiB, "a host heap report lowered an explicit import budget");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 3752 * MiB) == 3752 * MiB, "an allocation-failure ceiling did not lower an explicit import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 0) == 4480 * MiB, "the default import budget did not immediately take a lower host heap report");
+    Require(HostImportBudgetWith(5888 * MiB, false, 8 * GiB, 0) == 5888 * MiB, "a higher host heap report raised the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, unreported, 0) == 5888 * MiB, "a device without a memory budget report changed the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 3000 * MiB) == 3000 * MiB, "the allocation-failure ceiling did not further lower the host heap budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 0, 0) == 1, "a host heap report that leaves imports no room made the default import budget 0, which the refusal memory reads as no budget");
+    std::puts("host import budget tests passed");
 }
 
 void processLimit() {
@@ -480,6 +498,7 @@ int main(int argc, char** argv) {
             heapCapTie();
             readBudget();
             aggregateWorkingSet();
+            importBudget();
             processLimit();
             sameWall();
             bounds();

@@ -4257,23 +4257,32 @@ void Recorder::KeepBytes(const void* owner, std::size_t bytes) {
 }
 
 namespace {
-void reportKeptBytes(std::size_t limit, bool submitted, std::uint64_t waited) {
+void reportKeptBytes(std::size_t limit, std::size_t openBytes, std::uint64_t inFlightBytes, std::size_t inFlightLimit, bool submitted, std::uint64_t waited) {
     static const bool enabled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     if (!enabled || (!submitted && waited == 0)) return;
     static std::uint64_t submits = 0;
     static std::uint64_t waits = 0;
     static std::size_t lowest = std::numeric_limits<std::size_t>::max();
+    static std::size_t peakOpen = 0;
+    static std::size_t peakInFlight = 0;
+    static std::size_t lowestInFlightLimit = std::numeric_limits<std::size_t>::max();
     static auto reported = std::chrono::steady_clock::now();
     submits += submitted ? 1u : 0u;
     waits += waited;
     lowest = std::min(lowest, limit);
+    peakOpen = std::max(peakOpen, openBytes);
+    peakInFlight = std::max(peakInFlight, inFlightBytes);
+    lowestInFlightLimit = std::min(lowestInFlightLimit, inFlightLimit);
     const auto now = std::chrono::steady_clock::now();
     if (now - reported < std::chrono::seconds(10)) return;
     reported = now;
-    std::fprintf(stderr, "[kept-bytes] upload buffers reached the limit: %llu submits, %llu batches waited for, lowest limit %zu MiB a batch\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), lowest >> 20u);
+    std::fprintf(stderr, "[kept-bytes] upload buffers reached the limit: %llu submits, %llu batches waited for, lowest per-batch limit %zu MiB, lowest in-flight limit %zu MiB, peak open bytes %zu MiB, peak in-flight bytes before waits %zu MiB\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), lowest >> 20u, lowestInFlightLimit >> 20u, peakOpen >> 20u, peakInFlight >> 20u);
     submits = 0;
     waits = 0;
     lowest = std::numeric_limits<std::size_t>::max();
+    peakOpen = 0;
+    peakInFlight = 0;
+    lowestInFlightLimit = std::numeric_limits<std::size_t>::max();
 }
 }
 
@@ -4391,9 +4400,10 @@ void Recorder::BoundKeptBytes() {
     if (full) Submit();
     const auto inFlightLimit = InFlightKeptBytesLimit();
     if (DeferredBytes() != 0 && inFlightKeptBytes + DeferredBytes() > inFlightLimit) DestroyDeferred(TakeDeferred(), false);
+    const auto inFlightBeforeWait = static_cast<std::size_t>(inFlightKeptBytes);
     std::uint64_t waited = 0;
     finishInFlight([&] { return inFlightKeptBytes > inFlightLimit; }, waited);
-    reportKeptBytes(limit, full, waited);
+    reportKeptBytes(limit, openBytes, inFlightBeforeWait, inFlightLimit, full, waited);
 }
 
 void Recorder::finishInFlight(const std::function<bool()>& more, std::uint64_t& waited) {
@@ -4419,13 +4429,23 @@ void Recorder::keepWorkingSetRoom() {
     room.Keep(now, {
         [&] { return ReadGpuWorkingSet(context.memoryProperties2, context.physical, context.memory); },
         [&](std::uint64_t missing) {
-            static_cast<void>(BdaResources::ReleaseIdleFaultSlots(context.device));
-            const auto target = missing;
-            static_cast<void>(ReleaseIdleUploadCopies(0));
-            static_cast<void>(ReleaseDrawSnapshots(target, finished ? UnusedSnapshotBatches : IdleSnapshotBatches));
-            const auto retained = context.bufferPool != nullptr ? context.bufferPool->ReleaseRetained(target) : 0u;
-            if (retained < target) static_cast<void>(finished ? ReleaseTextureCaches(target - retained) : ReleaseOldTextures(target - retained));
-            DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
+            auto remaining = missing;
+            const auto subtract = [&](std::uint64_t released) { remaining -= std::min(remaining, released); };
+            const auto faultSlots = BdaResources::ReleaseIdleFaultSlots(context.device);
+            if (context.bufferPool == nullptr) subtract(faultSlots);
+            if (context.bufferPool != nullptr) subtract(context.bufferPool->ReleaseRetained(remaining));
+            if (remaining != 0) {
+                const auto uploadCopies = ReleaseUploadCopiesForPressure(remaining);
+                if (context.bufferPool == nullptr) subtract(uploadCopies);
+                if (context.bufferPool != nullptr) subtract(context.bufferPool->ReleaseRetained(remaining));
+            }
+            if (remaining != 0) {
+                const auto drawSnapshots = ReleaseDrawSnapshots(remaining, finished ? UnusedSnapshotBatches : IdleSnapshotBatches);
+                if (context.bufferPool == nullptr) subtract(drawSnapshots);
+                if (context.bufferPool != nullptr) subtract(context.bufferPool->ReleaseRetained(remaining));
+            }
+            if (remaining != 0) static_cast<void>(finished ? ReleaseTextureCaches(remaining) : ReleaseOldTextures(remaining));
+            if (remaining != 0) DestroyDeferredAtIdle(context, std::chrono::steady_clock::time_point::max());
         },
         [&] {
             std::uint64_t waited = 0;

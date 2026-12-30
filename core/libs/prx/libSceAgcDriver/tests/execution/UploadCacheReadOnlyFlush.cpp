@@ -276,6 +276,18 @@ void ReplaySparseLayout(const AgcDriver::Graphics::Context& context, const Spars
         std::sort(overlapping.begin(), overlapping.end());
         std::printf("overlapping sparse replay: %zu bytes, %zu pieces, median %.3f ms, shared %u of 16\n", size, pieces.size(), (overlapping[7] + overlapping[8]) / 2, shared);
     }
+    ClearUploadCopies(context.device);
+    {
+        GuestBufferMemory live(context);
+        upload(live);
+        const auto retained = UploadCopyTotals().keptBytes;
+        Require(retained != 0, "sparse upload pressure fixture created no retained copy");
+        Require(ReleaseUploadCopiesForPressure(retained) == 0 && UploadCopyTotals().keptBytes == retained, "pressure eviction removed a sparse upload still held by live memory");
+        verify(live, false, *reinterpret_cast<const std::uint32_t*>(data));
+    }
+    const auto retained = UploadCopyTotals().keptBytes;
+    Require(retained != 0, "sparse upload pressure fixture lost its idle retained copy");
+    Require(ReleaseUploadCopiesForPressure(retained) == retained && UploadCopyTotals().keptBytes == 0, "pressure eviction did not release the idle sparse upload cache");
     GuestAllocations::Mutation().Unmap(data, pieces.front().second, [&](const void*, std::size_t bytes, const void*, bool) {
 #ifdef _WIN32
         Require(VirtualFree(data, bytes, MEM_DECOMMIT) != 0, "sparse replay decommit failed");
@@ -396,9 +408,11 @@ int main() {
 #ifdef _WIN32
         _putenv_s("APS5_NO_LEASE_MIRROR", "1");
         _putenv_s("APS5_NO_COMPARE_SPARSE_UPLOADS", "");
+        _putenv_s("APS5_UPLOAD_CACHE_MIB", "512");
 #else
         setenv("APS5_NO_LEASE_MIRROR", "1", 1);
         unsetenv("APS5_NO_COMPARE_SPARSE_UPLOADS");
+        setenv("APS5_UPLOAD_CACHE_MIB", "512", 1);
 #endif
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
@@ -451,7 +465,6 @@ int main() {
             Require(std::find(uploaded.begin(), uploaded.end(), Second) != uploaded.end(), "the second build reused the stale upload");
             memory.WriteBack();
         }
-
         if (context.bufferDeviceAddress) CheckSparseAddressReads(context);
         std::puts("upload cache read-only flush tests passed");
         return 0;

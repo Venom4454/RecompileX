@@ -2774,15 +2774,13 @@ void importDeviceBudgetTests() {
     reported.heapBudget[1] = 0;
     Require(HostImportBudgetFor(memory, &reported, 6 * GiB, 0) == 6 * GiB, "the device-local heap's budget was taken for the host heap's");
     constexpr auto unreported = std::numeric_limits<std::uint64_t>::max();
-    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, false, 0) == 6400 * MiB, "a host heap report lowered a set import budget");
-    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, true, 0) == 6400 * MiB, "a host heap report lowered a set import budget after a vkAllocateMemory failure");
-    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, true, 3752 * MiB) == 3752 * MiB, "the ceiling after a vkAllocateMemory failure did not lower a set import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, false, 0) == 5888 * MiB, "a host heap report lowered the default import budget before any vkAllocateMemory failure");
-    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, true, 0) == 4480 * MiB, "the default import budget did not take a lower host heap report after a vkAllocateMemory failure");
-    Require(HostImportBudgetWith(5888 * MiB, false, 8 * GiB, true, 0) == 5888 * MiB, "a higher host heap report raised the default import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, unreported, true, 0) == 5888 * MiB, "a device without a memory budget report changed the default import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, true, 3000 * MiB) == 3000 * MiB, "the ceiling below a host heap report did not hold the default import budget");
-    Require(HostImportBudgetWith(5888 * MiB, false, 0, true, 0) != 0, "a host heap report that leaves imports no room made the default import budget 0, which the refusal memory reads as no budget");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 0) == 6400 * MiB, "a host heap report lowered an explicit import budget");
+    Require(HostImportBudgetWith(6400 * MiB, true, 4480 * MiB, 3752 * MiB) == 3752 * MiB, "an allocation-failure ceiling did not lower an explicit import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 0) == 4480 * MiB, "the default import budget did not immediately take a lower host heap report");
+    Require(HostImportBudgetWith(5888 * MiB, false, 8 * GiB, 0) == 5888 * MiB, "a higher host heap report raised the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, unreported, 0) == 5888 * MiB, "a device without a memory budget report changed the default import budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 4480 * MiB, 3000 * MiB) == 3000 * MiB, "the allocation-failure ceiling did not further lower the host heap budget");
+    Require(HostImportBudgetWith(5888 * MiB, false, 0, 0) == 1, "a host heap report that leaves imports no room made the default import budget 0, which the refusal memory reads as no budget");
 }
 
 void importAllocationErrorTests(const Context& context, VkResult failure, bool nearBudget) {
@@ -2952,11 +2950,18 @@ void importReportFloorTests(const Context& context, bool setBudget, VkResult fai
     std::size_t next = 0;
     const auto lookup = [&] { return HostImportFor(importing, reinterpret_cast<std::uintptr_t>(block + 2 * next++ * piece), 16) != nullptr; };
     const std::string budget = setBudget ? "a set import budget" : "the default import budget";
-    for (int made = 0; made < 3; ++made) Require(lookup(), budget + " was lowered below " + std::to_string(made + 1) + " imports by a host heap report that leaves imports no room, before any vkAllocateMemory failure");
-    probe.failure = failure;
-    Require(!lookup(), "an import with an injected allocation failure was made");
-    probe.failure = VK_SUCCESS;
-    Require(lookup() == setBudget, budget + " incorrectly applied the host heap report after allocation error " + std::to_string(failure));
+    if (setBudget) {
+        for (int made = 0; made < 3; ++made) Require(lookup(), budget + " was lowered below " + std::to_string(made + 1) + " imports by a host heap report");
+        probe.failure = failure;
+        Require(!lookup(), "an import with an injected allocation failure was made");
+        probe.failure = VK_SUCCESS;
+        Require(lookup(), budget + " incorrectly applied the host heap report after allocation error " + std::to_string(failure));
+    } else {
+        const auto before = HostImportCounters().requesters[static_cast<std::size_t>(ImportRequester::Access)];
+        Require(!lookup(), "the default import budget ignored a host heap report that leaves imports no room");
+        const auto after = HostImportCounters().requesters[static_cast<std::size_t>(ImportRequester::Access)];
+        Require(after.made == before.made && after.refused == before.refused + 1, "a default import was allocated or not refused immediately under a zero reported budget");
+    }
     SetHostImportBudget(0);
     {
         GuestAllocations::Mutation mutation;

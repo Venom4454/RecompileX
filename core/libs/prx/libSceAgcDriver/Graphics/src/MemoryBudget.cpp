@@ -125,7 +125,7 @@ std::optional<GpuWorkingSet> AggregateDeviceLocalWorkingSet(const VkPhysicalDevi
         limit = add(limit, reported.heapBudget[heap]);
     }
     if (!deviceLocal) return std::nullopt;
-    if (limitOverride) limit = *limitOverride;
+    if (limitOverride) limit = limit == 0 ? *limitOverride : std::min(limit, *limitOverride);
     if (limit == 0) return std::nullopt;
     return GpuWorkingSet{used, limit, deviceFree};
 }

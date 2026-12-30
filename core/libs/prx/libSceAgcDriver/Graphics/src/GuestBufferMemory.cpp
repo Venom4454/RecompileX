@@ -2288,7 +2288,7 @@ void noteReportedBudget(HostImports& state, std::uint64_t configured, bool set, 
     const std::uint8_t stage = !set && state.allocationFailed ? 2 : 1;
     if (state.reportNoted >= stage) return;
     state.reportNoted = stage;
-    const char* outcome = set ? "the setting stays, as the report never lowers it" : stage == 2 ? "imports are held to it since an import's vkAllocateMemory failed" : "the default stays until an import's vkAllocateMemory fails";
+    const char* outcome = set ? "the explicit setting is not lowered by the report" : stage == 2 ? "new imports follow the lower report, subject to any allocation-failure ceiling" : "new imports immediately follow the lower report";
     std::fprintf(stderr, "[gpu] host import budget: host heap %u reports a VK_EXT_memory_budget budget of %llu MiB and a usage of %llu MiB with %llu MiB of imports live, which leaves imports %llu MiB of the %llu MiB %s; %s\n", state.reportedHeap, static_cast<unsigned long long>(state.reportedHeapBudget >> 20u), static_cast<unsigned long long>(state.reportedHeapUsage >> 20u), static_cast<unsigned long long>(state.liveBytes >> 20u), static_cast<unsigned long long>(reported >> 20u), static_cast<unsigned long long>(configured >> 20u), set ? "APS5_HOST_IMPORT_MIB sets" : "of the default", outcome);
 }
 
@@ -2312,7 +2312,7 @@ std::uint64_t effectiveBudget(const Context& context, HostImports& state) {
         reported = state.reportedBudget;
     }
     noteReportedBudget(state, configured, set, reported);
-    const auto budget = HostImportBudgetWith(configured, set, reported, state.allocationFailed, state.ceiling);
+    const auto budget = HostImportBudgetWith(configured, set, reported, state.ceiling);
     if (budget > state.growthFloor) state.growthDue = true;
     return budget;
 }
@@ -5397,8 +5397,8 @@ VkPhysicalDeviceMemoryBudgetPropertiesEXT UsageWithoutHostImports(const VkPhysic
     return reported;
 }
 
-std::uint64_t HostImportBudgetWith(std::uint64_t configured, bool set, std::uint64_t reported, bool allocationFailed, std::uint64_t ceiling) {
-    const auto budget = set || !allocationFailed ? configured : std::max<std::uint64_t>(std::min(configured, reported), 1);
+std::uint64_t HostImportBudgetWith(std::uint64_t configured, bool set, std::uint64_t reported, std::uint64_t ceiling) {
+    const auto budget = set ? configured : std::max<std::uint64_t>(std::min(configured, reported), 1);
     return ceiling != 0 ? std::min(budget, ceiling) : budget;
 }
 
@@ -7347,6 +7347,28 @@ std::uint64_t ReleaseIdleUploadCopies(std::uint64_t rounds) {
         dropped.push_back(std::move(oldest->second.buffer));
         copies.entries.erase(oldest);
         copies.recency.pop_front();
+    }
+    return released;
+}
+
+std::uint64_t ReleaseUploadCopiesForPressure(std::uint64_t targetBytes) {
+    if (targetBytes == 0) return 0;
+    std::vector<std::shared_ptr<Buffer>> dropped;
+    std::uint64_t released = 0;
+    auto& copies = UploadCopyCache();
+    {
+        std::lock_guard lock(copies.mutex);
+        for (auto recent = copies.recency.begin(); recent != copies.recency.end() && released < targetBytes;) {
+            const auto current = recent++;
+            const auto found = copies.entries.find(*current);
+            if (found == copies.entries.end() || found->second.buffer.use_count() != 1) continue;
+            const auto bytes = std::get<1>(found->first);
+            copies.bytes -= bytes;
+            released += bytes;
+            dropped.push_back(std::move(found->second.buffer));
+            copies.entries.erase(found);
+            copies.recency.erase(current);
+        }
     }
     return released;
 }
