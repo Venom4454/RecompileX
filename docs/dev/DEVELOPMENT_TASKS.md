@@ -1,5 +1,13 @@
 # Development tasks
 
+## PRAGMATA recorder pressure follow-up (2026-12-30)
+
+- Completed a narrow fix so repeated `Recorder::Keep(resource, bytes)` calls in one open batch reuse the existing owner retention and byte accounting. No byte budgets, in-flight lifetime rules, synchronization, upload operations or shader inputs changed.
+- The deterministic recorder pressure harness compares `e4d0deeb` with the candidate: 2,640 versus 4 submissions and 2,640 versus 4 fence waits, with median 1.972 ms versus 0.304 ms in the final candidate run. It models a shared kept owner under the batch cap; it is not a representative PRAGMATA render workload and is not evidence of an FPS gain. Do not claim an end-to-end speedup from it.
+- Candidate kept-byte and viewport/culling Vulkan tests pass with lavapipe and validation layer 1.4.335. Apple Clang compiles modified `Recorder.cpp` for arm64 iOS 18.0 against the installed iPhoneOS 27.3 SDK. No full player build was run.
+- Next performance evidence must use a captured, repeatable heavy scene and the physical kept-owner counters. The current physical excerpt does not establish that upload scratch allocations or one-time multisample target conversions cause the repeated owner accounting. Keep memory limits unchanged until live owner and batch evidence identifies a safe change.
+- Continue the inverted-scene investigation separately with a short `APS5_DUMP_DRAW_SLOT1` capture using the exact slot-1 address, and compare the effective viewport, target extent, scissor, front face and cull mode. The capture changes reuse/async behavior, so do not use it for performance comparison. No global flip or cache-invalidating shader change is authorized by current evidence.
+
 ## Graphics-first PRAGMATA follow-up (2026-12-30)
 
 - A new physical title-screen comparison shows inverted 3D content with upright UI. The current source already contains upstream PR #23165's programmed-viewport fix and PR #20827's initial-register behavior, including at `e26a5074`. Do not apply another global Y flip or change front-face handling from the screenshot alone.

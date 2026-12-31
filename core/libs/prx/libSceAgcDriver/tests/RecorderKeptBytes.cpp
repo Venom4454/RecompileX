@@ -294,20 +294,52 @@ void SharedOwnerCountsOncePerBatch() {
     Recorder recorder(mockContext());
     auto shared = std::make_shared<int>(0);
     for (int keep = 0; keep < 3; ++keep) {
-        recorder.Keep(shared);
+        recorder.Keep(shared, Budget / 2);
         recorder.KeepBytes(shared.get(), Budget / 2);
         recorder.BoundKeptBytes();
     }
-    Expect(recorder.Recording() && recorder.OpenKeptBytes() == Budget / 2 && mock.submits == 0, "three keeps of one owner's half budget counted " + std::to_string(recorder.OpenKeptBytes()) + " kept bytes, not half the budget once");
+    Expect(recorder.Recording() && recorder.OpenKeptBytes() == Budget / 2 && shared.use_count() == 2 && mock.submits == 0, "three keeps of one owner's half budget counted " + std::to_string(recorder.OpenKeptBytes()) + " kept bytes or references more than once");
     auto other = std::make_shared<int>(1);
-    recorder.Keep(other);
+    recorder.Keep(other, Budget / 2);
     recorder.KeepBytes(other.get(), Budget / 2);
     recorder.BoundKeptBytes();
     Expect(!recorder.Recording() && recorder.Submissions() == 1 && recorder.InFlightKeptBytes() == Budget, "a second owner's half budget did not complete the batch's budget");
-    recorder.Keep(shared);
-    recorder.KeepBytes(shared.get(), Budget / 2);
+    recorder.Keep(shared, Budget / 2);
     Expect(recorder.OpenKeptBytes() == Budget / 2, "the next batch did not count an owner the submitted batch counted");
     recorder.Sync();
+}
+
+double sharedKeptResourceRun(std::uint64_t& submits, std::uint64_t& waits) {
+    struct MemoryLeft {
+        MemoryLeft() { OverrideProcessMemoryLeftForTest(std::uint64_t{256} << 20u); }
+        ~MemoryLeft() { OverrideProcessMemoryLeftForTest(std::nullopt); }
+    } memoryLeft;
+    mock = MockDevice{};
+    std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    Recorder recorder(mockContext());
+    auto shared = std::make_shared<std::vector<std::byte>>(std::size_t{8} << 20u);
+    const auto start = std::chrono::steady_clock::now();
+    for (int frame = 0; frame < 4; ++frame) {
+        for (int draw = 0; draw < 660; ++draw) {
+            for (int use = 0; use < 4; ++use) recorder.Keep(shared, shared->size());
+            recorder.BoundKeptBytes();
+        }
+        recorder.Submit();
+    }
+    recorder.Sync();
+    const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    submits = recorder.Submissions();
+    waits = mock.fenceWaits;
+    return elapsed;
+}
+
+void BenchmarkSharedKeptResource() {
+    std::array<double, 3> samples{};
+    std::uint64_t submits = 0;
+    std::uint64_t waits = 0;
+    for (auto& sample : samples) sample = sharedKeptResourceRun(submits, waits);
+    std::sort(samples.begin(), samples.end());
+    std::printf("shared kept-resource workload: 4 frames, 660 draw transactions per frame, 4 retained references per draw, 8 MiB shared allocation; submissions %llu, fence waits %llu, median %.3f ms\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), samples[1]);
 }
 
 template<typename Condition>
@@ -468,8 +500,12 @@ void FailedSubmission(VkResult endResult, VkResult submitResult, VkResult idleRe
 
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--benchmark-shared-kept-resource") {
+            BenchmarkSharedKeptResource();
+            return failures == 0 ? 0 : 1;
+        }
         {
             mock = MockDevice{};
             Recorder recorder(mockContext());

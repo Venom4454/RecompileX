@@ -4228,7 +4228,24 @@ void Recorder::prepareRetention(std::size_t additional) {
     retention.swap(grown);
 }
 
+namespace {
+std::atomic<std::uint64_t> repeatedKeptOwnerUses{0};
+std::atomic<std::uint64_t> repeatedKeptOwnerBytes{0};
+}
+
 void Recorder::Keep(std::shared_ptr<void> object, std::size_t bytes) {
+    if (object != nullptr) {
+        Retain(object);
+        if (bytes != 0 && open->keptOwners.contains(object.get())) {
+            static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
+            if (profile) {
+                repeatedKeptOwnerUses.fetch_add(1, std::memory_order_relaxed);
+                repeatedKeptOwnerBytes.fetch_add(bytes, std::memory_order_relaxed);
+            }
+        }
+        KeepBytes(object.get(), bytes);
+        return;
+    }
     ensureOpen();
     open->kept.push_back(std::move(object));
     open->keptBytes += bytes;
@@ -4261,7 +4278,9 @@ void Recorder::dropStaleHoldKept() {
 void Recorder::KeepBytes(const void* owner, std::size_t bytes) {
     if (owner == nullptr || bytes == 0) return;
     ensureOpen();
-    if (open->keptOwners.insert(owner).second) open->keptBytes += bytes;
+    if (open->keptOwners.insert(owner).second) {
+        open->keptBytes += bytes;
+    }
 }
 
 namespace {
@@ -4284,7 +4303,9 @@ void reportKeptBytes(std::size_t limit, std::size_t openBytes, std::size_t inFli
     const auto now = std::chrono::steady_clock::now();
     if (now - reported < std::chrono::seconds(10)) return;
     reported = now;
-    std::fprintf(stderr, "[kept-bytes] upload buffers reached the limit: %llu submits, %llu batches waited for, lowest per-batch limit %zu MiB, lowest in-flight limit %zu MiB, peak open bytes %zu MiB, peak in-flight bytes before waits %zu MiB\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), lowest >> 20u, lowestInFlightLimit >> 20u, peakOpen >> 20u, peakInFlight >> 20u);
+    const auto repeatedUses = repeatedKeptOwnerUses.exchange(0, std::memory_order_relaxed);
+    const auto repeatedBytes = repeatedKeptOwnerBytes.exchange(0, std::memory_order_relaxed);
+    std::fprintf(stderr, "[kept-bytes] upload buffers reached the limit: %llu submits, %llu batches waited for, lowest per-batch limit %zu MiB, lowest in-flight limit %zu MiB, peak open bytes %zu MiB, peak in-flight bytes before waits %zu MiB, repeated-owner keeps %llu (%llu MiB avoided)\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(waits), lowest >> 20u, lowestInFlightLimit >> 20u, peakOpen >> 20u, peakInFlight >> 20u, static_cast<unsigned long long>(repeatedUses), static_cast<unsigned long long>(repeatedBytes >> 20u));
     submits = 0;
     waits = 0;
     lowest = std::numeric_limits<std::size_t>::max();
